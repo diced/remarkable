@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChangeDialog, type Edit } from './ChangeDialog';
 import type { MouseEvent } from 'react';
 import { Icon } from '../components/Icon';
-import type { Download, DownloadFormat, Library, LibraryDocument } from './types';
+import type { Download, DownloadFormat, Library, LibraryDocument, LibraryChange } from './types';
 import type { Route } from '../app/useRoute';
 
 type FolderPath = Pick<Route, 'section' | 'folder'> & { docs: Library['docs'] };
@@ -12,6 +13,8 @@ type WorkspaceProps = {
   refresh: () => void;
   refreshing?: boolean;
   download: Download;
+  signal: AbortSignal;
+  onExport: (doc: LibraryDocument) => void;
 };
 
 const titles = { files: 'Library', favorites: 'Favorites', trash: 'Trash' };
@@ -47,15 +50,19 @@ function Breadcrumbs({ docs, folder, section }: FolderPath) {
   );
 }
 
+type RowActions = {
+  onEdit: (edit: Edit) => void;
+  onChange: (change: LibraryChange) => void;
+  onExport: (doc: LibraryDocument) => void;
+};
 function FileRow({
   doc,
   showLocation,
   download,
-}: {
-  doc: LibraryDocument;
-  showLocation: boolean;
-  download: Download;
-}) {
+  onEdit,
+  onChange,
+  onExport,
+}: RowActions & { doc: LibraryDocument; showLocation: boolean; download: Download }) {
   const [type, icon] = types[doc.kind];
   const folder = doc.kind === 'folder';
   const href = folder ? '#' + (doc.trash ? 'trash' : 'files') + '/' + doc.id : '#doc/' + doc.id;
@@ -65,7 +72,7 @@ function FileRow({
     download(doc, format);
   }
   return (
-    <tr>
+    <tr data-upload-folder={folder && !doc.trash ? doc.id : undefined}>
       <td aria-labelledby={'name-' + doc.id}>
         <div className='la-row-name'>
           <span className='la-file-icon' title={type}>
@@ -92,38 +99,70 @@ function FileRow({
       </td>
       <td className='la-date'>{doc.modified ? dateFormat.format(doc.modified) : 'Unknown'}</td>
       <td className='la-row-tools'>
-        {!folder && (
-          <details className='row-menu'>
-            <summary className='la-icon-button' aria-label={'Actions for ' + doc.title}>
-              <Icon name='ellipsis' size={17} />
-            </summary>
-            <div className='row-options'>
+        <details className='row-menu'>
+          <summary className='la-icon-button' aria-label={'Actions for ' + doc.title}>
+            <Icon name='ellipsis' size={17} />
+          </summary>
+          <div
+            className='row-options'
+            onClick={(e) => {
+              const menu = e.currentTarget.closest('details');
+              if (menu) menu.open = false;
+            }}
+          >
+            {!folder && (
+              <button type='button' onClick={() => onExport(doc)}>
+                Export…
+              </button>
+            )}
+            {!folder && (
               <button type='button' onClick={(e) => save(e, false)}>
                 Download .rmdoc
               </button>
-              {doc.kind === 'pdf' && (
-                <button type='button' onClick={(e) => save(e, true)}>
-                  Original PDF
+            )}
+            {doc.kind === 'pdf' && (
+              <button type='button' onClick={(e) => save(e, true)}>
+                Original PDF
+              </button>
+            )}
+            {doc.kind === 'epub' && (
+              <button type='button' onClick={(e) => save(e, 'epub')}>
+                Original EPUB
+              </button>
+            )}
+            {doc.trash ? (
+              <button type='button' onClick={() => onEdit({ action: 'restore', doc })}>
+                Restore…
+              </button>
+            ) : (
+              <>
+                <button
+                  type='button'
+                  onClick={() => onChange({ action: 'favorite', document: doc.id, favorite: !doc.pinned })}
+                >
+                  {doc.pinned ? 'Remove from Favorites' : 'Add to Favorites'}
                 </button>
-              )}
-              {doc.kind === 'epub' && (
-                <button type='button' onClick={(e) => save(e, 'epub')}>
-                  Original EPUB
+                <button type='button' onClick={() => onEdit({ action: 'rename', doc })}>
+                  Rename…
                 </button>
-              )}
-            </div>
-          </details>
-        )}
+                <button type='button' onClick={() => onEdit({ action: 'move', doc })}>
+                  Move…
+                </button>
+                <button type='button' onClick={() => onEdit({ action: 'trash', doc })}>
+                  Move to Trash…
+                </button>
+              </>
+            )}
+          </div>
+        </details>
       </td>
     </tr>
   );
 }
 
 type CollectionProps = FolderPath &
-  Pick<WorkspaceProps, 'refresh' | 'refreshing' | 'download'> & {
-    sort: Sort;
-    setSort: (value: Sort) => void;
-  };
+  Pick<WorkspaceProps, 'refresh' | 'refreshing' | 'download'> &
+  RowActions & { onUpload: () => void; busy: boolean; sort: Sort; setSort: (value: Sort) => void };
 
 function Collection({
   docs,
@@ -134,6 +173,11 @@ function Collection({
   refresh,
   refreshing,
   download,
+  onEdit,
+  onChange,
+  onExport,
+  onUpload,
+  busy,
 }: CollectionProps) {
   const [search, setSearch] = useState('');
   const [type, setType] = useState('');
@@ -144,9 +188,10 @@ function Collection({
     const rows = Array.from(docs.values()).filter((doc) => {
       if (doc.trash !== inTrash || (type && doc.kind !== type) || (section === 'favorites' && !doc.pinned))
         return false;
-      if (query) return (doc.title + ' ' + doc.folder).toLocaleLowerCase().includes(query);
+      if (query && !(doc.title + ' ' + doc.folder).toLocaleLowerCase().includes(query)) return false;
       if (section === 'favorites') return true;
       if (folder) return doc.parent === folder;
+      if (query && section === 'files') return true;
       const parent = docs.get(doc.parent);
       return !parent || parent.trash !== inTrash || parent.kind !== 'folder';
     });
@@ -227,6 +272,20 @@ function Collection({
           </select>
         </label>
         <div className='la-heading-actions'>
+          {section === 'files' && (
+            <>
+              <button className='workspace-button' disabled={busy} onClick={onUpload}>
+                Upload
+              </button>
+              <button
+                className='workspace-button'
+                disabled={busy}
+                onClick={() => onEdit({ action: 'folder' })}
+              >
+                New folder
+              </button>
+            </>
+          )}
           <button className='workspace-button' type='button' disabled={refreshing} onClick={() => refresh()}>
             <Icon name='refresh-cw' size={15} />
             Refresh
@@ -250,6 +309,9 @@ function Collection({
                 key={doc.id}
                 doc={doc}
                 download={download}
+                onEdit={onEdit}
+                onChange={onChange}
+                onExport={onExport}
                 showLocation={!!query || section === 'favorites'}
               />
             ))}
@@ -283,9 +345,86 @@ function Collection({
   );
 }
 
-export function Workspace({ library, route, refresh, refreshing, download }: WorkspaceProps) {
+export function Workspace({
+  library,
+  route,
+  refresh,
+  refreshing,
+  download,
+  signal,
+  onExport,
+}: WorkspaceProps) {
   const [sort, setSort] = useState<Sort>({ field: 'name', ascending: true });
   const { folder, section, doc } = route;
+  const [edit, setEdit] = useState<Edit | null>(null),
+    [notice, setNotice] = useState(''),
+    [busy, setBusy] = useState(false);
+  const active = useRef<AbortController | null>(null),
+    input = useRef<HTMLInputElement>(null);
+  useEffect(() => () => active.current?.abort(), [signal]);
+  async function send(batch: { change: LibraryChange; file?: Blob }[]) {
+    if (!batch.length || active.current || signal.aborted) return;
+    const stop = new AbortController();
+    active.current = stop;
+    setBusy(true);
+    const life = AbortSignal.any([signal, stop.signal]);
+    let sent = 0;
+    try {
+      for (const { change, file } of batch) {
+        setNotice(
+          file ? 'Sending file ' + (sent + 1) + ' of ' + batch.length + '…' : 'Sending encrypted change…',
+        );
+        await library.submitChange(change, file, life);
+        sent++;
+      }
+      if (!life.aborted) {
+        setEdit(null);
+        setNotice(
+          sent === 1 ? 'Sent to tablet for approval.' : sent + ' changes sent to tablet for approval.',
+        );
+      }
+    } catch (e) {
+      if (!signal.aborted)
+        setNotice(
+          (sent ? sent + ' already sent. ' : '') +
+            (stop.signal.aborted
+              ? 'Canceled.'
+              : e instanceof Error
+                ? e.message
+                : 'Could not send this change.'),
+        );
+    } finally {
+      if (active.current === stop) {
+        active.current = null;
+        if (!signal.aborted) setBusy(false);
+      }
+    }
+  }
+  function upload(files: File[], parent: string) {
+    if (!files.length) return;
+    const batch: { change: LibraryChange; file: File }[] = [];
+    for (const file of files) {
+      const format = file.name.split('.').at(-1)?.toLowerCase();
+      if (
+        (format !== 'pdf' && format !== 'epub' && format !== 'rmdoc') ||
+        !file.size ||
+        file.size > 64 << 20
+      ) {
+        setNotice('Choose PDF, EPUB, or .rmdoc files up to 64 MiB each.');
+        return;
+      }
+      batch.push({
+        file,
+        change: {
+          action: 'upload',
+          format,
+          parent,
+          name: file.name.slice(0, -format.length - 1) || 'Document',
+        },
+      });
+    }
+    void send(batch);
+  }
   const title = library.docs.get(folder)?.title || titles[section];
   useEffect(() => {
     if (!doc) document.title = title + ' · rmcsv';
@@ -298,19 +437,81 @@ export function Workspace({ library, route, refresh, refreshing, download }: Wor
       className='workspace-page archive-library'
       aria-label='Document library'
     >
-      <Breadcrumbs docs={library.docs} section={section} folder={folder} />
-      <h1 className={'workspace-title' + (!folder && section === 'files' ? ' la-sr-only' : '')}>{title}</h1>
-      <Collection
-        key={section + '/' + folder}
-        docs={library.docs}
-        folder={folder}
-        section={section}
-        sort={sort}
-        setSort={setSort}
-        refresh={refresh}
-        refreshing={refreshing}
-        download={download}
-      />
+      <div
+        onDragOver={(e) => {
+          if (section === 'files' && e.dataTransfer.types.includes('Files')) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          if (section !== 'files') return;
+          const files = Array.from(e.dataTransfer.files);
+          if (!files.length) return;
+          e.preventDefault();
+          const target =
+            e.target instanceof Element ? e.target.closest<HTMLElement>('[data-upload-folder]') : null;
+          upload(files, target?.dataset.uploadFolder ?? folder);
+        }}
+      >
+        <input
+          ref={input}
+          hidden
+          type='file'
+          multiple
+          accept='.pdf,.epub,.rmdoc'
+          aria-label='Choose library files'
+          onChange={(e) => {
+            upload(Array.from(e.target.files ?? []), folder);
+            e.target.value = '';
+          }}
+        />
+        <Breadcrumbs docs={library.docs} section={section} folder={folder} />
+        <h1 className={'workspace-title' + (!folder && section === 'files' ? ' la-sr-only' : '')}>{title}</h1>
+        <Collection
+          key={section + '/' + folder}
+          docs={library.docs}
+          folder={folder}
+          section={section}
+          sort={sort}
+          setSort={setSort}
+          refresh={refresh}
+          refreshing={refreshing}
+          download={download}
+          onExport={onExport}
+          busy={busy}
+          onUpload={() => input.current?.click()}
+          onEdit={(value) => {
+            if (!busy) {
+              setNotice('');
+              setEdit(value);
+            }
+          }}
+          onChange={(change) => {
+            void send([{ change }]);
+          }}
+        />
+        {notice && (
+          <div className='library-change-status'>
+            <output>{notice}</output>
+            {busy && (
+              <button className='workspace-button' onClick={() => active.current?.abort()}>
+                Cancel
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {edit && (
+        <ChangeDialog
+          edit={edit}
+          docs={library.docs}
+          parent={folder}
+          busy={busy}
+          notice={notice}
+          onSubmit={(change) => {
+            void send([{ change }]);
+          }}
+          onClose={() => setEdit(null)}
+        />
+      )}
     </section>
   );
 }

@@ -8,6 +8,7 @@ const tabs = [
   ['files', 'Library'],
   ['favorites', 'Favorites'],
   ['trash', 'Trash'],
+  ['screen', 'Screen Share'],
 ];
 
 function colorMode(value: string | null) {
@@ -106,7 +107,11 @@ export function Header({ canForget, browsing, section, hash, forget }: HeaderPro
       {browsing && (
         <nav id='destinations' className='destinations' aria-label='Main navigation'>
           {tabs.map(([id, label]) => (
-            <a key={id} href={`#${id}`} aria-current={section === id ? 'page' : undefined}>
+            <a
+              key={id}
+              href={`#${id}`}
+              aria-current={(hash === '#screen' ? id === 'screen' : section === id) ? 'page' : undefined}
+            >
               {label}
             </a>
           ))}

@@ -3,6 +3,7 @@ import { fetchRelay, parseJSON, readBytes, relayURL } from '../protocol/transpor
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
 import type { Library, LibraryDocument } from './types';
+import { sendChange } from './changes';
 import { storedZip } from './zip';
 
 const chunkSize = 1 << 20;
@@ -355,23 +356,33 @@ export async function readLibrary(access: Access, signal?: AbortSignal): Promise
   signal?.throwIfAborted();
   // The manifest may hold hundreds of thousands of files. Build the document
   // index once so navigating or exporting a single notebook only visits its files.
-  const documentFiles = new Map<string, FileEntry[]>();
+  const documentMembers = new Map<string, Entry[]>();
   for (const e of entries.values()) {
-    if (e.dir) continue;
     const id = e.path.slice(0, 36);
     if (!docs.has(id) || !belongsTo(id, e.path)) continue;
-    let files = documentFiles.get(id);
-    if (!files) {
-      files = [];
-      documentFiles.set(id, files);
+    let members = documentMembers.get(id);
+    if (!members) {
+      members = [];
+      documentMembers.set(id, members);
     }
-    files.push(e);
+    members.push(e);
   }
   const catalog: Library = {
+    async screen(after, signal) {
+      const { screenFrame } = await import('../screen/frames');
+      return screenFrame(access, after, signal);
+    },
     head,
     docs,
+    submitChange(change, file, signal, authorize) {
+      return sendChange(access, head.signature, change, file, signal, async () => {
+        await authorize?.();
+        if (catalogs.get(access)?.catalog !== catalog)
+          throw Error('The library changed. Review the current revision before sending changes.');
+      });
+    },
     files(id) {
-      return (documentFiles.get(id) || []).map((e) => e.path);
+      return (documentMembers.get(id) ?? []).filter((e) => !e.dir).map((e) => e.path);
     },
     async readFile(id, name, maxBytes = maxExport, signal) {
       if (!docs.has(id) || !belongsTo(id, name)) throw Error('This file is outside the selected document.');
@@ -395,17 +406,17 @@ export async function readLibrary(access: Access, signal?: AbortSignal): Promise
       }
       const descriptor = entries.get(id + '.content');
       if (!descriptor || descriptor.dir) throw Error('The native document is incomplete.');
-      const files = [];
+      const members = [];
       let total = 0;
-      for (const e of documentFiles.get(id) ?? []) {
+      for (const e of documentMembers.get(id) ?? []) {
         const top = e.path.split('/', 1)[0];
         if (['.local', '.thumbnails', '.cache'].includes(top.slice(id.length))) continue;
-        total += e.size;
-        if (total > maxExport || files.length >= 65535)
+        if (!e.dir) total += e.size;
+        if (total > maxExport || members.length >= 65535)
           throw Error('This document is too large for an in-browser export.');
-        files.push(e);
+        members.push(e);
       }
-      return storedZip(files, (e) => fileBytes(access, epoch, e, signal));
+      return storedZip<FileEntry>(members, (e) => fileBytes(access, epoch, e, signal));
     },
   };
   catalogs.set(access, { catalog, metadata: verifiedMetadata });

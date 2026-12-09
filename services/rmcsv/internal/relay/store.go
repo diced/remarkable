@@ -55,6 +55,7 @@ type Store struct {
 	shards   [256]objectShard
 	heads    sync.Map // vault ID -> latest signed head
 	uploads  chan struct{}
+	screens  screenStreams
 	links    mailboxes
 	accounts accountIndex
 }

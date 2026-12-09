@@ -301,3 +301,55 @@ details.row-menu[open] {
 .row-options button:hover {
   background: var(--soft);
 }
+
+.library-dialog {
+  width: min(28rem, 90vw);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 1.25rem;
+  color: var(--ink);
+  background: var(--panel);
+}
+.library-dialog::backdrop {
+  background: #0005;
+}
+.library-dialog form,
+.library-dialog label {
+  display: grid;
+  gap: 0.45rem;
+}
+.library-dialog form {
+  gap: 1rem;
+}
+.library-dialog h2,
+.library-dialog p {
+  margin: 0;
+}
+.library-dialog h2 {
+  font-size: 1.2rem;
+}
+.library-dialog input,
+.library-dialog select {
+  border: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--ink);
+  padding: 0.5rem;
+  border-radius: 4px;
+}
+.change-note,
+.library-change-status {
+  font-size: 0.86rem;
+  color: var(--muted);
+}
+.change-actions,
+.library-change-status {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.change-actions {
+  justify-content: flex-end;
+}
+.library-change-status {
+  margin-top: 1rem;
+}

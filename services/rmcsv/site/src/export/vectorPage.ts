@@ -1,0 +1,213 @@
+import {
+  concatTransformationMatrix,
+  drawObject,
+  numberToString,
+  popGraphicsState,
+  pushGraphicsState,
+  type PDFPage,
+} from 'pdf-lib';
+
+interface Placement {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotate?: { angle: number };
+}
+type Form = {
+  width: number;
+  height: number;
+  stream: string;
+  opacity: Map<string, { CA: number; ca: number }>;
+};
+const unsupported = new Error('Requires compositing');
+function number(raw: string | null, fallback?: number) {
+  if (raw === null && fallback !== undefined) return fallback;
+  if (!raw || !raw.trim()) throw unsupported;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || Math.abs(n) > 10_000_000) throw unsupported;
+  return n;
+}
+function args(text: string) {
+  return text
+    .trim()
+    .split(/[\s,]+/)
+    .map((value) => number(value));
+}
+function operands(values: number[]) {
+  return values.map(numberToString).join(' ');
+}
+function paint(raw: string) {
+  if (raw === 'none' || raw === 'transparent') return '';
+  if (raw === 'white' || raw === 'black') return raw === 'white' ? '1 1 1' : '0 0 0';
+  const hex = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(raw);
+  const rgb = /^rgb\(([\d,\s]+)\)$/.exec(raw);
+  let channels: number[];
+  if (hex) {
+    const value = hex[1].length === 3 ? [...hex[1]].map((x) => x + x).join('') : hex[1];
+    channels = [0, 2, 4].map((i) => parseInt(value.slice(i, i + 2), 16));
+  } else if (rgb) channels = args(rgb[1]);
+  else throw unsupported;
+  if (channels.length !== 3 || channels.some((n) => n < 0 || n > 255)) throw unsupported;
+  return operands(channels.map((n) => n / 255));
+}
+function transform(raw: string) {
+  const m = /^(scale|translate|matrix)\(([^)]+)\)$/.exec(raw);
+  if (!m) throw unsupported;
+  const a = args(m[2]);
+  if (m[1] === 'matrix' && a.length === 6) return operands(a) + ' cm';
+  if (a.length < 1 || a.length > 2 || m[1] === 'matrix') throw unsupported;
+  return (
+    operands(m[1] === 'scale' ? [a[0], 0, 0, a[1] ?? a[0], 0, 0] : [1, 0, 0, 1, a[0], a[1] ?? 0]) + ' cm'
+  );
+}
+function templatePath(raw: string) {
+  const tokens = raw.trim().split(/[\s,]+/),
+    output: string[] = [];
+  for (let i = 0; i < tokens.length;) {
+    const cmd = tokens[i++],
+      n = cmd === 'M' || cmd === 'L' ? 2 : cmd === 'C' ? 6 : cmd === 'Z' ? 0 : -1;
+    if (n < 0 || i + n > tokens.length) throw unsupported;
+    output.push(
+      operands(tokens.slice(i, i + n).map((t) => number(t))) + ' ' + (cmd === 'Z' ? 'h' : cmd.toLowerCase()),
+    );
+    i += n;
+  }
+  return output.join('\n');
+}
+function circle(x: number, y: number, r: number) {
+  if (r < 0) throw unsupported;
+  const k = r * 0.5522847498307936;
+  return [
+    operands([x + r, y]) + ' m',
+    operands([x + r, y + k, x + k, y + r, x, y + r]) + ' c',
+    operands([x - k, y + r, x - r, y + k, x - r, y]) + ' c',
+    operands([x - r, y - k, x - k, y - r, x, y - r]) + ' c',
+    operands([x + k, y - r, x + r, y - k, x + r, y]) + ' c h',
+  ].join('\n');
+}
+
+const shapes: Record<string, string> = {
+  svg: 'xmlns width height viewBox',
+  g: '',
+  defs: '',
+  path: 'd',
+  rect: 'x y width height',
+  circle: 'cx cy r',
+  polyline: 'points',
+  polygon: 'points',
+};
+const common = 'fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap';
+// Only convert the finite, generated drawing vocabulary we understand. Masks,
+// images, text and unfamiliar SVG features use the composited canvas as a whole.
+export function vectorArtwork(svg: string): Form | null {
+  if (svg.length > 4_000_000) return null;
+  try {
+    const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+    if (root.localName !== 'svg') return null;
+    const [x, y, width, height] = args(root.getAttribute('viewBox') ?? '');
+    if (x !== 0 || y !== 0 || !(width > 0 && height > 0)) return null;
+    const lines = ['1 0 0 -1 0 ' + numberToString(height) + ' cm'];
+    const opacity = new Map<string, { CA: number; ca: number }>(),
+      states = new Map<string, string>();
+    let count = 0;
+    function visit(el: Element, depth: number) {
+      const kind = el.localName;
+      if (!Object.hasOwn(shapes, kind) || depth > 80 || ++count > 16000) throw unsupported;
+      const group = kind === 'svg' || kind === 'g' || kind === 'defs';
+      const attrs = new Set(
+        ('id transform ' + shapes[kind] + ' ' + (group ? '' : common)).trim().split(/\s+/),
+      );
+      for (const attribute of el.getAttributeNames()) if (!attrs.has(attribute)) throw unsupported;
+      const attr = (key: string) => el.getAttribute(key),
+        num = (key: string, defaultValue?: number) => number(attr(key), defaultValue);
+      lines.push('q');
+      if (attr('transform')) lines.push(transform(attr('transform')!));
+      if (group) {
+        if (kind === 'defs' && el.children.length) throw unsupported;
+        if (kind === 'svg' && el !== root) {
+          const view = args(attr('viewBox') ?? '');
+          if (
+            view.length !== 4 ||
+            view[0] !== 0 ||
+            view[1] !== 0 ||
+            view[2] !== num('width') ||
+            view[3] !== num('height')
+          )
+            throw unsupported;
+          lines.push('0 0 ' + operands(view.slice(2)) + ' re W n');
+        }
+        for (const child of el.children) visit(child, depth + 1);
+      } else {
+        const fill = paint(attr('fill') ?? 'black'),
+          stroke = paint(attr('stroke') ?? 'none');
+        const fillOpacity = num('fill-opacity', 1) * num('opacity', 1),
+          strokeOpacity = num('stroke-opacity', 1) * num('opacity', 1);
+        if (fillOpacity < 0 || fillOpacity > 1 || strokeOpacity < 0 || strokeOpacity > 1) throw unsupported;
+        if (fillOpacity !== 1 || strokeOpacity !== 1) {
+          const key = fillOpacity + '/' + strokeOpacity;
+          let name = states.get(key);
+          if (!name) {
+            if (states.size >= 512) throw unsupported;
+            name = 'G' + states.size;
+            states.set(key, name);
+            opacity.set(name, { CA: strokeOpacity, ca: fillOpacity });
+          }
+          lines.push('/' + name + ' gs');
+        }
+        const lineWidth = num('stroke-width', 1);
+        if (lineWidth < 0) throw unsupported;
+        const cap = ['butt', 'round', 'square'].indexOf(attr('stroke-linecap') ?? 'butt');
+        const join = ['miter', 'round', 'bevel'].indexOf(attr('stroke-linejoin') ?? 'miter');
+        if (cap < 0 || join < 0) throw unsupported;
+        if (fill) lines.push(fill + ' rg');
+        const outline = stroke && lineWidth > 0;
+        if (outline)
+          lines.push(stroke + ' RG ' + numberToString(lineWidth) + ' w ' + cap + ' J ' + join + ' j 4 M');
+        if (kind === 'path') lines.push(templatePath(attr('d') ?? ''));
+        else if (kind === 'rect') {
+          const w = attr('width') === '100%' ? width : num('width'),
+            h = attr('height') === '100%' ? height : num('height');
+          lines.push(operands([num('x', 0), num('y', 0), w, h]) + ' re');
+        } else if (kind === 'circle') lines.push(circle(num('cx', 0), num('cy', 0), num('r')));
+        else {
+          const points = args(attr('points') ?? '');
+          if (points.length % 2 || points.length < 2) throw unsupported;
+          for (let i = 0; i < points.length; i += 2)
+            lines.push(operands([points[i], points[i + 1]]) + (i ? ' l' : ' m'));
+          if (kind === 'polygon') lines.push('h');
+        }
+        lines.push(fill ? (outline ? 'B' : 'f') : outline ? 'S' : 'n');
+      }
+      lines.push('Q');
+    }
+    visit(root, 0);
+    return { width, height, stream: lines.join('\n'), opacity };
+  } catch (error) {
+    if (error === unsupported) return null;
+    throw error;
+  }
+}
+
+export function drawVectorPage(page: PDFPage, form: Form, placement: Placement) {
+  const { context } = page.doc;
+  const graphics = Object.fromEntries([...form.opacity].map(([key, value]) => [key, context.obj(value)]));
+  const obj = context.flateStream(form.stream, {
+    Type: 'XObject',
+    Subtype: 'Form',
+    BBox: [0, 0, form.width, form.height],
+    Resources: { ExtGState: graphics },
+  });
+  const name = page.node.newXObject('Artwork', context.register(obj));
+  const angle = ((placement.rotate?.angle ?? 0) * Math.PI) / 180,
+    c = Math.round(Math.cos(angle)),
+    s = Math.round(Math.sin(angle));
+  const w = placement.width / form.width,
+    h = placement.height / form.height;
+  page.pushOperators(
+    pushGraphicsState(),
+    concatTransformationMatrix(c * w, s * w, -s * h, c * h, placement.x, placement.y),
+    drawObject(name),
+    popGraphicsState(),
+  );
+}

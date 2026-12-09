@@ -10,16 +10,17 @@
 
 If you set a website password before usernames were introduced, run `rmcsv-proxy account --username YOUR_NAME` once on that tablet. It keeps the current password.
 
-## Read and download
+## Use the website
 
-| In the website | What you get |
+| Open | What you can do |
 | --- | --- |
-| Library, Favorites and Trash | Browse folders, search names and filter by document type. |
-| Open a document | Saved page thumbnails in notebook order, where available. |
-| Download .rmdoc | An editable native document, including its annotations and page assets. |
-| Original PDF or EPUB | The original imported file. |
+| Library | Browse and search My files, Favorites and Trash. Upload a PDF, EPUB or native `.rmdoc`, create folders, rename, move, favorite, trash or restore items. |
+| Reader | Scroll through native ink, captured images and original PDF pages. Use the thumbnail rail to jump, zoom for detail, or collect sheets from several notebooks. A paginated EPUB needs the tablet’s converted PDF. |
+| Export | Select sheets, enter page ranges, or find annotated pages and their neighbors. Download a combined PDF, individual PDFs in a ZIP, PNGs, SVGs, or the original file. |
+| PDF tools | Arrange or merge sheets, crop margins, split spreads, interleave scans, or insert note paper. Download the result or submit it to your tablet as a new PDF. Cropping changes the visible page bounds and retains the underlying content. |
+| Screen Share | Open the viewer and run `~/rmcsv-proxy screen` on the tablet. Stop with Ctrl-C. This uses the XOVI message broker and rm-shot to send encrypted screen captures. |
 
-Web access is read-only, with a 256 MiB download limit per document. For a full restore, use the native reader below.
+**Approve website changes.** Uploads (up to 64 MiB each) and edits go into an encrypted inbox. Run `~/rmcsv-proxy changes` on the tablet to see the requests. To apply one, save your notebook and manually stop xochitl, then run `~/rmcsv-proxy approve --id ID`. Start xochitl again and run `~/rmcsv-proxy sync` or let `watch` publish the result. Use `~/rmcsv-proxy reject --id ID` to discard a request. Reading and exporting an existing backup work while the tablet is offline.
 
 ## Host rmcsv
 
@@ -63,7 +64,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o bin/rmcsv-proxy ./cmd/rm
 go build -o bin/rmcsv-reader ./cmd/rmcsv-reader
 ```
 
-The React and TypeScript reader lives in `site/`. Under `src/`, `auth/`, `library/`, and `viewer/` each contain their UI and styles. Navigation lives in `app/` and the encrypted relay protocol lives in `protocol/`.
+The React and TypeScript reader lives in `site/`. Browser rendering, export, page assembly and screen viewing live in `src/render/`, `src/export/`, `src/pdf-tools/` and `src/screen/`.
 
 Run `pnpm install --frozen-lockfile` from `site/` before using these commands.
 

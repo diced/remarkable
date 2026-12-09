@@ -156,6 +156,11 @@ func syncPass(ctx context.Context, state, source string, last *watchState) (seq 
 			*last = next
 		}
 	}()
+	if pending, err := pendingProposal(filepath.Dir(state)); err != nil {
+		return 0, err
+	} else if pending != "" {
+		return 0, fmt.Errorf("resume approval of %s to complete the interrupted tablet change", pending)
+	}
 	export := filepath.Join(work, "capture")
 	verified, err := library.Capture(ctx, source, export)
 	if err != nil {

@@ -31,8 +31,8 @@ func newSiteHandler(api http.Handler, root, target string) (http.Handler, error)
 	if err != nil {
 		return nil, err
 	}
-	policy := "default-src 'none'; base-uri 'none'; script-src 'self'; style-src 'self'; connect-src " + connect +
-		"; img-src 'self' data: blob:; font-src 'self'; frame-ancestors 'none'; form-action 'none'"
+	policy := "default-src 'none'; base-uri 'none'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'; connect-src " + connect +
+		"; img-src 'self' data: blob:; font-src 'self' blob: data:; frame-ancestors 'none'; form-action 'none'"
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v2" || strings.HasPrefix(r.URL.Path, "/v2/") {
 			api.ServeHTTP(w, r)
@@ -93,8 +93,26 @@ func readerAssetType(name string) string {
 		return "text/html; charset=utf-8"
 	case "icons.svg":
 		return "image/svg+xml"
-	case "THIRD-PARTY-NOTICES.txt", "DEPENDENCY-LICENSES.txt":
-		return "text/plain; charset=utf-8"
+	}
+	if rest, ok := strings.CutPrefix(name, "pdfjs/"); ok && fs.ValidPath(rest) {
+		dir, file, found := strings.Cut(rest, "/")
+		if !found || strings.ContainsAny(file, `/\`) || strings.HasPrefix(file, ".") {
+			return ""
+		}
+		switch dir {
+		case "cmaps", "standard_fonts", "wasm", "iccs":
+			switch path.Ext(file) {
+			case ".bcmap", ".pfb", ".icc":
+				return "application/octet-stream"
+			case ".ttf":
+				return "font/ttf"
+			case ".wasm":
+				return "application/wasm"
+			case ".js":
+				return "text/javascript; charset=utf-8"
+			}
+		}
+		return ""
 	}
 	file, ok := strings.CutPrefix(name, "assets/")
 	if !ok || !fs.ValidPath(file) || strings.ContainsAny(file, `/\`) || strings.HasPrefix(file, ".") {
@@ -103,7 +121,7 @@ func readerAssetType(name string) string {
 	switch path.Ext(file) {
 	case ".css":
 		return "text/css; charset=utf-8"
-	case ".js":
+	case ".js", ".mjs":
 		return "text/javascript; charset=utf-8"
 	case ".woff2":
 		return "font/woff2"

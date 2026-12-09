@@ -26,6 +26,10 @@ const usage = `rmcsv-proxy • tablet vault publisher
   publish         --source DIR [--remove-list FILE]
   sync            [--source NATIVE_DIR]
   watch           [--source NATIVE_DIR] [--interval 5m]
+  screen          share the live tablet screen until Ctrl-C (requires rm-shot)
+  changes          list encrypted requests awaiting tablet approval
+  approve          --id REQUEST_ID [--yes] [--source NATIVE_DIR]
+  reject           --id REQUEST_ID
   enroll          --reader-key PUBLIC_HEX --grant-file NEW_FILE
   rotate
   recovery-export --secret-file NEW_FILE --bundle-file NEW_FILE
@@ -47,6 +51,8 @@ Keep the offline recovery secret physically separate from its encrypted bundle.`
 func main() { endpoint.Run("rmcsv-proxy", usage, run) }
 
 type options struct {
+	proposalID                                                                         string
+	approveYes                                                                         bool
 	interval                                                                           time.Duration
 	stateDir, url, provision, source, dest, removals, readerKey, grant, secret, bundle string
 	fenced                                                                             bool
@@ -60,7 +66,7 @@ func run(ctx context.Context, name string, args []string) error {
 	if name != "capture" {
 		fs.StringVar(&o.stateDir, "state-dir", "", "private tablet identity directory")
 	}
-	if name == "capture" || name == "sync" || name == "watch" || name == "setup" {
+	if name == "capture" || name == "sync" || name == "watch" || name == "setup" || name == "approve" {
 		fs.StringVar(&o.source, "source", "/home/root/.local/share/remarkable/xochitl", "native library to copy and independently verify")
 	}
 	switch name {
@@ -70,6 +76,12 @@ func run(ctx context.Context, name string, args []string) error {
 		}
 		if name == "watch" {
 			fs.DurationVar(&o.interval, "interval", 5*time.Minute, "time between local metadata checks")
+		}
+	case "changes", "screen":
+	case "approve", "reject":
+		fs.StringVar(&o.proposalID, "id", "", "opaque request ID from changes")
+		if name == "approve" {
+			fs.BoolVar(&o.approveYes, "yes", false, "approve this exact request without an interactive prompt")
 		}
 	case "link":
 		fs.StringVar(&o.site, "site", "", "reader website (defaults to the saved site or relay URL)")
@@ -104,6 +116,21 @@ func run(ctx context.Context, name string, args []string) error {
 	if fs.NArg() != 0 {
 		return errors.New("unexpected positional argument; use --help for command options")
 	}
+	if name == "screen" {
+		state, err := endpoint.StateFile(o.stateDir, "proxy")
+		if err != nil {
+			return err
+		}
+		var owner vault.Owner
+		if err = vault.Load(state, &owner); err != nil {
+			return err
+		}
+		if err = owner.Validate(); err != nil {
+			return err
+		}
+		fmt.Println("Screen sharing is enabled for signed-in readers. Press Ctrl-C to stop.")
+		return library.ShareScreen(ctx, &owner, captureScreen)
+	}
 	if name == "sync" || name == "watch" {
 		return automatic(ctx, o, name == "watch")
 	}
@@ -132,6 +159,14 @@ func run(ctx context.Context, name string, args []string) error {
 	}
 	defer unlock()
 	switch name {
+	case "setup", "publish", "rotate", "recovery-import", "recovery-verify":
+		if pending, err := pendingProposal(filepath.Dir(state)); err != nil {
+			return err
+		} else if pending != "" {
+			return fmt.Errorf("finish applying pending change %s before %s", pending, name)
+		}
+	}
+	switch name {
 	case "setup":
 		return setup(ctx, state, o)
 	case "init":
@@ -153,6 +188,28 @@ func run(ctx context.Context, name string, args []string) error {
 		}
 	}
 	switch name {
+	case "changes":
+		return listChanges(ctx, &owner)
+	case "approve":
+		return approveChange(ctx, &owner, state, o)
+	case "reject":
+		if o.proposalID == "" {
+			return errors.New("supply the exact pending ID with --id")
+		}
+		pending, err := pendingProposal(filepath.Dir(state))
+		if err != nil {
+			return err
+		}
+		if pending == o.proposalID {
+			if err := discardUnstartedChange(filepath.Dir(state)); err != nil {
+				return err
+			}
+		}
+		if err := library.RetireProposal(ctx, &owner, o.proposalID); err != nil {
+			return err
+		}
+		fmt.Println("Request removed from the tablet inbox.")
+		return nil
 	case "account":
 		if o.username == "" {
 			return errors.New("supply the username with --username NAME")

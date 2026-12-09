@@ -58,7 +58,7 @@ export async function sha256Hex(bytes: BufferSource): Promise<string> {
   return hex(await sha256(bytes));
 }
 
-async function verifySignature(vaultID: string, signature: BufferSource, message: BufferSource) {
+export async function verifySignature(vaultID: string, signature: BufferSource, message: BufferSource) {
   const publicKey = await crypto.subtle.importKey('raw', fromID(vaultID), 'Ed25519', false, ['verify']);
   check(await crypto.subtle.verify('Ed25519', publicKey, signature, message), 'Invalid tablet signature');
 }
@@ -163,11 +163,11 @@ export async function openGrant(identity: Identity, grant: Grant, pinnedVault: s
 // chunk order, file hashes and lengths. The object's key binds its type and epoch.
 export async function openObject(
   access: Access,
-  kind: 'manifest' | 'chunk',
+  kind: 'manifest' | 'chunk' | 'screen',
   ciphertext: Uint8Array<ArrayBuffer> | ArrayBuffer,
   epoch = access.epoch,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  check(kind === 'manifest' || kind === 'chunk', 'Unknown object type');
+  check(kind === 'manifest' || kind === 'chunk' || kind === 'screen', 'Unknown object type');
   check(positiveInteger(epoch), 'Invalid object epoch');
   const vaultKey = epoch === access.epoch ? access.key : access.previousKeys?.[epoch];
   check(vaultKey, 'This reader needs approval for that encryption key.');

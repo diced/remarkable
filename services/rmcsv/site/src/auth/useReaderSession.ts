@@ -172,6 +172,22 @@ function openSession(publish: (view: SessionView) => void) {
     return active.done;
   }
 
+  // Keep decrypted catalogs usable only through this mounted, still-current browser session.
+  const sessionLibraries = new WeakMap<Library, Library>();
+  function scopedLibrary(raw: Library): Library {
+    const saved = sessionLibraries.get(raw);
+    if (saved) return saved;
+    const scoped: Library = {
+      ...raw,
+      submitChange: (change, file, signal) =>
+        raw.submitChange(change, file, AbortSignal.any([signal, lifetime.signal]), () =>
+          currentStore().requireCurrent(),
+        ),
+    };
+    sessionLibraries.set(raw, scoped);
+    return scoped;
+  }
+
   async function showLibrary(signal: AbortSignal, verified?: Library | null) {
     if (!access) return;
     const store = currentStore();
@@ -189,7 +205,7 @@ function openSession(publish: (view: SessionView) => void) {
     signal.throwIfAborted();
     update({
       phase: 'library',
-      library,
+      library: scopedLibrary(library),
       title: '',
       hint: '',
       message: '',
@@ -200,6 +216,37 @@ function openSession(publish: (view: SessionView) => void) {
     });
   }
 
+  // Keep an open workspace current across tablet publications. Reuse the signed
+  // catalog when the tip is unchanged and pause polling while the tab is hidden.
+  let lastCheck = 0;
+  function checkForChanges() {
+    if (
+      document.hidden ||
+      operation ||
+      !access ||
+      !view.library ||
+      lifetime.signal.aborted ||
+      Date.now() - lastCheck < 30000
+    )
+      return;
+    lastCheck = Date.now();
+    const stop = new AbortController();
+    const signal = AbortSignal.any([stop.signal, lifetime.signal]);
+    const active: Operation = { stop };
+    operation = active;
+    active.done = (async () => {
+      try {
+        const next = await readLibrary(access!, signal);
+        signal.throwIfAborted();
+        if (next.head.signature !== view.library?.head.signature) await showLibrary(signal, next);
+      } catch (error) {
+        if (!signal.aborted && error instanceof LibraryKeyError) report(error);
+      } finally {
+        if (operation === active) operation = null;
+      }
+    })();
+  }
+  let polling: ReturnType<typeof setInterval> | undefined;
   async function remember(
     { identity, grant, access: approved }: VerifiedLogin,
     signal: AbortSignal,
@@ -452,6 +499,9 @@ function openSession(publish: (view: SessionView) => void) {
     start(launch: LaunchLink) {
       ({ invite, bookmark } = launch);
       channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rmcsv-reader') : null;
+      document.addEventListener('visibilitychange', checkForChanges);
+      window.addEventListener('focus', checkForChanges);
+      polling = setInterval(checkForChanges, 60000);
       window.addEventListener('pagehide', freeze);
       window.addEventListener('pageshow', onShow);
       if (channel)
@@ -470,6 +520,9 @@ function openSession(publish: (view: SessionView) => void) {
       lifetime.abort();
       channel?.close();
       openedStore?.close();
+      clearInterval(polling);
+      document.removeEventListener('visibilitychange', checkForChanges);
+      window.removeEventListener('focus', checkForChanges);
       window.removeEventListener('pagehide', freeze);
       window.removeEventListener('pageshow', onShow);
     },

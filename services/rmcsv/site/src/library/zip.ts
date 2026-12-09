@@ -15,8 +15,10 @@ function header(size: number, signature: number) {
   return data;
 }
 
-export async function storedZip<T extends { path: string }>(
-  files: readonly T[],
+type ZipDirectory = { path: string; dir: true };
+
+export async function storedZip<T extends { path: string; dir?: false }>(
+  files: readonly (T | ZipDirectory)[],
   readFile: (file: T) => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<Blob> {
   const encoder = new TextEncoder();
@@ -24,9 +26,10 @@ export async function storedZip<T extends { path: string }>(
   const central: BlobPart[] = [];
   let offset = 0,
     directorySize = 0;
+  const empty = new Uint8Array();
   for (const file of files) {
-    const bytes = await readFile(file);
-    const name = encoder.encode(file.path),
+    const bytes = file.dir ? empty : await readFile(file);
+    const name = encoder.encode(file.dir ? file.path + '/' : file.path),
       size = bytes.length,
       crc = crc32(bytes);
     const fileHeader = header(30, 0x04034b50),
@@ -44,6 +47,7 @@ export async function storedZip<T extends { path: string }>(
       record.setUint32(22 + base, size, true);
       record.setUint16(26 + base, name.length, true);
     }
+    if (file.dir) directory.setUint32(38, 0x10, true); // DOS directory attribute.
     directory.setUint32(42, offset, true);
     // Blob takes a snapshot, so each verified plaintext buffer can be released
     // before the next member is read. The final Blob combines immutable parts.

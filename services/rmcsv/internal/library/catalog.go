@@ -236,13 +236,22 @@ func WriteDocument(ctx context.Context, a *vault.Access, id string, output io.Wr
 		if !strings.HasPrefix(e.Path, id) {
 			break
 		}
-		if !packageMember(e.Path, id) || e.Dir {
+		if !packageMember(e.Path, id) {
 			continue
 		}
 		if err = ctx.Err(); err != nil {
 			return nil, err
 		}
-		w, err := archive.CreateHeader(&zip.FileHeader{Name: e.Path, Method: zip.Store})
+		header := &zip.FileHeader{Name: e.Path, Method: zip.Store}
+		if e.Dir {
+			header.Name += "/"
+			header.SetMode(os.ModeDir | 0700)
+			if _, err = archive.CreateHeader(header); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		w, err := archive.CreateHeader(header)
 		if err != nil {
 			return nil, err
 		}

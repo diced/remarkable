@@ -1,5 +1,8 @@
+import { cpSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { nativeRenderer } from './native-renderer.vite';
 import react from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
@@ -11,6 +14,19 @@ export default defineConfig(({ command, isPreview }) => {
     html: { cspNonce: nonce },
     plugins: [
       react(),
+      nativeRenderer(),
+      {
+        name: 'pdf-reader-assets',
+        apply: 'build',
+        writeBundle({ dir = 'dist' }) {
+          for (const name of ['cmaps', 'standard_fonts', 'wasm', 'iccs']) {
+            cpSync(join('node_modules/pdfjs-dist', name), join(dir, 'pdfjs', name), {
+              recursive: true,
+              filter: (path) => basename(path) === name || /\.(bcmap|ttf|pfb|wasm|js|icc)$/.test(path),
+            });
+          }
+        },
+      },
       nonce !== undefined && {
         name: 'reader-dev-csp',
         transformIndexHtml(html) {
@@ -25,6 +41,8 @@ export default defineConfig(({ command, isPreview }) => {
       },
     ],
     // The HPKE package also supports Node. Its fallback must use browser WebCrypto here.
+    worker: { plugins: () => [nativeRenderer()] },
+    optimizeDeps: { exclude: ['remarkable-rm'] },
     resolve: {
       alias: [
         {
@@ -33,6 +51,5 @@ export default defineConfig(({ command, isPreview }) => {
         },
       ],
     },
-    build: { license: { fileName: 'DEPENDENCY-LICENSES.txt' } },
   };
 });

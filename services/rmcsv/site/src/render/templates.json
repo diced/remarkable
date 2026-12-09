@@ -1,0 +1,3740 @@
+{
+  "Isometric": {
+    "name": "Isometric",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "half": 58.4 },
+      { "rise": 67.5 },
+      { "left": "paperOriginX - half" },
+      { "run": "half * 2 * 18" },
+      { "drop": "rise * 18" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "half", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "0 - drop", "width": "run", "height": "rise" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "run", "drop"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "0 - drop", "width": "run", "height": "rise" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, "drop", "L", "run", 0] }]
+      }
+    ]
+  },
+  "LS Checklist double": {
+    "name": "Checklist, two columns",
+    "orientation": "landscape",
+    "categories": ["Planners"],
+    "constants": [
+      { "row": 97.4 },
+      { "first": 228 },
+      { "box": 55 },
+      { "inset": 84 },
+      { "single": "templateWidth < 1300" },
+      { "half": "single ? templateWidth : templateWidth / 2" }
+    ],
+    "items": [
+      {
+        "type": "text",
+        "text": "Due date",
+        "fontSize": 24,
+        "position": { "x": "templateWidth - inset - textWidth", "y": 110 }
+      },
+      { "type": "path", "data": ["M", 0, 149, "L", "templateWidth", 149] },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "first", "width": "half", "height": "row" },
+        "repeat": { "rows": "down", "columns": "single ? 1 : 2" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "inset",
+              0,
+              "L",
+              "inset + box",
+              0,
+              "L",
+              "inset + box",
+              "0 + box",
+              "L",
+              "inset",
+              "0 + box",
+              "Z"
+            ],
+            "strokeWidth": 1.5,
+            "strokeColor": "#5A5A5A"
+          },
+          { "type": "path", "data": ["M", "inset + box + 72.5", "box", "L", "half - inset", "box"] }
+        ]
+      }
+    ]
+  },
+  "LS Checklist": {
+    "name": "Checklist",
+    "orientation": "landscape",
+    "categories": ["Planners"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "row": 97.4 },
+      { "rule": 149 },
+      { "first": 228 },
+      { "box": 55 },
+      { "boxLeft": 85 },
+      { "lineLeft": 210 },
+      { "inset": 60 }
+    ],
+    "items": [
+      {
+        "type": "text",
+        "text": "Due date",
+        "fontSize": 24,
+        "position": { "x": "templateWidth - inset - textWidth", "y": 110 }
+      },
+      { "type": "path", "data": ["M", 0, "rule", "L", "templateWidth", "rule"] },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "first", "width": "templateWidth", "height": "row" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "boxLeft",
+              0,
+              "L",
+              "boxLeft + box",
+              0,
+              "L",
+              "boxLeft + box",
+              "0 + box",
+              "L",
+              "boxLeft",
+              "0 + box",
+              "Z"
+            ],
+            "strokeWidth": 1.5,
+            "strokeColor": "#5A5A5A"
+          },
+          { "type": "path", "data": ["M", "lineLeft", "box", "L", "templateWidth - inset", "box"] }
+        ]
+      }
+    ]
+  },
+  "LS Dayplanner": {
+    "name": "Day",
+    "orientation": "landscape",
+    "categories": ["Planners"],
+    "constants": [{ "hour": 116.5 }, { "firstHour": 379 }, { "gutter": 186 }],
+    "items": [
+      { "type": "text", "text": "Date", "fontSize": 44, "position": { "x": 60, "y": 108 } },
+      { "type": "text", "text": "Schedule", "fontSize": 26, "position": { "x": 60, "y": 206 } },
+      { "type": "path", "data": ["M", 0, 145, "L", "templateWidth", 145] },
+      { "type": "path", "data": ["M", 0, 245, "L", "templateWidth", 245] },
+      {
+        "type": "group",
+        "boundingBox": { "x": "gutter - 26", "y": 245, "height": "templateHeight - 245" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": {
+          "x": "gutter",
+          "y": "firstHour",
+          "width": "templateWidth - gutter",
+          "height": "hour"
+        },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "LS Dots bottom": {
+    "name": "Dots, lower half",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 42.5 },
+      { "left": "compact ? 5 : -43" },
+      { "edge": "compact ? templateHeight / 2 : 724" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "LS Dots top": {
+    "name": "Dots, upper half",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 42.5 },
+      { "left": "compact ? 5 : -6.5" },
+      { "edge": "compact ? templateHeight / 2 : 680.25" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "up", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "LS Four storyboards": {
+    "name": "Storyboard, four frames",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1752" },
+      { "fitDepth": "(templateHeight - 20) / 1319" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1752 * scale / 2" },
+      { "frameWidth": "838 * scale" },
+      { "frameHeight": "418 * scale" },
+      { "gap": "76 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": {
+              "x": "left",
+              "y": "58 * scale",
+              "width": "frameWidth + gap",
+              "height": "663 * scale"
+            },
+            "repeat": { "rows": 2, "columns": 2 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": { "x": 0, "y": "482 * scale", "width": "frameWidth", "height": "58 * scale" },
+                "repeat": { "rows": 3 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "LS Grid bottom": {
+    "name": "Squares, lower half",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": 0 },
+      { "edge": "compact ? templateHeight / 2 : 702" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "edge", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "templateHeight - edge" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS Grid margin large": {
+    "name": "Large squares, margin",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 104 },
+      { "left": 312 },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS Grid margin med": {
+    "name": "Medium squares, margin",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": 234 },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS Grid top": {
+    "name": "Squares, upper half",
+    "orientation": "landscape",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": 0 },
+      { "edge": "compact ? templateHeight / 2 : 694" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "edge", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "up" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "edge" },
+        "repeat": { "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS Lines bottom": {
+    "name": "Rule, lower half",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? templateHeight / 2 : 695" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "LS Lines medium": {
+    "name": "Medium rule",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? 160 : 177.8" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "LS Lines small": {
+    "name": "Narrow rule",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 52 },
+      { "top": "compact ? 160 : 0" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "LS Lines top": {
+    "name": "Rule, upper half",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? templateHeight / 2 : 787" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "up" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "LS Margin medium": {
+    "name": "Medium rule, margin",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? 160 : 177.8" },
+      { "margin": 243 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS Margin small": {
+    "name": "Narrow rule, margin",
+    "orientation": "landscape",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 52 },
+      { "top": "compact ? 160 : 154" },
+      { "margin": 243 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "LS One storyboard 2": {
+    "name": "Storyboard, frame and notes",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1728" },
+      { "fitDepth": "(templateHeight - 20) / 1305" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1728 * scale / 2" },
+      { "frameWidth": "766 * scale" },
+      { "frameHeight": "1200 * scale" },
+      { "gap": "73 * scale" },
+      { "noteWidth": "889 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": { "x": "left", "y": "105 * scale" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": {
+                  "x": "frameWidth + gap",
+                  "y": 0,
+                  "width": "noteWidth",
+                  "height": "80 * scale"
+                },
+                "repeat": { "rows": 16 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "noteWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "LS One storyboard": {
+    "name": "Storyboard, one frame",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1734" },
+      { "fitDepth": "(templateHeight - 20) / 1337" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1734 * scale / 2" },
+      { "frameWidth": "1734 * scale" },
+      { "frameHeight": "663 * scale" },
+      { "gap": "0 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": { "x": "left", "y": "109 * scale", "width": "frameWidth + gap" },
+            "repeat": { "rows": 1, "columns": 1 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": { "x": 0, "y": "748 * scale", "width": "frameWidth", "height": "80 * scale" },
+                "repeat": { "rows": 7 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "LS Piano sheet large": {
+    "name": "Grand staff, large",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1594 ? templateWidth - 120 : 1594" },
+      { "top": "compact ? 120 : 144" },
+      { "fits": "(templateHeight - top - 303 - 20) / 433 + 1" },
+      { "space": 27 },
+      { "between": 195 },
+      { "depth": 303 },
+      { "left": "templateWidth / 2 - span / 2 + 10.15" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 433 },
+        "repeat": { "rows": "fits < 3 ? fits : 3" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              27,
+              "L",
+              "parentWidth",
+              27,
+              "M",
+              0,
+              54,
+              "L",
+              "parentWidth",
+              54,
+              "M",
+              0,
+              81,
+              "L",
+              "parentWidth",
+              81,
+              "M",
+              0,
+              108,
+              "L",
+              "parentWidth",
+              108
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  27,
+                  "L",
+                  "parentWidth",
+                  27,
+                  "M",
+                  0,
+                  54,
+                  "L",
+                  "parentWidth",
+                  54,
+                  "M",
+                  0,
+                  81,
+                  "L",
+                  "parentWidth",
+                  81,
+                  "M",
+                  0,
+                  108,
+                  "L",
+                  "parentWidth",
+                  108
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "LS Piano sheet medium": {
+    "name": "Grand staff, medium",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1594 ? templateWidth - 120 : 1594" },
+      { "top": "compact ? 120 : 214" },
+      { "fits": "(templateHeight - top - 248 - 20) / 360 + 1" },
+      { "space": 22 },
+      { "between": 160 },
+      { "depth": 248 },
+      { "left": "templateWidth / 2 - span / 2 + 10.15" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 360 },
+        "repeat": { "rows": "fits < 3 ? fits : 3" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              22,
+              "L",
+              "parentWidth",
+              22,
+              "M",
+              0,
+              44,
+              "L",
+              "parentWidth",
+              44,
+              "M",
+              0,
+              66,
+              "L",
+              "parentWidth",
+              66,
+              "M",
+              0,
+              88,
+              "L",
+              "parentWidth",
+              88
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  22,
+                  "L",
+                  "parentWidth",
+                  22,
+                  "M",
+                  0,
+                  44,
+                  "L",
+                  "parentWidth",
+                  44,
+                  "M",
+                  0,
+                  66,
+                  "L",
+                  "parentWidth",
+                  66,
+                  "M",
+                  0,
+                  88,
+                  "L",
+                  "parentWidth",
+                  88
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "LS Piano sheet small": {
+    "name": "Grand staff, small",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1594 ? templateWidth - 120 : 1594" },
+      { "top": "compact ? 120 : 185" },
+      { "fits": "(templateHeight - top - 204 - 20) / 284 + 1" },
+      { "space": 18 },
+      { "between": 132 },
+      { "depth": 204 },
+      { "left": "templateWidth / 2 - span / 2 + 10.15" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 284 },
+        "repeat": { "rows": "fits < 4 ? fits : 4" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              18,
+              "L",
+              "parentWidth",
+              18,
+              "M",
+              0,
+              36,
+              "L",
+              "parentWidth",
+              36,
+              "M",
+              0,
+              54,
+              "L",
+              "parentWidth",
+              54,
+              "M",
+              0,
+              72,
+              "L",
+              "parentWidth",
+              72
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  18,
+                  "L",
+                  "parentWidth",
+                  18,
+                  "M",
+                  0,
+                  36,
+                  "L",
+                  "parentWidth",
+                  36,
+                  "M",
+                  0,
+                  54,
+                  "L",
+                  "parentWidth",
+                  54,
+                  "M",
+                  0,
+                  72,
+                  "L",
+                  "parentWidth",
+                  72
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "LS Two storyboards": {
+    "name": "Storyboard, two frames",
+    "orientation": "landscape",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1751" },
+      { "fitDepth": "(templateHeight - 20) / 1257" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1751 * scale / 2" },
+      { "frameWidth": "838 * scale" },
+      { "frameHeight": "663 * scale" },
+      { "gap": "75 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": { "x": "left", "y": "58 * scale", "width": "frameWidth + gap" },
+            "repeat": { "rows": 1, "columns": 2 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": { "x": 0, "y": "730 * scale", "width": "frameWidth", "height": "67 * scale" },
+                "repeat": { "rows": 8 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "LS Week US": {
+    "name": "Week, Sunday first",
+    "orientation": "landscape",
+    "categories": ["Planners"],
+    "constants": [
+      { "narrow": "templateWidth < 1000" },
+      { "titleBand": 152 },
+      { "numberBand": 230 },
+      { "dayBand": "narrow ? numberBand : 318" },
+      { "gutter": 140 },
+      { "day": "(templateWidth - gutter) / 7" },
+      { "dayRow": "(templateHeight - numberBand) / 7" }
+    ],
+    "items": [
+      { "type": "text", "text": "Week of", "fontSize": 52, "position": { "x": 40, "y": 112 } },
+      { "type": "text", "text": "Week number", "fontSize": 24, "position": { "x": 40, "y": 204 } },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "titleBand",
+          "L",
+          "templateWidth",
+          "titleBand",
+          "M",
+          0,
+          "numberBand",
+          "L",
+          "templateWidth",
+          "numberBand",
+          "M",
+          0,
+          "dayBand",
+          "L",
+          "templateWidth",
+          "dayBand"
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "numberBand", "height": "templateHeight - numberBand" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "narrow ? 0 : gutter + day * 0",
+              "narrow ? dayRow * 0 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 0",
+              "narrow ? dayRow * 0 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 1",
+              "narrow ? dayRow * 1 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 1",
+              "narrow ? dayRow * 1 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 2",
+              "narrow ? dayRow * 2 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 2",
+              "narrow ? dayRow * 2 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 3",
+              "narrow ? dayRow * 3 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 3",
+              "narrow ? dayRow * 3 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 4",
+              "narrow ? dayRow * 4 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 4",
+              "narrow ? dayRow * 4 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 5",
+              "narrow ? dayRow * 5 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 5",
+              "narrow ? dayRow * 5 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 6",
+              "narrow ? dayRow * 6 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 6",
+              "narrow ? dayRow * 6 : parentHeight"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "Time",
+        "fontSize": 24,
+        "position": { "x": "gutter / 2 - textWidth / 2", "y": 284 }
+      },
+      {
+        "type": "text",
+        "text": "Sun",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 1 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 0 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Mon",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 3 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 1 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Tue",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 5 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 2 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Wed",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 7 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 3 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Thu",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 9 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 4 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Fri",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 11 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 5 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sat",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 13 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 6 + 40 : 284"
+        }
+      }
+    ]
+  },
+  "LS Week": {
+    "name": "Week",
+    "orientation": "landscape",
+    "categories": ["Planners"],
+    "constants": [
+      { "narrow": "templateWidth < 1000" },
+      { "titleBand": 152 },
+      { "numberBand": 230 },
+      { "dayBand": "narrow ? numberBand : 318" },
+      { "gutter": 140 },
+      { "day": "(templateWidth - gutter) / 7" },
+      { "dayRow": "(templateHeight - numberBand) / 7" }
+    ],
+    "items": [
+      { "type": "text", "text": "Week of", "fontSize": 52, "position": { "x": 40, "y": 112 } },
+      { "type": "text", "text": "Week number", "fontSize": 24, "position": { "x": 40, "y": 204 } },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "titleBand",
+          "L",
+          "templateWidth",
+          "titleBand",
+          "M",
+          0,
+          "numberBand",
+          "L",
+          "templateWidth",
+          "numberBand",
+          "M",
+          0,
+          "dayBand",
+          "L",
+          "templateWidth",
+          "dayBand"
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "numberBand", "height": "templateHeight - numberBand" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "narrow ? 0 : gutter + day * 0",
+              "narrow ? dayRow * 0 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 0",
+              "narrow ? dayRow * 0 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 1",
+              "narrow ? dayRow * 1 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 1",
+              "narrow ? dayRow * 1 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 2",
+              "narrow ? dayRow * 2 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 2",
+              "narrow ? dayRow * 2 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 3",
+              "narrow ? dayRow * 3 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 3",
+              "narrow ? dayRow * 3 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 4",
+              "narrow ? dayRow * 4 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 4",
+              "narrow ? dayRow * 4 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 5",
+              "narrow ? dayRow * 5 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 5",
+              "narrow ? dayRow * 5 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 6",
+              "narrow ? dayRow * 6 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 6",
+              "narrow ? dayRow * 6 : parentHeight"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "Time",
+        "fontSize": 24,
+        "position": { "x": "gutter / 2 - textWidth / 2", "y": 284 }
+      },
+      {
+        "type": "text",
+        "text": "Mon",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 1 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 0 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Tue",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 3 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 1 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Wed",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 5 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 2 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Thu",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 7 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 3 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Fri",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 9 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 4 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sat",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 11 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 5 + 40 : 284"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sun",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 13 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 6 + 40 : 284"
+        }
+      }
+    ]
+  },
+  "Notes": {
+    "name": "Staff paper",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "span": "templateWidth - 78 < 1325 ? templateWidth - 78 : 1325" },
+      { "left": "templateWidth / 2 - span / 2" },
+      { "fits0": "(templateHeight - 240.7 - 107 - 20) / 215.3 + 1" },
+      { "fits1": "(templateHeight - 885.3 - 107 - 20) / 214.2 + 1" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 240.7, "width": "span", "height": 215.3 },
+        "repeat": { "rows": "fits0 < 3 ? fits0 : 3" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              26.75,
+              "L",
+              "parentWidth",
+              26.75,
+              "M",
+              0,
+              53.5,
+              "L",
+              "parentWidth",
+              53.5,
+              "M",
+              0,
+              80.25,
+              "L",
+              "parentWidth",
+              80.25,
+              "M",
+              0,
+              107,
+              "L",
+              "parentWidth",
+              107
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, 107, "M", "span", 0, "L", "span", 107] }
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 885.3, "width": "span", "height": 214.2 },
+        "repeat": { "rows": "fits1 < 4 ? fits1 : 4" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              26.75,
+              "L",
+              "parentWidth",
+              26.75,
+              "M",
+              0,
+              53.5,
+              "L",
+              "parentWidth",
+              53.5,
+              "M",
+              0,
+              80.25,
+              "L",
+              "parentWidth",
+              80.25,
+              "M",
+              0,
+              107,
+              "L",
+              "parentWidth",
+              107
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, 107, "M", "span", 0, "L", "span", 107] }
+        ]
+      }
+    ]
+  },
+  "P Bass tab": {
+    "name": "Bass tablature",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "span": "templateWidth - 120 < 1103 ? templateWidth - 120 : 1103" },
+      { "left": "templateWidth / 2 - span / 2" },
+      { "fits": "(templateHeight - 155 - 91 - 20) / 203 + 1" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 155, "width": "span", "height": 203 },
+        "repeat": { "rows": "fits < 8 ? fits : 8" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "span",
+              0,
+              "M",
+              0,
+              30.5,
+              "L",
+              "span",
+              30.5,
+              "M",
+              0,
+              60.5,
+              "L",
+              "span",
+              60.5,
+              "M",
+              0,
+              91,
+              "L",
+              "span",
+              91
+            ]
+          },
+          {
+            "type": "path",
+            "data": ["M", 0, 0, "L", 0, 91, "M", "span", 0, "L", "span", 91],
+            "strokeWidth": 2,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "P Checklist": {
+    "name": "Checklist",
+    "orientation": "portrait",
+    "categories": ["Planners"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "row": 97.4 },
+      { "rule": "compact ? 179 : 192" },
+      { "first": "compact ? 257 : 270" },
+      { "box": 55 },
+      { "boxLeft": "compact ? 60 : paperOriginX + 320" },
+      { "lineLeft": "compact ? 150 : paperOriginX + 445" },
+      { "inset": 60 }
+    ],
+    "items": [
+      {
+        "type": "text",
+        "text": "Due date",
+        "fontSize": 24,
+        "position": { "x": "templateWidth - inset - textWidth", "y": "compact ? 138 : 152" }
+      },
+      { "type": "path", "data": ["M", 0, "rule", "L", "templateWidth", "rule"] },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "first", "width": "templateWidth", "height": "row" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "boxLeft",
+              0,
+              "L",
+              "boxLeft + box",
+              0,
+              "L",
+              "boxLeft + box",
+              "0 + box",
+              "L",
+              "boxLeft",
+              "0 + box",
+              "Z"
+            ],
+            "strokeWidth": 1.5,
+            "strokeColor": "#5A5A5A"
+          },
+          { "type": "path", "data": ["M", "lineLeft", "box", "L", "templateWidth - inset", "box"] }
+        ]
+      }
+    ]
+  },
+  "P Cornell": {
+    "name": "Cornell notes",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 76.4 },
+      { "top": 103 },
+      { "cue": "compact ? templateWidth * 0.3 : paperOriginX + 685" },
+      { "summary": "compact ? templateHeight - 300 : 1401" }
+    ],
+    "items": [
+      {
+        "type": "path",
+        "data": ["M", 0, "summary", "L", "templateWidth", "summary"],
+        "strokeWidth": 1.5,
+        "strokeColor": "#8C8C8C"
+      },
+      {
+        "type": "path",
+        "data": ["M", "cue", 0, "L", "cue", "summary"],
+        "strokeWidth": 1.5,
+        "strokeColor": "#8C8C8C"
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "cue", "y": "top", "width": "templateWidth - cue", "height": "pitch" },
+        "repeat": { "rows": "(summary - top) / pitch + 1" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Day": {
+    "name": "Day",
+    "orientation": "portrait",
+    "categories": ["Planners"],
+    "constants": [{ "hour": 116.5 }, { "firstHour": 379 }, { "gutter": 186 }],
+    "items": [
+      { "type": "text", "text": "Date", "fontSize": 44, "position": { "x": 60, "y": 108 } },
+      { "type": "text", "text": "Schedule", "fontSize": 26, "position": { "x": 60, "y": 206 } },
+      { "type": "path", "data": ["M", 0, 145, "L", "templateWidth", 145] },
+      { "type": "path", "data": ["M", 0, 245, "L", "templateWidth", 245] },
+      {
+        "type": "group",
+        "boundingBox": { "x": "gutter - 26", "y": 245, "height": "templateHeight - 245" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": {
+          "x": "gutter",
+          "y": "firstHour",
+          "width": "templateWidth - gutter",
+          "height": "hour"
+        },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Dots S bottom": {
+    "name": "Dots, lower half",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 42.5 },
+      { "left": "compact ? 6.5 : paperOriginX - 21" },
+      { "edge": "compact ? templateHeight / 2 : 978" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "P Dots S top": {
+    "name": "Dots, upper half",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 42.5 },
+      { "left": "compact ? 6.5 : paperOriginX - 21" },
+      { "edge": "compact ? templateHeight / 2 : 977.5" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "up", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "P Dots S": {
+    "name": "Dots",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 42.5 },
+      { "left": "compact ? 6.5 : paperOriginX - 21" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "P Dots large": {
+    "name": "Dots, wide",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78 },
+      { "left": "compact ? 17.5 : paperOriginX - 3" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "pitch", "height": "pitch" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [
+          {
+            "type": "path",
+            "data": ["M", 0, -1.5, "L", 1.5, 0, "L", 0, 1.5, "L", -1.5, 0, "Z"],
+            "fillColor": "#262626"
+          }
+        ]
+      }
+    ]
+  },
+  "P Four storyboards": {
+    "name": "Storyboard, four frames",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1342" },
+      { "fitDepth": "(templateHeight - 20) / 1807.5" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1342 * scale / 2" },
+      { "frameWidth": "642 * scale" },
+      { "frameHeight": "473 * scale" },
+      { "gap": "58 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": {
+              "x": "left",
+              "y": "74 * scale",
+              "width": "frameWidth + gap",
+              "height": "919 * scale"
+            },
+            "repeat": { "rows": 2, "columns": 2 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": {
+                  "x": 0,
+                  "y": "527 * scale",
+                  "width": "frameWidth",
+                  "height": "57.5 * scale"
+                },
+                "repeat": { "rows": 6 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "P Grid bottom": {
+    "name": "Squares, lower half",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": "paperOriginX" },
+      { "edge": "compact ? templateHeight / 2 : 1010" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "edge", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "edge", "width": "pitch", "height": "templateHeight - edge" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid large": {
+    "name": "Large squares",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 104 },
+      { "left": "paperOriginX - 78" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid margin large": {
+    "name": "Large squares, margin",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 104 },
+      { "left": "paperOriginX + 497" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid margin med": {
+    "name": "Medium squares, margin",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": "paperOriginX + 469" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid medium": {
+    "name": "Medium squares",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": "paperOriginX" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid small": {
+    "name": "Small squares",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 52 },
+      { "left": "paperOriginX - 25" },
+      { "top": 0 }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "templateHeight" },
+        "repeat": { "rows": "down", "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Grid top": {
+    "name": "Squares, upper half",
+    "orientation": "portrait",
+    "categories": ["Grids"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.3 },
+      { "left": "paperOriginX" },
+      { "edge": "compact ? templateHeight / 2 : 939" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "edge", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "up" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 0, "width": "pitch", "height": "edge" },
+        "repeat": { "columns": "right" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Guitar chords": {
+    "name": "Chord boxes",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "boxWidth": 208 },
+      { "boxHeight": 238 },
+      { "gap": 89 },
+      { "room": "(templateWidth - 120 + gap) / (boxWidth + gap)" },
+      { "across": "room >= 4 ? 4 : room >= 3 ? 3 : room >= 2 ? 2 : 1" },
+      { "left": "templateWidth / 2 - (boxWidth * across + gap * (across - 1)) / 2" },
+      { "fits": "(templateHeight - 154 - 238 - 20) / 339 + 1" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 154, "width": "boxWidth + gap", "height": "boxHeight + 101" },
+        "repeat": { "rows": "fits < 5 ? fits : 5", "columns": "across" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              0,
+              238,
+              "M",
+              41.6,
+              0,
+              "L",
+              41.6,
+              238,
+              "M",
+              83.2,
+              0,
+              "L",
+              83.2,
+              238,
+              "M",
+              124.8,
+              0,
+              "L",
+              124.8,
+              238,
+              "M",
+              166.4,
+              0,
+              "L",
+              166.4,
+              238,
+              "M",
+              208,
+              0,
+              "L",
+              208,
+              238
+            ]
+          },
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              47.6,
+              "L",
+              208,
+              47.6,
+              "M",
+              0,
+              95.2,
+              "L",
+              208,
+              95.2,
+              "M",
+              0,
+              142.8,
+              "L",
+              208,
+              142.8,
+              "M",
+              0,
+              190.4,
+              "L",
+              208,
+              190.4,
+              "M",
+              0,
+              238,
+              "L",
+              208,
+              238
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 208, 0], "strokeWidth": 5, "strokeColor": "#5A5A5A" },
+          { "type": "path", "data": ["M", 40, -34, "L", 168, -34] }
+        ]
+      }
+    ]
+  },
+  "P Guitar tab": {
+    "name": "Guitar tablature",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "span": "templateWidth - 120 < 1103 ? templateWidth - 120 : 1103" },
+      { "left": "templateWidth / 2 - span / 2" },
+      { "fits": "(templateHeight - 155 - 161 - 20) / 278 + 1" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": 155, "width": "span", "height": 278 },
+        "repeat": { "rows": "fits < 6 ? fits : 6" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "span",
+              0,
+              "M",
+              0,
+              32.5,
+              "L",
+              "span",
+              32.5,
+              "M",
+              0,
+              64.5,
+              "L",
+              "span",
+              64.5,
+              "M",
+              0,
+              96.5,
+              "L",
+              "span",
+              96.5,
+              "M",
+              0,
+              128.5,
+              "L",
+              "span",
+              128.5,
+              "M",
+              0,
+              161,
+              "L",
+              "span",
+              161
+            ]
+          },
+          {
+            "type": "path",
+            "data": ["M", 0, 0, "L", 0, 161, "M", "span", 0, "L", "span", 161],
+            "strokeWidth": 2,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "P Lined bottom": {
+    "name": "Rule, lower half",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? templateHeight / 2 : 1005" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Lined heading": {
+    "name": "Heading and rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": 287 },
+      { "headingY": 187 },
+      { "headingInset": "compact ? 60 : 218" }
+    ],
+    "items": [
+      {
+        "type": "path",
+        "data": ["M", "headingInset", "headingY", "L", "templateWidth - headingInset", "headingY"],
+        "strokeWidth": 1.5,
+        "strokeColor": "#8C8C8C"
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Lined top": {
+    "name": "Rule, upper half",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? templateHeight / 2 : 1024" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "up" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Lines large": {
+    "name": "Wide rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 97 },
+      { "top": "compact ? 160 : 162" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Lines medium": {
+    "name": "Medium rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? 160 : 177.8" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Lines small": {
+    "name": "Narrow rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 52 },
+      { "top": "compact ? 160 : 0" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      }
+    ]
+  },
+  "P Margin large": {
+    "name": "Wide rule, margin",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 97 },
+      { "top": "compact ? 160 : 162" },
+      { "margin": "paperOriginX + 478" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Margin medium": {
+    "name": "Medium rule, margin",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 78.7 },
+      { "top": "compact ? 160 : 177.8" },
+      { "margin": "paperOriginX + 478" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Margin small": {
+    "name": "Narrow rule, margin",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 52 },
+      { "top": "compact ? 160 : 154" },
+      { "margin": "paperOriginX + 478" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P One storyboard": {
+    "name": "Storyboard, one frame",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1164" },
+      { "fitDepth": "(templateHeight - 20) / 1679" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1164 * scale / 2" },
+      { "frameWidth": "1164 * scale" },
+      { "frameHeight": "859 * scale" },
+      { "gap": "0 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": { "x": "left", "y": "100 * scale", "width": "frameWidth + gap" },
+            "repeat": { "rows": 1, "columns": 1 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": { "x": 0, "y": "955 * scale", "width": "frameWidth", "height": "104 * scale" },
+                "repeat": { "rows": 7 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "P Piano sheet large": {
+    "name": "Grand staff, large",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1104 ? templateWidth - 120 : 1104" },
+      { "top": "compact ? 120 : 155" },
+      { "fits": "(templateHeight - top - 303 - 20) / 433 + 1" },
+      { "space": 27 },
+      { "between": 195 },
+      { "depth": 303 },
+      { "left": "templateWidth / 2 - span / 2 + 0" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 433 },
+        "repeat": { "rows": "fits < 4 ? fits : 4" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              27,
+              "L",
+              "parentWidth",
+              27,
+              "M",
+              0,
+              54,
+              "L",
+              "parentWidth",
+              54,
+              "M",
+              0,
+              81,
+              "L",
+              "parentWidth",
+              81,
+              "M",
+              0,
+              108,
+              "L",
+              "parentWidth",
+              108
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  27,
+                  "L",
+                  "parentWidth",
+                  27,
+                  "M",
+                  0,
+                  54,
+                  "L",
+                  "parentWidth",
+                  54,
+                  "M",
+                  0,
+                  81,
+                  "L",
+                  "parentWidth",
+                  81,
+                  "M",
+                  0,
+                  108,
+                  "L",
+                  "parentWidth",
+                  108
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "P Piano sheet medium": {
+    "name": "Grand staff, medium",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1104 ? templateWidth - 120 : 1104" },
+      { "top": "compact ? 120 : 155" },
+      { "fits": "(templateHeight - top - 248 - 20) / 340 + 1" },
+      { "space": 22 },
+      { "between": 160 },
+      { "depth": 248 },
+      { "left": "templateWidth / 2 - span / 2 + 0" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 340 },
+        "repeat": { "rows": "fits < 5 ? fits : 5" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              22,
+              "L",
+              "parentWidth",
+              22,
+              "M",
+              0,
+              44,
+              "L",
+              "parentWidth",
+              44,
+              "M",
+              0,
+              66,
+              "L",
+              "parentWidth",
+              66,
+              "M",
+              0,
+              88,
+              "L",
+              "parentWidth",
+              88
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  22,
+                  "L",
+                  "parentWidth",
+                  22,
+                  "M",
+                  0,
+                  44,
+                  "L",
+                  "parentWidth",
+                  44,
+                  "M",
+                  0,
+                  66,
+                  "L",
+                  "parentWidth",
+                  66,
+                  "M",
+                  0,
+                  88,
+                  "L",
+                  "parentWidth",
+                  88
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "P Piano sheet small": {
+    "name": "Grand staff, small",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "span": "templateWidth - 120 < 1104 ? templateWidth - 120 : 1104" },
+      { "top": "compact ? 120 : 155" },
+      { "fits": "(templateHeight - top - 204 - 20) / 284 + 1" },
+      { "space": 18 },
+      { "between": 132 },
+      { "depth": 204 },
+      { "left": "templateWidth / 2 - span / 2 + 0" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": "left", "y": "top", "width": "span", "height": 284 },
+        "repeat": { "rows": "fits < 6 ? fits : 6" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              0,
+              0,
+              "L",
+              "parentWidth",
+              0,
+              "M",
+              0,
+              18,
+              "L",
+              "parentWidth",
+              18,
+              "M",
+              0,
+              36,
+              "L",
+              "parentWidth",
+              36,
+              "M",
+              0,
+              54,
+              "L",
+              "parentWidth",
+              54,
+              "M",
+              0,
+              72,
+              "L",
+              "parentWidth",
+              72
+            ]
+          },
+          {
+            "type": "group",
+            "boundingBox": { "x": 0, "y": "between", "width": "span" },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "parentWidth",
+                  0,
+                  "M",
+                  0,
+                  18,
+                  "L",
+                  "parentWidth",
+                  18,
+                  "M",
+                  0,
+                  36,
+                  "L",
+                  "parentWidth",
+                  36,
+                  "M",
+                  0,
+                  54,
+                  "L",
+                  "parentWidth",
+                  54,
+                  "M",
+                  0,
+                  72,
+                  "L",
+                  "parentWidth",
+                  72
+                ]
+              }
+            ]
+          },
+          { "type": "path", "data": ["M", 0, 0, "L", 0, "depth", "M", "span", 0, "L", "span", "depth"] },
+          {
+            "type": "path",
+            "data": ["M", -6, -8, "L", -16, -8, "L", -16, "depth + 8", "L", -6, "depth + 8"],
+            "strokeWidth": 4,
+            "strokeColor": "#5A5A5A"
+          }
+        ]
+      }
+    ]
+  },
+  "P Two storyboards": {
+    "name": "Storyboard, two frames",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [
+      { "fitWidth": "(templateWidth - 60) / 1161" },
+      { "fitDepth": "(templateHeight - 20) / 1811.5" },
+      { "fit": "fitWidth < fitDepth ? fitWidth : fitDepth" },
+      { "scale": "fit < 1 ? fit : 1" },
+      { "left": "templateWidth / 2 - 1161 * scale / 2" },
+      { "frameWidth": "1161 * scale" },
+      { "frameHeight": "473 * scale" },
+      { "gap": "0 * scale" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "group",
+            "boundingBox": {
+              "x": "left",
+              "y": "74 * scale",
+              "width": "frameWidth + gap",
+              "height": "924 * scale"
+            },
+            "repeat": { "rows": 2, "columns": 1 },
+            "children": [
+              {
+                "type": "path",
+                "data": [
+                  "M",
+                  0,
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  0,
+                  "L",
+                  "0 + frameWidth",
+                  "0 + frameHeight",
+                  "L",
+                  0,
+                  "0 + frameHeight",
+                  "Z"
+                ],
+                "strokeWidth": 1.5,
+                "strokeColor": "#8C8C8C"
+              },
+              {
+                "type": "group",
+                "boundingBox": {
+                  "x": 0,
+                  "y": "526 * scale",
+                  "width": "frameWidth",
+                  "height": "57.5 * scale"
+                },
+                "repeat": { "rows": 6 },
+                "children": [{ "type": "path", "data": ["M", 0, 0, "L", "frameWidth", 0] }]
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "P US College": {
+    "name": "College rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 62 },
+      { "top": "compact ? 160 : 176" },
+      { "margin": "paperOriginX + 464" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin + 10", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P US Legal": {
+    "name": "Legal rule",
+    "orientation": "portrait",
+    "categories": ["Lines"],
+    "constants": [
+      { "compact": "templateWidth < 1000 || templateHeight < 1000" },
+      { "pitch": 56.5 },
+      { "top": "compact ? 160 : 186" },
+      { "margin": "paperOriginX + 440" }
+    ],
+    "items": [
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "top", "width": "templateWidth", "height": "pitch" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", "parentWidth", 0] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "margin + 10", "y": 0, "height": "templateHeight" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      }
+    ]
+  },
+  "P Week 2": {
+    "name": "Week, six panels",
+    "orientation": "portrait",
+    "categories": ["Planners"],
+    "constants": [
+      { "titleBand": 146 },
+      { "days": 223 },
+      { "band": 89 },
+      { "block": "(templateHeight - days) / 3" },
+      { "half": "templateWidth / 2" }
+    ],
+    "items": [
+      { "type": "text", "text": "Week of", "fontSize": 52, "position": { "x": 40, "y": 108 } },
+      { "type": "text", "text": "Week number", "fontSize": 24, "position": { "x": 40, "y": 198 } },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "titleBand",
+          "L",
+          "templateWidth",
+          "titleBand",
+          "M",
+          0,
+          "days",
+          "L",
+          "templateWidth",
+          "days",
+          "M",
+          0,
+          "days + band",
+          "L",
+          "templateWidth",
+          "days + band",
+          "M",
+          0,
+          "days + 1 * block",
+          "L",
+          "templateWidth",
+          "days + 1 * block",
+          "M",
+          0,
+          "days + 1 * block + band",
+          "L",
+          "templateWidth",
+          "days + 1 * block + band",
+          "M",
+          0,
+          "days + 2 * block",
+          "L",
+          "templateWidth",
+          "days + 2 * block",
+          "M",
+          0,
+          "days + 2 * block + band",
+          "L",
+          "templateWidth",
+          "days + 2 * block + band"
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": "half", "y": "days", "height": "templateHeight - days" },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "group",
+        "boundingBox": {
+          "x": "half * 3 / 2",
+          "y": "days + 2 * block",
+          "height": "templateHeight - days + 2 * block"
+        },
+        "repeat": { "rows": "down" },
+        "children": [{ "type": "path", "data": ["M", 0, 0, "L", 0, "parentHeight"] }]
+      },
+      {
+        "type": "text",
+        "text": "Monday",
+        "fontSize": 28,
+        "position": { "x": 24, "y": "days + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Tuesday",
+        "fontSize": 28,
+        "position": { "x": "half + 24", "y": "days + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Wednesday",
+        "fontSize": 28,
+        "position": { "x": 24, "y": "days + 1 * block + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Thursday",
+        "fontSize": 28,
+        "position": { "x": "half + 24", "y": "days + 1 * block + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Friday",
+        "fontSize": 28,
+        "position": { "x": 24, "y": "days + 2 * block + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Saturday",
+        "fontSize": 28,
+        "position": { "x": "half + 24", "y": "days + 2 * block + band / 2 + 11" }
+      },
+      {
+        "type": "text",
+        "text": "Sunday",
+        "fontSize": 28,
+        "position": { "x": "half * 3 / 2 + 24", "y": "days + 2 * block + band / 2 + 11" }
+      }
+    ]
+  },
+  "P Week US": {
+    "name": "Week, Sunday first",
+    "orientation": "portrait",
+    "categories": ["Planners"],
+    "constants": [
+      { "narrow": "templateWidth < 1000" },
+      { "titleBand": 146 },
+      { "numberBand": 224 },
+      { "dayBand": "narrow ? numberBand : 312" },
+      { "gutter": 0 },
+      { "day": "(templateWidth - gutter) / 7" },
+      { "dayRow": "(templateHeight - numberBand) / 7" }
+    ],
+    "items": [
+      { "type": "text", "text": "Week of", "fontSize": 52, "position": { "x": 40, "y": 108 } },
+      { "type": "text", "text": "Week number", "fontSize": 24, "position": { "x": 40, "y": 198 } },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "titleBand",
+          "L",
+          "templateWidth",
+          "titleBand",
+          "M",
+          0,
+          "numberBand",
+          "L",
+          "templateWidth",
+          "numberBand",
+          "M",
+          0,
+          "dayBand",
+          "L",
+          "templateWidth",
+          "dayBand"
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "numberBand", "height": "templateHeight - numberBand" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "narrow ? 0 : gutter + day * 0",
+              "narrow ? dayRow * 0 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 0",
+              "narrow ? dayRow * 0 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 1",
+              "narrow ? dayRow * 1 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 1",
+              "narrow ? dayRow * 1 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 2",
+              "narrow ? dayRow * 2 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 2",
+              "narrow ? dayRow * 2 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 3",
+              "narrow ? dayRow * 3 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 3",
+              "narrow ? dayRow * 3 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 4",
+              "narrow ? dayRow * 4 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 4",
+              "narrow ? dayRow * 4 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 5",
+              "narrow ? dayRow * 5 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 5",
+              "narrow ? dayRow * 5 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 6",
+              "narrow ? dayRow * 6 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 6",
+              "narrow ? dayRow * 6 : parentHeight"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "Sun",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 1 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 0 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Mon",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 3 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 1 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Tue",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 5 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 2 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Wed",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 7 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 3 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Thu",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 9 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 4 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Fri",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 11 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 5 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sat",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 13 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 6 + 40 : 278"
+        }
+      }
+    ]
+  },
+  "P Week": {
+    "name": "Week",
+    "orientation": "portrait",
+    "categories": ["Planners"],
+    "constants": [
+      { "narrow": "templateWidth < 1000" },
+      { "titleBand": 146 },
+      { "numberBand": 224 },
+      { "dayBand": "narrow ? numberBand : 312" },
+      { "gutter": 0 },
+      { "day": "(templateWidth - gutter) / 7" },
+      { "dayRow": "(templateHeight - numberBand) / 7" }
+    ],
+    "items": [
+      { "type": "text", "text": "Week of", "fontSize": 52, "position": { "x": 40, "y": 108 } },
+      { "type": "text", "text": "Week number", "fontSize": 24, "position": { "x": 40, "y": 198 } },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "titleBand",
+          "L",
+          "templateWidth",
+          "titleBand",
+          "M",
+          0,
+          "numberBand",
+          "L",
+          "templateWidth",
+          "numberBand",
+          "M",
+          0,
+          "dayBand",
+          "L",
+          "templateWidth",
+          "dayBand"
+        ]
+      },
+      {
+        "type": "group",
+        "boundingBox": { "x": 0, "y": "numberBand", "height": "templateHeight - numberBand" },
+        "repeat": { "rows": "down" },
+        "children": [
+          {
+            "type": "path",
+            "data": [
+              "M",
+              "narrow ? 0 : gutter + day * 0",
+              "narrow ? dayRow * 0 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 0",
+              "narrow ? dayRow * 0 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 1",
+              "narrow ? dayRow * 1 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 1",
+              "narrow ? dayRow * 1 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 2",
+              "narrow ? dayRow * 2 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 2",
+              "narrow ? dayRow * 2 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 3",
+              "narrow ? dayRow * 3 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 3",
+              "narrow ? dayRow * 3 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 4",
+              "narrow ? dayRow * 4 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 4",
+              "narrow ? dayRow * 4 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 5",
+              "narrow ? dayRow * 5 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 5",
+              "narrow ? dayRow * 5 : parentHeight",
+              "M",
+              "narrow ? 0 : gutter + day * 6",
+              "narrow ? dayRow * 6 : 0",
+              "L",
+              "narrow ? templateWidth : gutter + day * 6",
+              "narrow ? dayRow * 6 : parentHeight"
+            ]
+          }
+        ]
+      },
+      {
+        "type": "text",
+        "text": "Mon",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 1 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 0 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Tue",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 3 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 1 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Wed",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 5 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 2 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Thu",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 7 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 3 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Fri",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 9 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 4 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sat",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 11 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 5 + 40 : 278"
+        }
+      },
+      {
+        "type": "text",
+        "text": "Sun",
+        "fontSize": 30,
+        "position": {
+          "x": "narrow ? gutter + 24 : gutter + day * 13 / 2 - textWidth / 2",
+          "y": "narrow ? numberBand + dayRow * 6 + 40 : 278"
+        }
+      }
+    ]
+  },
+  "Perspective1": {
+    "name": "Two-point perspective",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [{ "horizon": "templateHeight / 2" }, { "stride": "templateHeight / 16" }],
+    "items": [
+      {
+        "type": "path",
+        "data": [
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 0",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 1",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 2",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 3",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 4",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 5",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 6",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 7",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 8",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 9",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 10",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 11",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 12",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 13",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 14",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 15",
+          "M",
+          0,
+          "horizon",
+          "L",
+          "templateWidth",
+          "stride * 16"
+        ]
+      },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 0",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 1",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 2",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 3",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 4",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 5",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 6",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 7",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 8",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 9",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 10",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 11",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 12",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 13",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 14",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 15",
+          "M",
+          "templateWidth",
+          "horizon",
+          "L",
+          0,
+          "stride * 16"
+        ]
+      },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          "templateWidth * 1 / 8",
+          0,
+          "L",
+          "templateWidth * 1 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 2 / 8",
+          0,
+          "L",
+          "templateWidth * 2 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 3 / 8",
+          0,
+          "L",
+          "templateWidth * 3 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 4 / 8",
+          0,
+          "L",
+          "templateWidth * 4 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 5 / 8",
+          0,
+          "L",
+          "templateWidth * 5 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 6 / 8",
+          0,
+          "L",
+          "templateWidth * 6 / 8",
+          "templateHeight",
+          "M",
+          "templateWidth * 7 / 8",
+          0,
+          "L",
+          "templateWidth * 7 / 8",
+          "templateHeight"
+        ]
+      },
+      {
+        "type": "path",
+        "data": ["M", 0, "horizon", "L", "templateWidth", "horizon"],
+        "strokeWidth": 1.5,
+        "strokeColor": "#5A5A5A"
+      }
+    ]
+  },
+  "Perspective2": {
+    "name": "One-point perspective",
+    "orientation": "portrait",
+    "categories": ["Creative"],
+    "constants": [{ "cx": "templateWidth / 2" }, { "cy": "templateHeight / 2" }],
+    "items": [
+      {
+        "type": "path",
+        "data": [
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 0 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 0 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 1 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 1 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 1 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 1 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 2 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 2 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 2 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 2 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 3 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 3 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 3 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 3 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 4 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 4 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 4 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 4 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 5 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 5 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 5 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 5 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 6 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 6 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 6 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 6 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 7 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 7 / 8",
+          "templateHeight",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          0,
+          "templateHeight * 7 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth",
+          "templateHeight * 7 / 8",
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 8 / 8",
+          0,
+          "M",
+          "cx",
+          "cy",
+          "L",
+          "templateWidth * 8 / 8",
+          "templateHeight"
+        ]
+      },
+      {
+        "type": "path",
+        "data": [
+          "M",
+          "cx - templateWidth / 6",
+          "cy - templateHeight / 6",
+          "L",
+          "cx - templateWidth / 6 + templateWidth / 3",
+          "cy - templateHeight / 6",
+          "L",
+          "cx - templateWidth / 6 + templateWidth / 3",
+          "cy - templateHeight / 6 + templateHeight / 3",
+          "L",
+          "cx - templateWidth / 6",
+          "cy - templateHeight / 6 + templateHeight / 3",
+          "Z"
+        ],
+        "strokeWidth": 1.5,
+        "strokeColor": "#8C8C8C"
+      },
+      {
+        "type": "path",
+        "data": ["M", 0, "cy", "L", "templateWidth", "cy"],
+        "strokeWidth": 1.5,
+        "strokeColor": "#5A5A5A"
+      }
+    ]
+  }
+}

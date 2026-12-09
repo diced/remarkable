@@ -12,4 +12,5 @@
 !site/src/**/*.tsx
 !site/src/**/*.css
 !site/public/icons.svg
-!site/public/THIRD-PARTY-NOTICES.txt
+!site/src/render/**/*.json
+!site/native-renderer.vite.ts

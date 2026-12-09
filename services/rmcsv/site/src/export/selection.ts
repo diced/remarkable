@@ -1,0 +1,100 @@
+// Alternating endpoints mark selected runs: [2, 5, 8, 9] means pages 2–4 and 8.
+// A contiguous selection uses two endpoints even in a 20,000-page notebook.
+export class PageSelection {
+  static readonly empty = new PageSelection([]);
+  readonly size: number;
+
+  constructor(private readonly endpoints: readonly number[]) {
+    let size = 0;
+    for (let i = 0; i < endpoints.length; i += 2) size += endpoints[i + 1] - endpoints[i];
+    this.size = size;
+  }
+
+  private endpointAfter(page: number) {
+    let first = 0;
+    let last = this.endpoints.length;
+    while (first < last) {
+      const mid = Math.floor((first + last) / 2);
+      if (this.endpoints[mid] <= page) first = mid + 1;
+      else last = mid;
+    }
+    return first;
+  }
+
+  has(page: number) {
+    return this.endpointAfter(page) % 2 === 1;
+  }
+
+  toggle(page: number, anchor: number) {
+    const first = Math.min(page, anchor);
+    const end = Math.max(page, anchor) + 1;
+    const add = !this.has(page);
+    const left = this.endpointAfter(first - 1);
+    const right = this.endpointAfter(end);
+    const next = this.endpoints.slice(0, left);
+    // Keep the membership outside [first, end) and replace the entire interior.
+    if ((left % 2 === 1) !== add) next.push(first);
+    if ((right % 2 === 1) !== add) next.push(end);
+    return new PageSelection(next.concat(this.endpoints.slice(right)));
+  }
+
+  remap(oldOrder: string[], newOrder: string[]): PageSelection {
+    const remaining = new Set<string>();
+    for (const page of this) remaining.add(oldOrder[page - 1]);
+    const endpoints: number[] = [];
+    for (let page = 1; page <= newOrder.length && remaining.size; page++) {
+      if (!remaining.delete(newOrder[page - 1])) continue;
+      if (endpoints.at(-1) === page) endpoints[endpoints.length - 1] = page + 1;
+      else endpoints.push(page, page + 1);
+    }
+    return new PageSelection(endpoints);
+  }
+
+  toText() {
+    const parts: string[] = [];
+    for (let i = 0; i < this.endpoints.length; i += 2) {
+      const first = this.endpoints[i];
+      const last = this.endpoints[i + 1] - 1;
+      parts.push(first === last ? String(first) : first + '-' + last);
+    }
+    return parts.join(',');
+  }
+
+  *[Symbol.iterator]() {
+    for (let i = 0; i < this.endpoints.length; i += 2) {
+      for (let n = this.endpoints[i]; n < this.endpoints[i + 1]; n++) yield n;
+    }
+  }
+}
+
+export function selectedPages(value: string, count: number): PageSelection | null {
+  if (value === 'all') return count ? new PageSelection([1, count + 1]) : PageSelection.empty;
+  if (!value.trim() || value.length > 120_000) return null;
+  const bounds: [number, number][] = [];
+  for (const part of value.split(',')) {
+    const match = /^\s*(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?\s*$/.exec(part);
+    if (!match) return null;
+    const first = Number(match[1]);
+    const last = Number(match[2] || match[1]);
+    if (first < 1 || last < first || last > count) return null;
+    bounds.push([first, last]);
+  }
+  bounds.sort((a, b) => a[0] - b[0]);
+  const endpoints: number[] = [];
+  for (const [first, last] of bounds) {
+    const i = endpoints.length - 1;
+    if (i >= 0 && first <= endpoints[i]) endpoints[i] = Math.max(endpoints[i], last + 1);
+    else endpoints.push(first, last + 1);
+  }
+  return new PageSelection(endpoints);
+}
+
+export function withPageContext(pages: number[], count: number, before: boolean, after: boolean): number[] {
+  const selected = new Set<number>();
+  for (const n of pages) {
+    if (before && n > 1) selected.add(n - 1);
+    selected.add(n);
+    if (after && n < count) selected.add(n + 1);
+  }
+  return Array.from(selected).sort((a, b) => a - b);
+}

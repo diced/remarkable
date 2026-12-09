@@ -1,0 +1,56 @@
+.rd-collection {
+  display: inline-flex;
+  align-items: center;
+}
+.rd-collection-list:popover-open {
+  position: fixed;
+  inset: 0;
+  margin: auto;
+  width: min(24rem, calc(100vw - 1.5rem));
+  max-height: min(28rem, 70dvh);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  box-shadow: 0 3px 15px #0e152825;
+  font-size: 0.8rem;
+}
+.rd-collection-list header,
+.rd-collection-list li {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  padding: 0.2rem 0.6rem;
+}
+.rd-collection-list header {
+  flex: none;
+  justify-content: space-between;
+  background: var(--panel);
+  border-bottom: 1px solid var(--line);
+}
+.rd-collection-scroll {
+  --collection-row-height: 2.5rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+.rd-collection-scroll ul {
+  position: relative;
+}
+.rd-collection-scroll li {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--collection-row-height);
+}
+.rd-collection-list li span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rd-collection-list li small {
+  color: var(--muted);
+}

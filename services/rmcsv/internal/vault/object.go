@@ -42,7 +42,7 @@ func objectCipher(key, salt []byte, kind string) (cipher.AEAD, error) {
 }
 
 func Seal(key []byte, kind string, plaintext []byte) ([]byte, error) {
-	if kind != "chunk" && kind != "manifest" {
+	if kind != "chunk" && kind != "manifest" && kind != "screen" {
 		return nil, errors.New("unknown object type")
 	}
 	return seal(key, kind, plaintext)
@@ -72,7 +72,7 @@ func seal(key []byte, kind string, plaintext []byte) ([]byte, error) {
 }
 
 func Open(key []byte, kind string, ciphertext []byte) ([]byte, error) {
-	if kind != "chunk" && kind != "manifest" {
+	if kind != "chunk" && kind != "manifest" && kind != "screen" {
 		return nil, errors.New("unknown object type")
 	}
 	return open(key, kind, ciphertext)

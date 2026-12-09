@@ -105,10 +105,14 @@ func browserRoute(method string, u *url.URL) bool {
 	}
 
 	switch {
+	case len(p) >= 5 && p[4] == "screen":
+		return method == http.MethodGet && (len(p) == 5 || len(p) == 6)
 	case len(p) == 5 && (p[4] == "head" || p[4] == "passphrase"):
 		return method == http.MethodGet
 	case len(p) == 6 && (p[4] == "objects" || p[4] == "readers"):
 		return method == http.MethodGet && validHexID(p[5])
+	case len(p) == 6 && p[4] == "proposals":
+		return method == http.MethodPut && validHexID(p[5])
 	case len(p) == 6 && p[4] == "revisions":
 		n, err := strconv.ParseUint(p[5], 10, 64)
 		return method == http.MethodGet && err == nil && n > 0 && p[5] == strconv.FormatUint(n, 10)

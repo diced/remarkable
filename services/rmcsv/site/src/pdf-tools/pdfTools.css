@@ -1,0 +1,356 @@
+.pdf-tools {
+  display: flex;
+  position: relative;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-block-size: 0;
+  min-inline-size: 0;
+}
+.pdf-tools[data-dragging]::after {
+  content: 'Insert PDF';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  color: var(--accent);
+  font-weight: 600;
+  background: color-mix(in srgb, var(--panel) 90%, transparent);
+  border: 2px dashed var(--accent);
+  pointer-events: none;
+}
+.pdf-toolbar,
+.pdf-actions,
+.pdf-output {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.2rem 0.45rem;
+  min-inline-size: 0;
+  font-size: 0.78rem;
+}
+.pdf-toolbar,
+.pdf-actions {
+  padding: 0.25rem var(--export-gutter);
+  border: 0;
+  border-bottom: 1px solid var(--line);
+}
+.pdf-tools select,
+.pdf-tools input:not([type='file'], [type='checkbox']) {
+  min-width: 0;
+  min-height: 1.9rem;
+  max-width: 100%;
+  padding: 0.14rem 0.35rem;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel);
+}
+.pdf-toolbar .rd-icon {
+  margin-inline-start: auto;
+}
+.pdf-actions {
+  column-gap: 0.65rem;
+}
+.pdf-actions label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.22rem;
+}
+.pdf-actions input[type='number'] {
+  width: 4.1rem;
+}
+.pdf-actions input[type='checkbox'] {
+  accent-color: var(--accent);
+}
+.pdf-actions select {
+  max-width: min(13rem, 62vw);
+}
+.pdf-actions button {
+  min-height: 1.9rem;
+}
+.pdf-actions button:hover:enabled {
+  text-decoration: underline;
+}
+.pdf-action-apply {
+  color: var(--accent);
+  font-weight: 600;
+}
+.pdf-tools :disabled {
+  cursor: default;
+}
+.pdf-tools button:disabled,
+.pdf-tools fieldset:disabled > * {
+  opacity: 0.55;
+}
+.pdf-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.pdf-page-scroll {
+  position: relative;
+  flex: 1 1 0;
+  min-block-size: 6.5rem;
+  overflow: auto;
+  overflow-anchor: none;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  background: var(--soft);
+}
+.pdf-page-space {
+  position: relative;
+}
+.pdf-page-grid {
+  position: absolute;
+  inset-inline: 0;
+  display: grid;
+  align-items: stretch;
+}
+.pdf-page {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr) auto;
+  min-width: 0;
+  margin: 4px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--panel);
+  text-align: start;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.pdf-page:enabled {
+  cursor: grab;
+}
+.pdf-page img {
+  -webkit-user-drag: none;
+}
+.pdf-page-scroll[data-reordering],
+.pdf-page-scroll[data-reordering] .pdf-page {
+  cursor: grabbing;
+}
+.pdf-page[data-moving] {
+  opacity: 0.6;
+}
+.pdf-drop-line {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+  pointer-events: none;
+}
+.pdf-page-grip {
+  display: none;
+}
+@media (any-pointer: coarse), (hover: none) {
+  .pdf-page-grip {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    z-index: 1;
+    inset: 3px auto auto 3px;
+    width: 36px;
+    height: 36px;
+    color: var(--ink);
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    touch-action: none;
+  }
+  .pdf-page-grip svg {
+    width: 16px;
+    height: 16px;
+  }
+}
+.pdf-page[aria-pressed='true'] {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.pdf-page[aria-pressed='true'] .rd-picker-check {
+  color: white;
+  background: var(--color-blue-600);
+  border-color: var(--color-blue-600);
+}
+.pdf-preview {
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  container-type: size;
+  min-inline-size: 0;
+  min-block-size: 0;
+  overflow: hidden;
+  color: #535353;
+  background: var(--soft);
+  font-size: 0.75rem;
+}
+.pdf-preview-clip {
+  position: relative;
+  display: block;
+  overflow: hidden;
+  background: white;
+}
+.pdf-preview-image {
+  position: absolute;
+  display: grid;
+  place-items: center;
+}
+.pdf-preview-image .rd-thumb-image,
+.pdf-preview-image img {
+  width: 100%;
+  height: 100%;
+}
+.pdf-preview-image img {
+  object-fit: fill;
+}
+.pdf-preview-image[data-measure-only] {
+  visibility: hidden;
+}
+.pdf-note {
+  position: absolute;
+  inset: 0;
+  background: white;
+}
+.pdf-note.lined {
+  inset: 5%;
+  background: repeating-linear-gradient(to bottom, transparent 0 calc(6% - 1px), #c3cada calc(6% - 1px) 6%);
+}
+.pdf-page-caption {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.26rem 0.42rem;
+  border-top: 1px solid var(--line);
+  font-size: 0.75rem;
+}
+.pdf-page-caption b {
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.pdf-source-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pdf-source-page {
+  flex: none;
+  white-space: nowrap;
+}
+.pdf-page-caption .rd-picker-check {
+  margin-inline-start: auto;
+  flex: none;
+}
+.pdf-empty {
+  padding: 0.75rem;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.pdf-output {
+  margin-inline-start: auto;
+}
+.pdf-output input {
+  width: 13rem;
+}
+@media (max-width: 640px) {
+  .pdf-output {
+    flex: 1 1 100%;
+  }
+  .pdf-output input {
+    flex: 1 1 7rem;
+    width: 7rem;
+  }
+  .pdf-actions {
+    max-height: min(26dvh, 9rem);
+    overflow: auto;
+  }
+}
+@media (max-height: 460px) {
+  .pdf-actions {
+    max-height: 20dvh;
+    overflow: auto;
+  }
+  .pdf-tools {
+    min-block-size: 17rem;
+  }
+}
+
+.tools-view {
+  display: flex;
+  flex-direction: column;
+  height: calc(100dvh - var(--mast-height));
+  --export-gutter: var(--page-gutter);
+}
+.tools-heading {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem var(--page-gutter);
+  border-bottom: 1px solid var(--line);
+}
+.tools-heading h1 {
+  font: 600 1.12rem var(--font-sans);
+  white-space: nowrap;
+}
+.tools-heading span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+.tools-notice {
+  padding: 1rem var(--page-gutter);
+}
+:is(.tools-view, .rd-collection) :is(.rd-icon, .rd-button, .rd-primary) {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  border-radius: 4px;
+  padding: 0.35rem 0.55rem;
+  min-height: 2rem;
+}
+:is(.tools-view, .rd-collection) :is(.rd-button, .rd-primary) {
+  border: 1px solid var(--line);
+}
+:is(.tools-view, .rd-collection) button svg {
+  width: 1rem;
+  height: 1rem;
+}
+.tools-view .rd-primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.tools-view .rd-export-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  padding: 0.5rem var(--export-gutter);
+  border-top: 1px solid var(--line);
+  font-size: 0.8rem;
+}
+.tools-view .rd-export-status {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  flex-wrap: wrap;
+}
+.tools-view .rd-picker-check {
+  display: grid;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+.tools-view .rd-error {
+  color: var(--ink);
+  font-weight: 600;
+}

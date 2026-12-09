@@ -17,8 +17,24 @@ export interface LibraryDocument {
 export type DownloadFormat = boolean | 'epub';
 export type Download = (doc: LibraryDocument, format: DownloadFormat) => Promise<void>;
 
+export type LibraryChange =
+  | { action: 'upload'; parent: string; name: string; format: 'pdf' | 'epub' | 'rmdoc' }
+  | { action: 'folder'; parent: string; name: string }
+  | { action: 'rename'; document: string; name: string }
+  | { action: 'move' | 'restore'; document: string; parent: string }
+  | { action: 'favorite'; document: string; favorite: boolean }
+  | { action: 'trash'; document: string };
+export type SubmitChange = (
+  change: LibraryChange,
+  file: Blob | undefined,
+  signal: AbortSignal,
+  authorize?: () => Promise<void>,
+) => Promise<string>;
+
 export interface Library {
+  screen(after: number, signal?: AbortSignal): Promise<import('../screen/frames').FrameResult>;
   head: SignedHead;
+  submitChange: SubmitChange;
   docs: ReadonlyMap<string, LibraryDocument>;
   files(id: string): string[];
   readFile(

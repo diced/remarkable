@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>rmcsv reader</title><link rel="stylesheet" href="/style.css"><script src="/app.js" defer></script></head>
+<body>
+<header><strong>rmcsv <span>reader</span></strong><button id="lock" hidden>Lock</button></header>
+<main>
+<section id="gate"><h1>Open your library</h1><p>Choose the private unlock file shown by <code>rmcsv-reader browse</code>.</p><label class="choose">Choose unlock file<input id="keyfile" type="file" accept=".key"></label></section>
+<section id="workspace" hidden>
+<nav aria-label="Library views"><button id="library">My files</button><button id="trash">Trash</button></nav>
+<div class="heading"><h1 id="title">My files</h1><button id="refresh">Refresh</button></div>
+<div class="filters"><button id="back" hidden>Back</button><input id="search" type="search" aria-label="Search this library view" placeholder="Search titles or folders"></div>
+<ul id="rows"></ul><p id="empty" hidden></p>
+</section>
+<p id="message" role="status" aria-live="polite"></p></main>
+</body></html>

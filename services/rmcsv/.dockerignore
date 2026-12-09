@@ -1,0 +1,10 @@
+**
+!go.mod
+!cmd/
+!cmd/rmcsv/
+!cmd/rmcsv/*.go
+!internal/
+!internal/relay/
+!internal/relay/*.go
+!internal/wire/
+!internal/wire/*.go

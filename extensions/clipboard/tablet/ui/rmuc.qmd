@@ -1,0 +1,425 @@
+; reMarkable 2, Qt 6.10.3, firmware fingerprint checked by the installer.
+VERSION "3.29.2.1"
+
+AFFECT /qml/device/view/main/MainView.qml
+    TRAVERSE Background#root
+        LOCATE AFTER ALL
+        INSERT {
+            function rmucOpenLibraryQuickSettings() {
+                if (rmucLibraryEdge.active && !root.windowLayout.contains("settings/window/quicksettings"))
+                    root.windowNavigator.open("settings/window/quicksettings");
+            }
+            Loader {
+                id: rmucLibraryEdge
+                anchors.top: parent.top
+                anchors.left: parent.left
+                anchors.right: parent.right
+                height: 80
+                z: 20
+                active: root.visible && rootItem.visible && navigator.visible && !root.documentViewActive && !_popupOverlay.active && !root.passcodeHandler.userLocked
+                source: "file:///home/root/.local/share/rmuc/NotebookEdge.qml"
+                onLoaded: { item.openRequested.connect(root.rmucOpenLibraryQuickSettings); }
+            }
+            Loader {
+                id: rmucHost
+                source: "file:///home/root/.local/share/rmuc/Host.qml"
+                onLoaded: {
+                    item.textCopyType = Clipboard.Text;
+                    item.notebook = Clipboard;
+                    item.navigator = Qt.binding(() => root.windowNavigator);
+                    item.layoutModel = Qt.binding(() => root.windowLayout);
+                    item.notifications = Qt.binding(() => root.notificationQueue);
+                    item.activeDocument = Qt.binding(() => root.documentViewActive ? documentView.item : null);
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/TextSelectionMenu.qml
+    TRAVERSE Loader#root
+        LOCATE AFTER ALL
+        INSERT {
+            property var rmucScene: null
+            Loader {
+                id: rmucText
+                source: "file:///home/root/.local/share/rmuc/Access.qml"
+            }
+        }
+        TRAVERSE Component#menuComponent > SelectionContextualMenu
+            LOCATE AFTER MenuButtonWithDivider#pasteButton
+            INSERT {
+                MenuButtonWithDivider {
+                    id: rmucPasteAtCursor
+                    text: qsTr("Paste from PC")
+                    visible: !!rmucText.item && (rmucText.item.link.kind === "png"
+                             ? !!root.rmucScene && root.rmucScene.rmucCanPasteImage : rmucText.item.link.kind.length > 0)
+                    onClicked: {
+                        const link = rmucText.item.link;
+                        if (link.kind === "png") {
+                            if (!root.rmucScene || !root.rmucScene.rmucPasteImage(link, controller ? controller.textCursorPosition : undefined)) return;
+                        } else if (link.incomingText.length) {
+                            if (Clipboard.textString() !== link.incomingText)
+                                Clipboard.setTextFromString(link.incomingText);
+                            controller.pasteClipboardContent(Clipboard.text, SceneController.KeepStyle);
+                        }
+                        root.close();
+                    }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/common/SceneSelectionHandler.qml
+    TRAVERSE Item#selectionRoot
+        LOCATE AFTER ALL
+        INSERT {
+            Loader {
+                id: rmucSelection
+                source: "file:///home/root/.local/share/rmuc/Access.qml"
+            }
+            signal rmucCopyFinished
+            function rmucExport(manual) {
+                const link = rmucSelection.item ? rmucSelection.item.link : null;
+                if (link && link.paired && !link.paused && (manual || link.automatic))
+                    return link.sendSelection(selectionPreview.image.image(), manual);
+                return false;
+            }
+        }
+        TRAVERSE SelectionContextualMenu#tools
+            LOCATE AFTER ArkControls.ContextualMenu.Button#selectionDuplicate
+            INSERT {
+                ArkControls.ContextualMenu.Button {
+                    id: rmucSendSelection
+                    iconSource: "qrc:/ark/icons/send"
+                    type: tools.type
+                    focusPolicy: Qt.NoFocus
+                    visible: !selectionRoot.hideCopyAction && !!rmucSelection.item &&
+                             rmucSelection.item.link.macOnline && !rmucSelection.item.link.paused
+                    objectName: "rmucCopyToMac"
+                    onClicked: { if (selectionRoot.rmucExport(true)) selectionRoot.rmucCopyFinished(); }
+                }
+                ArkControls.ContextualMenu.Button {
+                    id: rmucSelectionBackground
+                    type: tools.type
+                    focusPolicy: Qt.NoFocus
+                    visible: rmucSendSelection.visible
+                    readonly property bool whitePaper: !rmucSelection.item || rmucSelection.item.link.whiteBackground
+                    implicitWidth: rmucSendSelection.implicitWidth
+                    implicitHeight: rmucSendSelection.implicitHeight
+                    contentItem: Column {
+                        spacing: 2
+                        Rectangle {
+                            id: rmucBackgroundSwatch
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            width: 32
+                            height: width
+                            color: "white"
+                            border.width: 2
+                            border.color: "black"
+
+                            Grid {
+                                anchors.centerIn: parent
+                                columns: 4
+                                visible: !rmucSelectionBackground.whitePaper
+                                Repeater {
+                                    model: 16
+                                    Rectangle {
+                                        required property int index
+                                        width: 7
+                                        height: 7
+                                        color: (Math.floor(index / 4) + index) % 2 === 0 ? "black" : "white"
+                                    }
+                                }
+                            }
+                        }
+                        Text {
+                            id: rmucBackgroundCaption
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            text: rmucSelectionBackground.whitePaper ? qsTr("White") : qsTr("Clear")
+                            color: rmucSelectionBackground.tokens.content.icon[rmucSelectionBackground.state].fill
+                            font.family: rmucSelectionBackground.font.family
+                            font.pixelSize: 17
+                            font.weight: Font.Medium
+                        }
+                    }
+                    objectName: "rmucBackground"
+                    onClicked: { rmucSelection.item.link.toggleSelectionBackground(); }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DeviceSceneView.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT {
+            readonly property bool rmucCanPasteImage: !!root.document && (root.notePage || root.document.fileType === Document.Pdf) &&
+                                                     root.status === SceneView.Active && !root.pageError && !!root.tileManager && !!root.controller
+            signal rmucPasteNotice(string message)
+            signal rmucSelectForImagePaste()
+            function rmucPasteImage(link, scenePosition) {
+                if (!root.rmucCanPasteImage) {
+                    root.rmucPasteNotice(qsTr("Open a notebook or PDF page to paste the image"));
+                    return false;
+                }
+                if (!root.controller.isLayerVisible(root.controller.currentLayer)) {
+                    root.rmucPasteNotice(qsTr("Show the current layer to paste"));
+                    return false;
+                }
+                if (scenePosition === undefined) {
+                    const area = root.availableSceneRect;
+                    scenePosition = root.viewToScene(Qt.point(area.x + area.width / 2, area.y + area.height / 2));
+                }
+                root.rmucSelectForImagePaste();
+                return link.pasteImage(root.controller, scenePosition);
+            }
+        }
+    END TRAVERSE
+    TRAVERSE FocusScope#root > Item > Item#uiOverlay > TextSelectionMenu#textSelectionMenu
+        LOCATE AFTER ALL
+        INSERT { rmucScene: root }
+    END TRAVERSE
+    TRAVERSE FocusScope#root > Component#selectionHandlerComponent > SceneSelectionHandler#selectionHandler
+        LOCATE AFTER ALL
+        INSERT { onRmucCopyFinished: { root.endItemSelection(); } }
+        REBUILD onCopy
+            LOCATE AFTER STREAM / { /
+            INSERT { selectionHandler.rmucExport(false); }
+        END REBUILD
+        REBUILD onCut
+            LOCATE AFTER STREAM / { /
+            INSERT { selectionHandler.rmucExport(false); }
+        END REBUILD
+    END TRAVERSE
+    TRAVERSE FocusScope#root > Component#partitionSelectGestureComponent > PartitionSelectGesture#partSelect
+        LOCATE AFTER ALL
+        INSERT {
+            rmucCanPasteImage: root.rmucCanPasteImage
+            onRmucPasteRequested: (link) => {
+                root.rmucPasteImage(link, partSelect.initialPos);
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/PartitionSelectGesture.qml
+    TRAVERSE Item#gestureHandler
+        LOCATE AFTER ALL
+        INSERT {
+            property bool rmucCanPasteImage: false
+            signal rmucPasteRequested(var link)
+            Loader {
+                id: rmucHold
+                source: "file:///home/root/.local/share/rmuc/Access.qml"
+            }
+        }
+        TRAVERSE SelectionContextualMenu#selectBelow
+            LOCATE AFTER ALL
+            INSERT {
+                ArkControls.ContextualMenu.Button {
+                    id: rmucPasteImage
+                    type: ArkTokens.ContextualMenu.secondary
+                    focusPolicy: Qt.NoFocus
+                    text: qsTr("Paste from PC")
+                    visible: gestureHandler.rmucCanPasteImage && !!rmucHold.item && rmucHold.item.link.kind === "png"
+                    onClicked: {
+                        gestureHandler.rmucPasteRequested(rmucHold.item.link);
+                        gestureHandler._endCurrentOperation();
+                    }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DocumentView.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT {
+            function rmucOpenQuickSettings() {
+                if (root.visible && root.documentLoaded && !root.subdialogOpen && !root.fullscreenSubDialogOpen)
+                    root.windowNavigator.open("settings/window/quicksettings");
+            }
+            Loader {
+                id: rmucNotebookEdge
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.left: parent.left
+                height: 80
+                z: 20
+                active: root.visible && root.documentLoaded && !root.subdialogOpen && !root.fullscreenSubDialogOpen
+                source: "file:///home/root/.local/share/rmuc/NotebookEdge.qml"
+                onLoaded: { item.openRequested.connect(root.rmucOpenQuickSettings); }
+            }
+            Loader {
+                id: rmucDocument
+                source: "file:///home/root/.local/share/rmuc/Access.qml"
+                readonly property var link: item ? item.link : null
+                property bool hasCapture: false
+                Connections {
+                    target: Clipboard
+                    function onItemsChanged() { rmucDocument.hasCapture = false; }
+                    function onTextChanged() { rmucDocument.hasCapture = false; }
+                }
+                readonly property string imageID: link && link.kind === "png" && root.visible && sceneView.rmucCanPasteImage ? link.incomingID : ""
+                onImageIDChanged: {
+                    const offeredID = rmucDocument.imageID;
+                    if (!offeredID) return;
+                    root.showNotification({
+                        message: qsTr("Image received from PC"),
+                        action: qsTr("Paste from PC"),
+                        onClicked: () => {
+                            const link = rmucDocument.link;
+                            if (!link || link.incomingID !== offeredID || link.kind !== "png") {
+                                root.showNotification({message: qsTr("Image no longer available. Send it again from your PC.")});
+                                return false;
+                            }
+                            return sceneView.rmucPasteImage(link);
+                        }
+                    });
+                }
+            }
+        }
+        TRAVERSE DeviceSceneView#sceneView
+            LOCATE AFTER ALL
+            INSERT {
+                onRmucPasteNotice: (message) => { root.showNotification({message: message}); }
+                onRmucSelectForImagePaste: {
+                    if (sceneView.selectionHandler) sceneView.endItemSelection();
+                    if (sceneView.textMode) root.exitTextMode(false);
+                    documentViewTools.selectionPen.tool = Line.SelectionTool;
+                    documentViewTools.activeTool = "selection";
+                    toolbar.selectSelection();
+                }
+            }
+        END TRAVERSE
+        TRAVERSE Connections
+            ASSERT onSnippetCopied
+            REBUILD onSnippetCopied
+                LOCATE AFTER { clipboardNotificationVisible = documentViewTools.activePen.tool === Line.SelectionTool; }
+                INSERT {
+                    rmucDocument.hasCapture = Clipboard.hasItems;
+                    const link = rmucDocument.link;
+                    if (rmucDocument.hasCapture && link && link.automatic && link.paired && !link.paused)
+                        link.sendCapture(Clipboard, false);
+                }
+            END REBUILD
+        END TRAVERSE
+        TRAVERSE Item#_uiContainer > NotificationBar#notificationBar
+            LOCATE AFTER ALL
+            INSERT {
+                rmucCanSendCapture: rmucDocument.hasCapture && Clipboard.hasItems && Clipboard.lastCopiedType === Clipboard.Items &&
+                                    !!rmucDocument.link && rmucDocument.link.macOnline && !rmucDocument.link.paused
+                onRmucSendCapture: {
+                    if (notificationBar.rmucCanSendCapture) rmucDocument.link.sendCapture(Clipboard, true);
+                }
+            }
+        END TRAVERSE
+        REBUILD pasteFromShortcut
+            LOCATE BEFORE { if (Clipboard.lastCopiedType === Clipboard.Items && Clipboard.hasItems) }
+            INSERT {
+                if (rmucDocument.imageID) {
+                    sceneView.rmucPasteImage(rmucDocument.link);
+                    return;
+                }
+            }
+        END REBUILD
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/NotificationBar.qml
+    IMPORT ark.controls 1.0 ArkControls
+    TRAVERSE Rectangle#root
+        LOCATE AFTER ALL
+        INSERT {
+            property bool rmucCanSendCapture: false
+            signal rmucSendCapture()
+        }
+        TRAVERSE StatusIndicatorNotification#clipboardNotification
+            LOCATE AFTER ALL
+            INSERT {
+                ArkControls.NotificationBar.Divider {
+                    type: clipboardNotification.type
+                    visible: rmucSendButton.visible
+                }
+                ArkControls.NotificationBar.Button {
+                    id: rmucSendButton
+                    objectName: "rmucSendCapture"
+                    type: clipboardNotification.type
+                    text: qsTr("Send to PC")
+                    visible: root.rmucCanSendCapture
+                    onClicked: root.rmucSendCapture()
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/navigator/Sidebar.qml
+    TRAVERSE FocusScope#root > ColumnLayout#filterColumn
+        LOCATE BEFORE Common.Background#spacer
+        INSERT {
+            ArkControls.SidebarItem {
+                id: rmucSettings
+                text: qsTr("PC sync")
+                iconSource: "qrc:/ark/icons/paste"
+                Layout.preferredHeight: Common.Values.navigatorSidebarItemHeight
+                Layout.preferredWidth: parent.width
+                onClicked: {
+                    const component = Qt.createComponent("file:///home/root/.local/share/rmuc/Settings.qml");
+                    if (component.status === Component.Ready) {
+                        const panel = component.createObject(root.Window.window.contentItem);
+                        if (panel) { root.hide(); panel.open(); }
+                    }
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+; rm-shot and the XOVI broker live on this tablet. The optional backend loads separately.
+SLOT rmucScreenControl
+    INSERT {
+        QuickSettingsToggle {
+            id: rmucScreenControl
+            objectName: "rmucScreenToMac"
+            selected: false
+            iconSource: "qrc:/ark/icons/screenshot"
+            enabled: !!rmucCapture.item
+            Text {
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: 3
+                text: qsTr("Send to PC")
+                font.pixelSize: 16
+                color: "black"
+            }
+            Loader {
+                id: rmucCapture
+                source: "file:///home/root/.local/share/rmuc/ScreenRequest.qml"
+            }
+            onClicked: {
+                if (rmucCapture.item) rmucCapture.item.request();
+            }
+        }
+    }
+END SLOT
+
+AFFECT /qt/qml/xofm/modules/settings/qml/quicksettings/ToggleColumn.qml
+    IMPORT xofm.libs.settings 1.0
+    TRAVERSE ColumnLayout#root
+        LOCATE AFTER Repeater
+        INSERT SLOT rmucScreenControl
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qt/qml/xofm/modules/settings/qml/quicksettings/ToggleGrid.qml
+    IMPORT xofm.libs.settings 1.0
+    TRAVERSE GridLayout#root
+        LOCATE AFTER Repeater
+        INSERT SLOT rmucScreenControl
+    END TRAVERSE
+END AFFECT

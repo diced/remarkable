@@ -1,0 +1,215 @@
+package relay
+
+import (
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"syscall"
+
+	"rmcsv/internal/wire"
+)
+
+func bearer(r *http.Request) string {
+	auth := r.Header.Values("Authorization")
+	if len(auth) != 1 {
+		return ""
+	}
+	token, ok := strings.CutPrefix(auth[0], "Bearer ")
+	if !ok || !validToken(token) {
+		return ""
+	}
+	return token
+}
+
+func respondError(w http.ResponseWriter, err error) {
+	code := http.StatusServiceUnavailable
+	switch {
+	case errors.Is(err, errMailboxLimit):
+		code = http.StatusTooManyRequests
+	case errors.Is(err, errInvalid):
+		code = http.StatusBadRequest
+	case errors.Is(err, errTooLarge):
+		code = http.StatusRequestEntityTooLarge
+	case errors.Is(err, errConflict):
+		code = http.StatusConflict
+	case errors.Is(err, errUnauthorized):
+		code = http.StatusUnauthorized
+	case errors.Is(err, fs.ErrNotExist), errors.Is(err, errNoHead):
+		code = http.StatusNotFound
+	case errors.Is(err, syscall.ENOSPC):
+		code = http.StatusInsufficientStorage
+	}
+	http.Error(w, http.StatusText(code), code)
+}
+
+func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// Route by exact path. Never redirect a credential-bearing request.
+	parts := strings.Split(r.URL.EscapedPath(), "/")
+	if len(parts) < 4 || len(parts) > 7 || parts[0] != "" || parts[1] != "v2" || !validHexID(parts[3]) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+		http.NotFound(w, r)
+		return
+	}
+	if len(parts) == 4 && parts[2] == "accounts" {
+		s.lookupAccount(w, r, parts[3])
+		return
+	}
+	if parts[2] != "vaults" {
+		http.NotFound(w, r)
+		return
+	}
+	id := parts[3]
+	token := bearer(r)
+	if len(parts) == 5 && parts[4] == "account" {
+		s.registerAccount(w, r, id, token)
+		return
+	}
+	if len(parts) == 5 && parts[4] == "passphrase" {
+		s.servePassphrase(w, r, id, token)
+		return
+	}
+	if len(parts) == 6 && parts[4] == "readers" && validHexID(parts[5]) {
+		s.serveReaderGrant(w, r, id, parts[5], token)
+		return
+	}
+	if len(parts) >= 6 && parts[4] == "links" && validHexID(parts[5]) {
+		if len(parts) == 7 && parts[6] != "request" && parts[6] != "grant" {
+			http.NotFound(w, r)
+			return
+		}
+		action := ""
+		if len(parts) == 7 {
+			action = parts[6]
+		}
+		s.serveLink(w, r, linkID{id, parts[5]}, action, token)
+		return
+	}
+	if len(parts) > 6 {
+		http.NotFound(w, r)
+		return
+	}
+	if len(parts) == 4 {
+		if r.Method != http.MethodPut {
+			methodError(w, "PUT")
+			return
+		}
+		digest := sha256.Sum256([]byte(token))
+		if token == "" || subtle.ConstantTimeCompare(digest[:], s.provision[:]) != 1 {
+			respondError(w, errUnauthorized)
+			return
+		}
+		var c credentials
+		if err := decodeRecord(r.Body, 1024, &c); err != nil {
+			respondError(w, err)
+			return
+		}
+		if err := s.register(id, c); err != nil {
+			respondError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	write := r.Method == http.MethodPut
+	if !write && r.Method != http.MethodGet {
+		methodError(w, "GET, PUT")
+		return
+	}
+	if err := s.authorized(id, token, write); err != nil {
+		respondError(w, err)
+		return
+	}
+	switch {
+	case len(parts) == 6 && parts[4] == "objects" && validHexID(parts[5]):
+		if write {
+			s.upload(w, r, id, parts[5])
+			return
+		}
+		f, err := os.Open(s.objectPath(id, parts[5]))
+		if err != nil {
+			respondError(w, err)
+			return
+		}
+		defer f.Close()
+		info, err := f.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxObject {
+			respondError(w, errDamaged)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		_, _ = io.Copy(w, f)
+	case len(parts) == 5 && parts[4] == "head":
+		if write {
+			var h wire.Head
+			if err := decodeRecord(r.Body, maxHead, &h); err != nil {
+				respondError(w, err)
+				return
+			}
+			if err := s.commit(id, h); err != nil {
+				respondError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		h, err := s.latest(id)
+		writeHead(w, h, err)
+	case len(parts) == 6 && parts[4] == "revisions":
+		if write {
+			methodError(w, "GET")
+			return
+		}
+		n, err := strconv.ParseUint(parts[5], 10, 64)
+		if err != nil || n == 0 || strconv.FormatUint(n, 10) != parts[5] {
+			http.NotFound(w, r)
+			return
+		}
+		h, err := s.revision(id, n)
+		writeHead(w, h, err)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func methodError(w http.ResponseWriter, allow string) {
+	w.Header().Set("Allow", allow)
+	http.Error(w, "Method Not Allowed", http.StatusMethodNotAllowed)
+}
+
+func writeHead(w http.ResponseWriter, h wire.Head, err error) {
+	if err != nil {
+		respondError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(h)
+}
+
+func (s *Store) upload(w http.ResponseWriter, r *http.Request, id, hash string) {
+	if r.ContentLength > MaxObject {
+		respondError(w, errTooLarge)
+		return
+	}
+	select {
+	case s.uploads <- struct{}{}:
+		defer func() { <-s.uploads }()
+	default:
+		w.Header().Set("Retry-After", "1")
+		http.Error(w, "Busy", http.StatusServiceUnavailable)
+		return
+	}
+	if err := s.putObject(id, hash, r.Body); err != nil {
+		respondError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}

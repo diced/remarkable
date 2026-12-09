@@ -1,0 +1,181 @@
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter Variable';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+*,
+::before,
+::after {
+  box-sizing: border-box;
+}
+h1,
+h2,
+p,
+ul,
+ol {
+  margin: 0;
+}
+button,
+input,
+summary,
+select {
+  font: inherit;
+  color: inherit;
+}
+button,
+input,
+select {
+  background: transparent;
+  border: 0;
+  padding: 0;
+}
+a {
+  color: inherit;
+  text-decoration: none;
+}
+svg {
+  display: block;
+  flex: none;
+}
+button {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+summary {
+  cursor: pointer;
+}
+[hidden] {
+  display: none !important;
+}
+:root {
+  --color-black-200: #606060;
+  --color-black-800: #131313;
+  --color-blue-50: #dee4f2;
+  --color-blue-200: #acbbdd;
+  --color-blue-300: #889dce;
+  --color-blue-600: #3a538d;
+  --color-blue-800: #1e2a48;
+  --color-blue-950: #090d16;
+  --font-jetbrains-mono: 'JetBrains Mono Variable';
+  --font-inter: 'Inter Variable';
+  --font-mono: var(--font-jetbrains-mono), monospace;
+  --font-sans: var(--font-inter), sans-serif;
+}
+html {
+  font-family: var(--font-jetbrains-mono), monospace;
+  color-scheme: light dark;
+  color: black;
+  --paper: #fff;
+  --panel: #fff;
+  --ink: var(--color-black-800);
+  --muted: var(--color-black-200);
+  --line: #d7dae0;
+  --soft: #f0f2f5;
+  --accent: var(--color-blue-600);
+  --accent-ink: #fff;
+  --tint: var(--color-blue-50);
+}
+html:not(.dark) {
+  color-scheme: light;
+}
+html.dark {
+  color-scheme: dark;
+  color: var(--color-blue-50);
+  --paper: #101216;
+  --panel: #181b21;
+  --ink: #f1f3f8;
+  --muted: #a7aebc;
+  --line: #333945;
+  --soft: #20252d;
+  --accent: var(--color-blue-300);
+  --accent-ink: var(--color-blue-950);
+  --tint: var(--color-blue-800);
+}
+body {
+  margin: 0;
+  min-width: 280px;
+  background: var(--paper);
+  color: var(--ink);
+}
+button,
+a,
+select,
+summary {
+  -webkit-tap-highlight-color: transparent;
+}
+button:not(:disabled),
+select,
+summary {
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+  opacity: 0.55;
+}
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+::selection {
+  background: var(--color-blue-200);
+  color: var(--color-blue-950);
+}
+:root {
+  --mast-height: 48px;
+  --page-gutter: clamp(1rem, 2vw, 1.5rem);
+}
+.workspace-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-height: 2rem;
+  padding: 0.35rem 0.65rem;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--ink);
+  background: var(--panel);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+.workspace-button:hover:enabled {
+  background: var(--soft);
+}
+@media (pointer: coarse) {
+  .workspace-button {
+    min-height: 2.75rem;
+  }
+}
+.la-sr-only,
+.skip-link:not(:focus) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
+details.profile-wrap > summary,
+details.row-menu > summary {
+  list-style: none;
+  cursor: pointer;
+}
+details.profile-wrap > summary::-webkit-details-marker,
+details.row-menu > summary::-webkit-details-marker {
+  display: none;
+}

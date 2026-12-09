@@ -1,0 +1,33 @@
+# Build outputs and dependency caches
+build/
+.build/
+.swiftpm/xcode/
+xcuserdata/
+__pycache__/
+*.pyc
+node_modules/
+.pnpm-store/
+/extensions/clipboard/windows/bin/
+/extensions/clipboard/windows/obj/
+
+# Local configuration, credentials and device exports
+.env
+.env.*
+!.env.example
+secrets/
+signing-identity
+identity.pem
+*.p12
+*.pfx
+*.key
+provision.token
+state.json
+state.json.pending
+*.grant
+*.rmdoc
+*.sync-work/
+.rmcsv-restore-incomplete-*/
+
+# Desktop metadata
+.DS_Store
+Thumbs.db

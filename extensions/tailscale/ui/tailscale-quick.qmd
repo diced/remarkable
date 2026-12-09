@@ -1,0 +1,28 @@
+; reMarkable 2, firmware 3.29.2.1
+VERSION "3.29.2.1"
+
+SLOT tailscaleNativeTile
+    INSERT {
+        Loader {
+            id: tailscaleTileLoader
+            objectName: "tailscaleQuickTile"
+            active: root.visible
+            visible: status === Loader.Ready
+            source: "file:///home/root/.local/share/tailscale-quick/Tile.qml"
+        }
+    }
+END SLOT
+
+AFFECT /qt/qml/xofm/modules/settings/qml/quicksettings/ToggleColumn.qml
+    TRAVERSE ColumnLayout#root
+        LOCATE AFTER Repeater
+        INSERT SLOT tailscaleNativeTile
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qt/qml/xofm/modules/settings/qml/quicksettings/ToggleGrid.qml
+    TRAVERSE GridLayout#root
+        LOCATE AFTER Repeater
+        INSERT SLOT tailscaleNativeTile
+    END TRAVERSE
+END AFFECT

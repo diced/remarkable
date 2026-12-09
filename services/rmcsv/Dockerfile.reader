@@ -1,0 +1,23 @@
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+WORKDIR /src
+COPY site/package.json site/pnpm-lock.yaml ./
+RUN corepack pnpm install --frozen-lockfile
+COPY site/ ./
+RUN corepack pnpm build
+
+FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS build
+WORKDIR /src
+COPY go.mod ./
+COPY cmd/rmcsv-site/ cmd/rmcsv-site/
+ARG TARGETOS
+ARG TARGETARCH
+RUN --mount=type=cache,target=/root/.cache/go-build CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -mod=readonly -trimpath -ldflags="-s -w" -o /out/reader ./cmd/rmcsv-site && cp /usr/local/go/LICENSE /out/GO-LICENSE
+
+FROM scratch
+COPY --from=build /out/reader /reader
+COPY --from=build /out/GO-LICENSE /licenses/go.txt
+COPY --from=web /src/dist/ /www/
+USER 10001:10001
+ENV RMCSV_SITE_LISTEN=:8082
+EXPOSE 8082
+ENTRYPOINT ["/reader"]

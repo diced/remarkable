@@ -1,0 +1,284 @@
+; reMarkable 2, 3.29.2.1
+VERSION "3.29.2.1"
+
+SLOT savedToolsRemoveButton
+    INSERT {
+        ArkControls.FoldoutItem {
+            objectName: "removeSavedWritingTool"
+            visible: !!root.savedToolsEditor
+            label: qsTr("Remove tool")
+            iconSource: "qrc:/ark/icons/trashcan"
+            topDivider: true
+            Layout.fillWidth: true
+            antialiasing: root.antialiasing
+            focusPolicy: Qt.NoFocus
+            onClicked: { if (root.savedToolsEditor) root.savedToolsEditor.removeSlot(); }
+        }
+    }
+END SLOT
+
+AFFECT /qt/qml/xofm/libs/toolbar/qml/WritingTool.qml
+    TRAVERSE PenTool#root
+        LOCATE AFTER ALL
+        INSERT { property var savedToolsEditor: null }
+        REBUILD onPenToolSelected
+            LOCATE AFTER STREAM / { /
+            INSERT { if (root.savedToolsEditor) { root.savedToolsEditor.change({tool: tool}); return; } }
+        END REBUILD
+        REBUILD onPenThicknessSelected
+            LOCATE AFTER STREAM / { /
+            INSERT { if (root.savedToolsEditor) { root.savedToolsEditor.change({thickness: thickness}); return; } }
+        END REBUILD
+        REBUILD onPenColorSelected
+            LOCATE AFTER STREAM / { /
+            INSERT { if (root.savedToolsEditor) { root.savedToolsEditor.change({color: paletteEnum, colorCode: rgb}); return; } }
+        END REBUILD
+        REBUILD onHighlighterSnapToTextSelected
+            LOCATE AFTER STREAM / { /
+            INSERT { if (root.savedToolsEditor) { root.savedToolsEditor.change({snapHighlighterToText: enabled}); return; } }
+        END REBUILD
+        REBUILD onPressed
+            LOCATE AFTER STREAM / { /
+            INSERT {
+                if (root.savedToolsEditor) {
+                    const mode = root.toolbar.selectedTool === root ? Toolbar.SelectMode.Activate : Toolbar.SelectMode.DontActivate;
+                    root.toolbar.requestPenSelect(root, mode);
+                    return;
+                }
+            }
+        END REBUILD
+        TRAVERSE Connections
+            ASSERT onPropertyChanged
+            REPLACE target WITH { target: root.savedToolsEditor ? null : root.pen }
+        END TRAVERSE
+        TRAVERSE Connections
+            ASSERT onSelectPen
+            REPLACE target WITH { target: root.savedToolsEditor ? null : root.toolbar }
+        END TRAVERSE
+        TRAVERSE Item[:foldoutContent] > ColumnLayout#columnSelector
+            LOCATE AFTER HighlighterToggle
+            INSERT SLOT savedToolsRemoveButton
+        END TRAVERSE
+        TRAVERSE Item[:foldoutContent] > RowLayout#rowSelector > ColumnLayout
+            ASSERT ColorGrid
+            LOCATE AFTER HighlighterToggle
+            INSERT SLOT savedToolsRemoveButton
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+; Resolve the model after the view has set every required ToolLoader property.
+; Deferring the stock source assignment also lets asynchronous Loader finish construction.
+AFFECT /qt/qml/xofm/libs/toolbar/qml/ToolLoader.qml
+    TRAVERSE Loader#root
+        REPLACE onSourceUrlChanged WITH {
+            function savedToolsLoadSource() {
+                if (!root.savedToolsLoaderReady || !root.toolbar || !root.model) return;
+                const requiredProperties = { toolbar: root.toolbar, antialiasing: root.antialiasing, type: root.buttonType, group: root.group };
+                if (model.widget) {
+                    const url = WidgetHelper.componentUrl(model.widget, "detail");
+                    const viewInjections = WidgetHelper.injections(model.widget, "detail");
+                    const injections = WidgetHelper.mergeInjections(viewInjections, requiredProperties);
+                    setSource(url, injections);
+                    return;
+                }
+                if (sourceUrl === "") return;
+                setSource(sourceUrl, requiredProperties);
+            }
+        }
+        LOCATE AFTER ALL
+        INSERT {
+            property bool savedToolsLoaderReady: false
+            Component.onCompleted: {
+                root.savedToolsLoaderReady = true;
+                Qt.callLater(root.savedToolsLoadSource);
+            }
+            onSourceUrlChanged: { if (root.savedToolsLoaderReady) Qt.callLater(root.savedToolsLoadSource); }
+            onToolbarChanged: { if (root.savedToolsLoaderReady) Qt.callLater(root.savedToolsLoadSource); }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT {
+            Loader {
+                id: savedToolsBackend
+                source: "file:///home/root/.local/share/saved-tools/Store.qml"
+            }
+            readonly property var savedToolsStore: savedToolsBackend.item ? savedToolsBackend.item.store : null
+            readonly property var savedToolsEntries: savedToolsStore ? savedToolsStore.entries : []
+            readonly property int savedToolsCapacity: Math.floor(Math.max(innerWidth, innerHeight) / ArkTokens.Style.variable.controlsHeight.large) - 1
+            readonly property int savedToolsLimit: savedToolsStore ? savedToolsStore.capacity : 0
+            readonly property int savedToolsButtons: savedToolsStore ? Math.min(savedToolsLimit, savedToolsEntries.length + 1) : 0
+            readonly property int savedToolsReserved: Math.min(savedToolsButtons, Math.max(Math.ceil(2 * savedToolsButtons / 3), savedToolsCapacity - 8))
+            readonly property real savedToolsExtent: ArkTokens.Style.variable.controlsHeight.large * savedToolsReserved / Math.max(1, savedToolsButtons)
+            property Item savedToolsSecondary: null
+            readonly property string savedToolsAnchor: savedToolsSecondary?.shown && savedToolsSecondary?.item?.objectName === "secondaryPenMenu" ? "secondaryPenMenu" : "primaryPenMenu"
+            property string savedToolsPendingId: ""
+            PenToolModel { id: savedToolsWritingTypes }
+        }
+        REBUILD showableToolsCount
+            LOCATE BEFORE ALL
+            REMOVE UNTIL END
+            INSERT { Math.max(0, root.savedToolsCapacity - root.savedToolsReserved) }
+        END REBUILD
+        TRAVERSE Item#toolbar > GridLayout#toolLayout > Repeater#editingTools
+            REPLACE delegate WITH {
+                delegate: GridLayout {
+                    id: savedToolsGroup
+                    required property var model
+                    readonly property bool vertical: toolLayout.flow === GridLayout.TopToBottom
+                    readonly property bool isSecondary: originalTool.item?.objectName === "secondaryPenMenu"
+                    readonly property bool hostsSavedTools: originalTool.item?.objectName === root.savedToolsAnchor
+                    onIsSecondaryChanged: { if (isSecondary) root.savedToolsSecondary = originalTool; }
+                    flow: toolLayout.flow
+                    columns: vertical ? 1 : -1
+                    rows: vertical ? -1 : 1
+                    rowSpacing: 0
+                    columnSpacing: 0
+                    visible: originalTool.shown && root.expanded
+                    z: originalTool.item?.totalHeight > root.height || (hostsSavedTools && !!root.selectedTool?.savedToolsPreset) ? 1 : 0
+
+                    function addWritingTool() {
+                        if (!root.savedToolsStore || root.savedToolsEntries.length >= root.savedToolsLimit) return;
+                        const selected = root.selectedPen;
+                        const current = selected?.savedToolsPreset || (selected?.penToolType === "secondary" ? root.secondaryPen : root.primaryPen);
+                        const writing = [current, root.primaryPen, root.secondaryPen].find(p => p && savedToolsWritingTypes.isValidTool(p.tool));
+                        const pen = writing || root.primaryPen;
+                        if (!pen) return;
+                        const id = root.savedToolsStore.add({
+                            tool: writing ? pen.tool : savedToolsWritingTypes.defaultTool(),
+                            color: pen.color, colorCode: pen.colorCode,
+                            thickness: pen.thickness, snapHighlighterToText: pen.snapHighlighterToText
+                        });
+                        if (!id) {
+                            root.showNotification({message: qsTr("Couldn’t add tool")});
+                            return;
+                        }
+                        root.savedToolsPendingId = id;
+                        Qt.callLater(savedToolsGroup.openAddedTool);
+                    }
+                    function openAddedTool() {
+                        if (!hostsSavedTools || !root.savedToolsPendingId) return;
+                        for (let i = 0; i < savedToolSlots.count; ++i) {
+                            const slot = savedToolSlots.itemAt(i)?.item;
+                            if (slot?.savedToolsPreset?.id === root.savedToolsPendingId) {
+                                root.savedToolsPendingId = "";
+                                root.requestPenSelect(slot, Toolbar.SelectMode.DontActivate);
+                                slot.ensureSelection();
+                                slot.foldout.visible = true;
+                                return;
+                            }
+                        }
+                    }
+
+                    ToolLoader {
+                        id: originalTool
+                        model: savedToolsGroup.model
+                        objectName: "editingToolLoader_" + item?.objectName
+                        buttonType: ToolbarTool.Type.ToolbarButton
+                        toolbar: root
+                        antialiasing: root.antialiasing
+                        asynchronous: !root.visible
+                        visible: shown && root.expanded
+                        onSelect: (tool) => root._select(tool)
+                    }
+                    Repeater {
+                        id: savedToolSlots
+                        model: savedToolsGroup.hostsSavedTools ? root.savedToolsLimit : 0
+                        delegate: Loader {
+                            id: savedSlotLoader
+                            required property int index
+                            readonly property bool needed: index < root.savedToolsEntries.length
+                            active: false
+                            visible: needed
+                            Layout.preferredWidth: savedToolsGroup.vertical ? root.minSize.width : root.savedToolsExtent
+                            Layout.preferredHeight: savedToolsGroup.vertical ? root.savedToolsExtent : root.minSize.height
+                            Layout.minimumWidth: Layout.preferredWidth
+                            Layout.maximumWidth: Layout.preferredWidth
+                            Layout.minimumHeight: Layout.preferredHeight
+                            Layout.maximumHeight: Layout.preferredHeight
+                            z: item?.foldoutVisible ? 2 : 0
+                            onLoaded: { if (root.savedToolsPendingId) Qt.callLater(savedToolsGroup.openAddedTool); }
+                            function syncSlot() {
+                                if (active === needed) return;
+                                if (needed) {
+                                    setSource("file:///home/root/.local/share/saved-tools/SavedPen.qml", {
+                                        toolbar: root, slotIndex: index, type: ToolbarTool.Type.ToolbarButton
+                                    });
+                                }
+                                active = needed;
+                            }
+                            onNeededChanged: Qt.callLater(syncSlot)
+                            Component.onCompleted: syncSlot()
+                        }
+                    }
+                    ArkControls.ToolButton {
+                        objectName: savedToolsGroup.hostsSavedTools ? "addWritingTool" : ""
+                        visible: savedToolsGroup.hostsSavedTools && !!root.savedToolsStore && root.savedToolsEntries.length < root.savedToolsLimit
+                        focusPolicy: Qt.NoFocus
+                        iconSource: "qrc:/ark/icons/plus"
+                        Layout.preferredWidth: savedToolsGroup.vertical ? root.minSize.width : root.savedToolsExtent
+                        Layout.preferredHeight: savedToolsGroup.vertical ? root.savedToolsExtent : root.minSize.height
+                        Layout.minimumWidth: Layout.preferredWidth
+                        Layout.maximumWidth: Layout.preferredWidth
+                        Layout.minimumHeight: Layout.preferredHeight
+                        Layout.maximumHeight: Layout.preferredHeight
+                        onClicked: savedToolsGroup.addWritingTool()
+                    }
+                }
+            }
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DocumentView.qml
+    TRAVERSE FocusScope#root
+        REBUILD pasteFromShortcut
+            LOCATE BEFORE { documentViewTools.primaryPen.tool = Line.SelectionTool; }
+            INSERT {
+                if (toolbar.selectedPen?.savedToolsPreset) {
+                    toolbar.selectPen("primary");
+                    toolbar.closeFoldout();
+                }
+            }
+        END REBUILD
+        LOCATE AFTER ALL
+        INSERT {
+            Connections {
+                target: toolbar
+                function onRequestPenSelect(penTool, mode) {
+                    if (penTool?.savedToolsPreset && sceneView.textMode) root.exitTextMode(false);
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DeviceSceneView.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT {
+            readonly property var savedToolsEffectivePen: root.toolbar?.selectedPen?.savedToolsPreset ?? documentViewTools.activePen
+        }
+        TRAVERSE ScenePenInputHandler#strokeHandler
+            REBUILD gestureMode
+                LOCATE BEFORE ALL
+                REPLACE { documentViewTools.activePen } WITH { root.savedToolsEffectivePen }
+            END REBUILD
+            REPLACE lineTool WITH { lineTool: root.savedToolsEffectivePen.tool }
+            REPLACE lineColor WITH { lineColor: root.savedToolsEffectivePen.color }
+            REBUILD lineThickness
+                LOCATE BEFORE ALL
+                REPLACE { documentViewTools.activePen } WITH { root.savedToolsEffectivePen }
+            END REBUILD
+            REPLACE lineArgbCode WITH { lineArgbCode: root.savedToolsEffectivePen.colorCode }
+            REBUILD onStrokeCompleted
+                LOCATE BEFORE ALL
+                REPLACE { documentViewTools.activePen } WITH { root.savedToolsEffectivePen }
+            END REBUILD
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT

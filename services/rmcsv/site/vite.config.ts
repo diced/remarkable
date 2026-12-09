@@ -1,0 +1,38 @@
+import { randomBytes } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
+import react from '@vitejs/plugin-react';
+import { defineConfig } from 'vite';
+
+export default defineConfig(({ command, isPreview }) => {
+  // Vite tags its development scripts and injected styles with this nonce.
+  const nonce = command === 'serve' && !isPreview ? randomBytes(18).toString('base64') : undefined;
+  return {
+    base: './',
+    html: { cspNonce: nonce },
+    plugins: [
+      react(),
+      nonce !== undefined && {
+        name: 'reader-dev-csp',
+        transformIndexHtml(html) {
+          return html
+            .replace("script-src 'self'", `script-src 'self' 'nonce-${nonce}'`)
+            .replace("style-src 'self'", `style-src 'self' 'nonce-${nonce}'`)
+            .replace(
+              "connect-src 'self'",
+              "connect-src 'self' ws://localhost:* ws://127.0.0.1:* ws://[::1]:*",
+            );
+        },
+      },
+    ],
+    // The HPKE package also supports Node. Its fallback must use browser WebCrypto here.
+    resolve: {
+      alias: [
+        {
+          find: /^crypto$/,
+          replacement: fileURLToPath(new URL('./src/protocol/webcrypto.ts', import.meta.url)),
+        },
+      ],
+    },
+    build: { license: { fileName: 'DEPENDENCY-LICENSES.txt' } },
+  };
+});

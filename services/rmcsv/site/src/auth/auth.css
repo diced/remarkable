@@ -1,0 +1,98 @@
+.sign-layout {
+  max-width: 23rem;
+  margin: 1.5rem auto;
+  padding-inline: var(--page-gutter);
+}
+.sign-form {
+  display: grid;
+  gap: 0.7rem;
+}
+.sign-form h1 {
+  font-size: 1.5rem;
+  letter-spacing: -0.05em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+.sign-label {
+  font-size: 0.8rem;
+}
+.sign-label input {
+  margin-top: 0.3rem;
+}
+.sign-form input {
+  display: block;
+  width: 100%;
+  height: 2.5rem;
+  padding: 0.35rem 0.55rem;
+  background: var(--panel);
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 3px;
+  font-size: 1rem;
+}
+.password-field {
+  position: relative;
+  margin-top: -0.4rem;
+}
+.password-field input {
+  padding-right: 2.6rem;
+}
+.password-field button {
+  position: absolute;
+  inset: 0 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  color: var(--muted);
+}
+.sign-submit {
+  justify-self: start;
+  min-height: 38px;
+  padding: 0.4rem 0.9rem;
+  border-radius: 3px;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 0.85rem;
+  font-weight: 550;
+}
+.sign-submit:hover {
+  filter: brightness(1.09);
+}
+.sign-note,
+.other-signin,
+.other-signin summary {
+  font-size: 0.76rem;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.other-signin summary {
+  cursor: pointer;
+}
+.other-signin .sign-form {
+  margin-top: 0.7rem;
+}
+.other-signin .workspace-button {
+  justify-self: start;
+}
+#otherSignIn {
+  border-top: 1px solid var(--line);
+  padding-top: 0.65rem;
+}
+#passRelay {
+  margin: 0.25rem 0 0.6rem;
+}
+#code {
+  font-size: 2rem;
+  letter-spacing: 0.08em;
+}
+.button-set {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+}
+.sign-form > button {
+  justify-self: start;
+}
+#firstUse {
+  margin-top: 0.35rem;
+}

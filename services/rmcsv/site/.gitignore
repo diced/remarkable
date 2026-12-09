@@ -1,0 +1,5 @@
+# Deployment-specific relay addresses and generated site
+/config.json
+/public/config.json
+/dist/
+/node_modules/

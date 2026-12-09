@@ -1,0 +1,45 @@
+name: rmcsv-v2
+
+services:
+  sync:
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RMCSV_PORT:-8081}:8081"
+    environment:
+      RMCSV_LISTEN: ":8081"
+      RMCSV_BEHIND_PROXY: "true"
+      RMCSV_READER_ORIGIN: ${RMCSV_READER_ORIGIN-http://localhost:${RMCSV_WEB_PORT:-8082}}
+      RMCSV_DATA: /data
+      RMCSV_PROVISION_FILE: /run/secrets/rmcsv_provision
+    secrets:
+      - rmcsv_provision
+    volumes:
+      - vault-v2:/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+  reader:
+    build:
+      context: .
+      dockerfile: Dockerfile.reader
+    init: true
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${RMCSV_WEB_PORT:-8082}:8082"
+    environment:
+      RMCSV_PUBLIC_RELAY: ${RMCSV_PUBLIC_RELAY:-http://127.0.0.1:${RMCSV_PORT:-8081}}
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+
+secrets:
+  rmcsv_provision:
+    file: ${RMCSV_PROVISION_SOURCE:-./secrets/provision.token}
+
+volumes:
+  vault-v2:

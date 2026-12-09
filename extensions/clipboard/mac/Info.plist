@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>org.rmuc.clipboard</string>
+<key>CFBundleName</key><string>RMClipboard</string>
+<key>CFBundleDisplayName</key><string>reMarkable Clipboard</string>
+<key>CFBundleExecutable</key><string>RMClipboard</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleVersion</key><string>3</string>
+<key>CFBundleShortVersionString</key><string>0.2.1</string>
+<key>LSMinimumSystemVersion</key><string>13.0</string>
+<key>LSUIElement</key><true/>
+<key>NSBonjourServices</key><array><string>_rmuc._tcp</string></array>
+<key>NSLocalNetworkUsageDescription</key><string>Find and connect to your paired reMarkable to share clipboard items.</string>
+</dict></plist>

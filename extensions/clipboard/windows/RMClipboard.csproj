@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <Version>0.2.1</Version>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <UseWindowsForms>true</UseWindowsForms>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == '' and ('$(Platform)' == 'ARM64' or '$(PROCESSOR_ARCHITECTURE)' == 'ARM64')">win-arm64</RuntimeIdentifier>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <RmucGoArch Condition="'$(RuntimeIdentifier)' == 'win-x64'">amd64</RmucGoArch>
+    <RmucGoArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</RmucGoArch>
+    <RmucLinkDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'rmuc-link', '$(Configuration)', '$(RuntimeIdentifier)'))</RmucLinkDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Zeroconf" Version="3.7.16" />
+    <EmbeddedResource Include="$(RmucLinkDir)/rmuc-link.exe" LogicalName="RMClipboard.rmuc-link.exe" WithCulture="false" />
+  </ItemGroup>
+
+  <Target Name="BuildClipboardLink" BeforeTargets="AssignTargetPaths">
+    <Error Condition="'$(RmucGoArch)' == ''" Text="Choose the win-x64 or win-arm64 runtime for reMarkable Clipboard." />
+    <MakeDir Directories="$(RmucLinkDir)" />
+    <Exec WorkingDirectory="$(MSBuildProjectDirectory)/.."
+          EnvironmentVariables="GOOS=windows;GOARCH=$(RmucGoArch);CGO_ENABLED=0"
+          Command="go build -trimpath -ldflags=&quot;-s -w&quot; -o &quot;$(RmucLinkDir)/rmuc-link.exe&quot; ./cmd/rmuc-link" />
+    <ItemGroup>
+      <FileWrites Include="$(RmucLinkDir)/rmuc-link.exe" />
+    </ItemGroup>
+  </Target>
+</Project>

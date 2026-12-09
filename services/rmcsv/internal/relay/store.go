@@ -51,13 +51,14 @@ type Store struct {
 	provision [32]byte
 	// A stripe serializes creation and commits for one vault. Reads of
 	// immutable objects and writes to independent temp files can proceed.
-	stripes  [32]sync.Mutex
-	shards   [256]objectShard
-	heads    sync.Map // vault ID -> latest signed head
-	uploads  chan struct{}
-	screens  screenStreams
-	links    mailboxes
-	accounts accountIndex
+	stripes      [32]sync.Mutex
+	shards       [256]objectShard
+	heads        sync.Map // vault ID -> latest signed head
+	uploads      chan struct{}
+	screens      screenStreams
+	proposalWake sync.Map // vault ID -> channel for the single waiting tablet, protected by stripe
+	links        mailboxes
+	accounts     accountIndex
 }
 
 func Open(dir, token string) (*Store, error) {

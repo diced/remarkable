@@ -1,6 +1,6 @@
 # rmcsv
 
-**reMarkable Cloud Sync Viewer** backs up My files to an end-to-end encrypted relay. Your reMarkable publishes each revision. Sign in to the reader website to open the latest backup, even while the tablet sleeps.
+**reMarkable Cloud Sync Viewer** connects the tablet’s built-in notebook sync to your own encrypted server. The website lets you read, export, upload and edit your library. The tablet proxy encrypts outgoing objects, decrypts downloads and signs library revisions. The server stores the ciphertext.
 
 ## Set up your tablet
 
@@ -9,6 +9,18 @@
 3. Choose a username and a strong password of at least 16 characters. Enter them at the same URL in your browser. A new browser can sign in without the tablet present. On a shared computer, use **Sign out** when finished.
 
 If you set a website password before usernames were introduced, run `rmcsv-proxy account --username YOUR_NAME` once on that tablet. It keeps the current password.
+
+### Connect native sync
+
+**Already set up with the standard rmfakecloud proxy?** Keep your existing vault, website username and password. Update the server and copy the new `rmcsv-proxy` binary to the tablet. Stop any old `rmcsv-proxy watch` process for this vault. With the server reachable and the tablet’s My files up to date, run this once:
+
+```sh
+~/rmcsv-proxy activate
+```
+
+Activation takes a verified baseline from the tablet and checks the native root. It reuses the existing loopback hostname routing, trusted certificate and paired account. It switches the proxy service’s executable under `/home/root/rmfakecloud` and keeps the original alongside it. Subsequent syncs run automatically, including after a reboot. Run `~/rmcsv-proxy deactivate` to restore the previous cloud route. The encrypted vault keeps its native history. Reactivation checks the tablet’s cached generation and holds if the two cloud histories have diverged. Bring any documents that exist only in the previous cloud onto the tablet before cutover.
+
+**Custom routing.** Point native cloud discovery at loopback and run `rmcsv-proxy serve --listen 127.0.0.1:443 --native-host HOST --tls-cert CHAIN --tls-key KEY` in your service manager. The tablet must trust the certificate for discovery and the returned hostname. The relay URL comes from `setup`. For a tablet with no paired native account, run `rmcsv-proxy native-code` and enter the code under Settings → Account. [Native host and certificate setup](https://github.com/ddvk/rmfakecloud/blob/962a73be4f7ad54aa0818987be34010c252a4753/docs/remarkable/setup.md)
 
 ## Use the website
 
@@ -20,7 +32,7 @@ If you set a website password before usernames were introduced, run `rmcsv-proxy
 | PDF tools | Arrange or merge sheets, crop margins, split spreads, interleave scans, or insert note paper. Download the result or submit it to your tablet as a new PDF. Cropping changes the visible page bounds and retains the underlying content. |
 | Screen Share | Open the viewer and run `~/rmcsv-proxy screen` on the tablet. Stop with Ctrl-C. This uses the XOVI message broker and rm-shot to send encrypted screen captures. |
 
-**Approve website changes.** Uploads (up to 64 MiB each) and edits go into an encrypted inbox. Run `~/rmcsv-proxy changes` on the tablet to see the requests. To apply one, save your notebook and manually stop xochitl, then run `~/rmcsv-proxy approve --id ID`. Start xochitl again and run `~/rmcsv-proxy sync` or let `watch` publish the result. Use `~/rmcsv-proxy reject --id ID` to discard a request. Reading and exporting an existing backup work while the tablet is offline.
+Signed-in changes appear in the website immediately, including while the tablet is asleep. Uploads support files up to 64 MiB. When connected, the proxy picks up encrypted changes and notifies xochitl. New documents arrive through the normal My files sync while the tablet stays open. If concurrent edits conflict, the website lets you inspect the conflict and recover the uploaded file.
 
 ## Host rmcsv
 
@@ -44,10 +56,10 @@ The tablet encrypts files before upload and the browser decrypts them locally. T
 
 | Task | Command on the tablet |
 | --- | --- |
-| Publish changes | `rmcsv-proxy sync` for one backup, or `rmcsv-proxy watch` to check every five minutes while running. |
-| Approve intentional removals | `rmcsv-proxy capture --dest DIR`. Review this new directory, then run `rmcsv-proxy publish --source DIR --remove-list FILE`. The JSON list must name every missing relative path exactly. |
+| Take periodic backups on a backup-only install | `rmcsv-proxy sync` for one backup, or `rmcsv-proxy watch` to check every five minutes while running. |
+| Record intentional removals on a backup-only install | `rmcsv-proxy capture --dest DIR`. Review this new directory, then run `rmcsv-proxy publish --source DIR --remove-list FILE`. The JSON list must name every missing relative path exactly. |
 | Replace a forgotten password | `rmcsv-proxy setup`. Previously issued readers can still decrypt revisions from the same encryption period. |
-| Revoke future access | `rmcsv-proxy rotate`, then `rmcsv-proxy setup`. Publish the new snapshot and choose a new password. Retained web readers can sign in again at the same address. Renew native readers with a fresh grant. Confirming reuse of the old password grants its holders access again. |
+| Revoke future access | `rmcsv-proxy rotate`, then `rmcsv-proxy setup`. Allow native sync to publish under the new key (or publish a snapshot on a backup-only install), then choose a new password. Retained web readers can sign in again at the same address. Renew native readers with a fresh grant. Confirming reuse of the old password grants its holders access again. |
 | Create a writer recovery kit | `rmcsv-proxy recovery-export --secret-file KEY --bundle-file BUNDLE`. Store the secret separately from the encrypted bundle and back up the relay volume. Export a fresh kit after the first published backup and after each key rotation. A kit made before the first backup contains only the writer identity. |
 | Recover a lost writer | Take the old writer permanently offline. Use `rmcsv-proxy recovery-import --old-tablet-fenced --secret-file KEY --bundle-file BUNDLE` in a fresh identity directory, then `rmcsv-proxy recovery-verify --old-tablet-fenced` there. Both commands accept `--state-dir DIR`. |
 

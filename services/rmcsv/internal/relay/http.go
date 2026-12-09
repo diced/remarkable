@@ -85,14 +85,24 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 5 && parts[4] == "proposals" {
-		key := ""
-		if len(parts) == 6 && validHexID(parts[5]) {
+		if len(parts) == 7 && parts[5] == "watch" && validHexID(parts[6]) {
+			s.watchProposals(w, r, id, token, parts[6])
+			return
+		}
+		key, action := "", ""
+		switch {
+		case len(parts) == 5:
+		case len(parts) == 6 && parts[5] == "index":
+			action = "index"
+		case len(parts) == 6 && validHexID(parts[5]):
 			key = parts[5]
-		} else if len(parts) != 5 {
+		case len(parts) == 7 && validHexID(parts[5]) && parts[6] == "conflict":
+			key, action = parts[5], "conflict"
+		default:
 			http.NotFound(w, r)
 			return
 		}
-		s.serveProposals(w, r, id, key, token)
+		s.serveProposals(w, r, id, key, action, token)
 		return
 	}
 	if len(parts) == 5 && parts[4] == "account" {

@@ -103,16 +103,22 @@ func checkNative(root *os.Root, items []sourceItem) error {
 		}
 		return nil
 	}
+	return checkNativeDescriptors(have, readDescriptor)
+}
+
+var errNoNativeDocuments = errors.New("source has no complete native document; publication is on hold")
+
+func checkNativeDescriptors(have map[string]int64, readDescriptor func(string, any) error) error {
 	documents := 0
-	for _, item := range items {
-		if strings.Contains(item.name, "/") || !strings.HasSuffix(item.name, ".metadata") {
+	for name := range have {
+		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".metadata") {
 			continue
 		}
-		base := strings.TrimSuffix(item.name, ".metadata")
+		base := strings.TrimSuffix(name, ".metadata")
 		var meta struct {
 			Type string `json:"type"`
 		}
-		if err := readDescriptor(item.name, &meta); err != nil {
+		if err := readDescriptor(name, &meta); err != nil {
 			return err
 		}
 		if meta.Type == "CollectionType" {
@@ -139,7 +145,7 @@ func checkNative(root *os.Root, items []sourceItem) error {
 		documents++
 	}
 	if documents == 0 {
-		return errors.New("source has no complete native document; publication is on hold")
+		return errNoNativeDocuments
 	}
 	return nil
 }
@@ -436,6 +442,15 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 	if err = next.validate(); err != nil {
 		return err
 	}
+	var signing func()
+	if report != nil {
+		signing = func() { progress.Signing = true; report(progress) }
+	}
+	return storeManifest(ctx, o, stateFile, &next, signing)
+}
+
+func storeManifest(ctx context.Context, o *vault.Owner, stateFile string, next *manifest, signing func()) error {
+	tip := o.Checkpoint
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
@@ -450,9 +465,8 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 		parent = tip.ID()
 		sequence = tip.Sequence + 1
 	}
-	if report != nil {
-		progress.Signing = true
-		report(progress)
+	if signing != nil {
+		signing()
 	}
 	h, err := o.Sign(sequence, parent, id)
 	if err != nil {

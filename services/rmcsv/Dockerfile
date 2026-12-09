@@ -8,7 +8,7 @@ RUN corepack pnpm build
 FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS compiler
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
-COPY go.mod ./
+COPY go.mod go.sum ./
 COPY cmd/rmcsv/ cmd/rmcsv/
 COPY internal/relay/ internal/relay/
 COPY internal/wire/ internal/wire/

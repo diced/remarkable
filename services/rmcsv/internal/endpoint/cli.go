@@ -182,9 +182,3 @@ func ProtectActiveLibrary(path string) error {
 		current = parent
 	}
 }
-
-// LockLibraryChanges serializes local approvals across independent writer profiles.
-// Keep the lock outside the native directory so it never enters a signed backup.
-func LockLibraryChanges(source string) (func(), error) {
-	return lockFile(filepath.Join(filepath.Dir(source), ".rmcsv-"+filepath.Base(source)+"-changes.lock"))
-}

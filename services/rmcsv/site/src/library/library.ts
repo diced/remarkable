@@ -2,8 +2,8 @@ import { verifyHead, openObject, sha256Hex } from '../protocol/crypto';
 import { fetchRelay, parseJSON, readBytes, relayURL } from '../protocol/transport';
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
-import type { Library, LibraryDocument } from './types';
-import { sendChange } from './changes';
+import type { SignedLibrary, LibraryDocument } from './types';
+import { withWebChanges } from './pending';
 import { storedZip } from './zip';
 
 const chunkSize = 1 << 20;
@@ -18,7 +18,11 @@ type Metadata = Pick<LibraryDocument, 'title' | 'parent' | 'modified' | 'pinned'
   isFolder: boolean;
 };
 type CachedMetadata = { chunk: string | undefined; hash: string; size: number; value: Metadata };
-type CachedCatalog = { catalog: Library; metadata: ReadonlyMap<string, CachedMetadata> };
+type CachedCatalog = {
+  catalog: SignedLibrary;
+  metadata: ReadonlyMap<string, CachedMetadata>;
+  ownTrash: ReadonlySet<string>;
+};
 
 // Reuse verified catalogs only within the access session that opened them.
 const catalogs = new WeakMap<Access, CachedCatalog>();
@@ -339,11 +343,11 @@ async function loadDocuments(
   return { docs, verifiedMetadata };
 }
 
-export async function readLibrary(access: Access, signal?: AbortSignal): Promise<Library> {
+async function signedLibrary(access: Access, signal?: AbortSignal): Promise<CachedCatalog> {
   const head = await authenticatedHead(access, signal);
   signal?.throwIfAborted();
   const previous = catalogs.get(access);
-  if (previous?.catalog.head.signature === head.signature) return previous.catalog;
+  if (previous?.catalog.head.signature === head.signature) return previous;
   const plaintext = await object(access, head.manifest, 'manifest', access.epoch, signal);
   let entries: Map<string, Entry>;
   try {
@@ -367,20 +371,13 @@ export async function readLibrary(access: Access, signal?: AbortSignal): Promise
     }
     members.push(e);
   }
-  const catalog: Library = {
+  const catalog: SignedLibrary = {
     async screen(after, signal) {
       const { screenFrame } = await import('../screen/frames');
       return screenFrame(access, after, signal);
     },
     head,
     docs,
-    submitChange(change, file, signal, authorize) {
-      return sendChange(access, head.signature, change, file, signal, async () => {
-        await authorize?.();
-        if (catalogs.get(access)?.catalog !== catalog)
-          throw Error('The library changed. Review the current revision before sending changes.');
-      });
-    },
     files(id) {
       return (documentMembers.get(id) ?? []).filter((e) => !e.dir).map((e) => e.path);
     },
@@ -419,6 +416,16 @@ export async function readLibrary(access: Access, signal?: AbortSignal): Promise
       return storedZip<FileEntry>(members, (e) => fileBytes(access, epoch, e, signal));
     },
   };
-  catalogs.set(access, { catalog, metadata: verifiedMetadata });
-  return catalog;
+  const ownTrash = new Set<string>();
+  for (const [id, metadata] of verifiedMetadata) if (metadata.value.trash) ownTrash.add(id);
+  const cached = { catalog, metadata: verifiedMetadata, ownTrash };
+  catalogs.set(access, cached);
+  return cached;
+}
+
+export function readLibrary(access: Access, signal?: AbortSignal) {
+  return withWebChanges(access, signal, async () => {
+    const { catalog: base, ownTrash } = await signedLibrary(access, signal);
+    return { base, ownTrash };
+  });
 }

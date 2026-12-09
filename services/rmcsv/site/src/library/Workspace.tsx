@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChangeDialog, type Edit } from './ChangeDialog';
 import type { MouseEvent } from 'react';
 import { Icon } from '../components/Icon';
+import { saveDownload } from './download';
 import type { Download, DownloadFormat, Library, LibraryDocument, LibraryChange } from './types';
 import type { Route } from '../app/useRoute';
 
@@ -371,22 +372,18 @@ export function Workspace({
     let sent = 0;
     try {
       for (const { change, file } of batch) {
-        setNotice(
-          file ? 'Sending file ' + (sent + 1) + ' of ' + batch.length + '…' : 'Sending encrypted change…',
-        );
+        setNotice(file ? 'Uploading file ' + (sent + 1) + ' of ' + batch.length + '…' : 'Saving…');
         await library.submitChange(change, file, life);
         sent++;
       }
       if (!life.aborted) {
         setEdit(null);
-        setNotice(
-          sent === 1 ? 'Sent to tablet for approval.' : sent + ' changes sent to tablet for approval.',
-        );
+        setNotice(sent === 1 ? 'Saved to library.' : sent + ' changes saved.');
       }
     } catch (e) {
       if (!signal.aborted)
         setNotice(
-          (sent ? sent + ' already sent. ' : '') +
+          (sent ? sent + ' already saved. ' : '') +
             (stop.signal.aborted
               ? 'Canceled.'
               : e instanceof Error
@@ -488,6 +485,47 @@ export function Workspace({
             void send([{ change }]);
           }}
         />
+        {library.issues.map((issue) => (
+          <div key={issue.id} className='library-change-status'>
+            <span>
+              {issue.name} · {issue.message}
+            </span>
+            {issue.original && (
+              <button
+                type='button'
+                className='workspace-button'
+                onClick={async () => {
+                  try {
+                    const original = issue.original!;
+                    const file = await original.read(signal);
+                    signal.throwIfAborted();
+                    saveDownload(file, original.filename);
+                  } catch (e) {
+                    if (!signal.aborted) setNotice(e instanceof Error ? e.message : 'Download failed.');
+                  }
+                }}
+              >
+                Download original
+              </button>
+            )}
+            {issue.dismissible && (
+              <button
+                type='button'
+                className='workspace-button'
+                onClick={async () => {
+                  try {
+                    await library.dismissIssue(issue.id, signal);
+                  } catch (e) {
+                    if (!signal.aborted)
+                      setNotice(e instanceof Error ? e.message : 'Could not dismiss the conflict.');
+                  }
+                }}
+              >
+                Dismiss
+              </button>
+            )}
+          </div>
+        ))}
         {notice && (
           <div className='library-change-status'>
             <output>{notice}</output>

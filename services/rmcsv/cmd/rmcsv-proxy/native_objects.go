@@ -1,0 +1,459 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"container/list"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"hash/crc32"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"rmcsv/internal/endpoint"
+	"rmcsv/internal/library"
+	"rmcsv/internal/nativesync"
+	"rmcsv/internal/vault"
+)
+
+const nativeIndexLimit = 8 << 20
+const nativeFileLimit = nativesync.MaxObjectSize
+
+var nativeCRC = crc32.MakeTable(crc32.Castagnoli)
+
+type nativeBackend struct {
+	state, dir, source string
+	roots              sync.Mutex
+	uploads            chan struct{}
+	indexes            nativeIndexCache
+}
+
+func openNativeBackend(state string, sources ...string) (*nativeBackend, error) {
+	var owner vault.Owner
+	if err := vault.Load(state, &owner); err != nil {
+		return nil, err
+	}
+	if owner.Checkpoint == nil {
+		return nil, errBaseline
+	}
+	dir := filepath.Join(filepath.Dir(state), "native-sync", owner.Vault)
+	if err := endpoint.ProtectActiveLibrary(dir); err != nil {
+		return nil, err
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "objects"), 0700); err != nil {
+		return nil, err
+	}
+	var source string
+	if len(sources) > 0 {
+		source = sources[0]
+	}
+	return &nativeBackend{state: state, dir: dir, source: source, uploads: make(chan struct{}, 2)}, nil
+}
+
+type nativeEntry struct {
+	Hash, Name     string
+	Children, Size int64
+	Group          bool
+}
+
+// Cached lists are immutable. Actual file GETs and missing-object checks
+// always authenticate the remote bytes, even when a parser result is warm.
+type cachedNativeIndex struct {
+	id, sha string
+	entries []nativeEntry
+	cost    int
+}
+
+type nativeIndexCache struct {
+	mu     sync.Mutex
+	lookup map[string]*list.Element
+	recent list.List
+	size   int
+}
+
+func (c *nativeIndexCache) get(id, sha string) ([]nativeEntry, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	el := c.lookup[id]
+	if el == nil {
+		return nil, false
+	}
+	record := el.Value.(*cachedNativeIndex)
+	if record.sha != sha {
+		return nil, false
+	}
+	c.recent.MoveToFront(el)
+	return record.entries, true
+}
+
+func (c *nativeIndexCache) save(id, sha string, entries []nativeEntry) {
+	const budget = 4 << 20
+	cost := 384 + 80*len(entries)
+	for _, e := range entries {
+		cost += len(e.Hash) + len(e.Name)
+	}
+	if cost > budget {
+		return
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.lookup == nil {
+		c.lookup = make(map[string]*list.Element)
+	}
+	if prior := c.lookup[id]; prior != nil {
+		r := prior.Value.(*cachedNativeIndex)
+		if r.sha == sha {
+			c.recent.MoveToFront(prior)
+			return
+		}
+		c.size -= r.cost
+		c.recent.Remove(prior)
+	}
+	for c.size+cost > budget {
+		oldest := c.recent.Back()
+		r := oldest.Value.(*cachedNativeIndex)
+		delete(c.lookup, r.id)
+		c.size -= r.cost
+		c.recent.Remove(oldest)
+	}
+	// Parsed fields can point into a much larger input line. Copy exactly
+	// what was charged to the cache and detach from the caller's slice.
+	saved := make([]nativeEntry, len(entries))
+	for i, e := range entries {
+		e.Hash, e.Name = strings.Clone(e.Hash), strings.Clone(e.Name)
+		saved[i] = e
+	}
+	record := &cachedNativeIndex{id: strings.Clone(id), sha: strings.Clone(sha), cost: cost, entries: saved}
+	c.lookup[record.id] = c.recent.PushFront(record)
+	c.size += cost
+}
+
+func parseNativeIndex(r io.Reader, size int64) ([]nativeEntry, error) {
+	if size > nativeIndexLimit {
+		return nil, nativesync.ErrLimit
+	}
+	sc := bufio.NewScanner(r)
+	if !sc.Scan() {
+		return nil, nativesync.ErrInvalid
+	}
+	var expected int64 = -1
+	switch sc.Text() {
+	case "3":
+	case "4":
+		if !sc.Scan() {
+			return nil, nativesync.ErrInvalid
+		}
+		v := strings.Split(sc.Text(), ":")
+		if len(v) != 4 || v[0] != "0" || v[1] != "." {
+			return nil, nativesync.ErrInvalid
+		}
+		var err error
+		expected, err = strconv.ParseInt(v[2], 10, 64)
+		total, e := strconv.ParseInt(v[3], 10, 64)
+		if err != nil || e != nil || expected < 0 || expected > 50000 || total < 0 {
+			return nil, nativesync.ErrInvalid
+		}
+	default:
+		return nil, nativesync.ErrInvalid
+	}
+	seen := map[string]bool{}
+	var entries []nativeEntry
+	for sc.Scan() {
+		if sc.Text() == "" {
+			continue
+		}
+		f := strings.Split(sc.Text(), ":")
+		if len(f) != 5 || !changeID.MatchString(f[0]) || (f[1] != "0" && f[1] != "80000000") {
+			return nil, nativesync.ErrInvalid
+		}
+		name := f[2]
+		if !fs.ValidPath(name) || name == "." || !utf8.ValidString(name) || len(name) > 1024 || strings.ContainsRune(name, '\\') || strings.IndexFunc(name, unicode.IsControl) >= 0 || seen[name] || len(entries) >= 50000 {
+			return nil, nativesync.ErrInvalid
+		}
+		children, e := strconv.ParseInt(f[3], 10, 64)
+		length, err := strconv.ParseInt(f[4], 10, 64)
+		if e != nil || err != nil || children < 0 || children > 50000 || length < 0 {
+			return nil, nativesync.ErrInvalid
+		}
+		entries = append(entries, nativeEntry{f[0], name, children, length, f[1] == "80000000" || children > 0})
+		seen[name] = true
+	}
+	if err := sc.Err(); err != nil {
+		return nil, err
+	}
+	if expected >= 0 && expected != int64(len(entries)) {
+		return nil, nativesync.ErrInvalid
+	}
+	return entries, nil
+}
+
+func orderedNativeEntries(entries []nativeEntry) []nativeEntry {
+	byName := func(a, b nativeEntry) int { return strings.Compare(a.Name, b.Name) }
+	if slices.IsSortedFunc(entries, byName) {
+		return entries
+	}
+	ordered := slices.Clone(entries)
+	slices.SortFunc(ordered, byName)
+	return ordered
+}
+
+func nativeLogical(entries []nativeEntry) string {
+	entries = orderedNativeEntries(entries)
+	sum := sha256.New()
+	for _, e := range entries {
+		raw, _ := hex.DecodeString(e.Hash)
+		sum.Write(raw)
+	}
+	return hex.EncodeToString(sum.Sum(nil))
+}
+
+func (b *nativeBackend) reference(id string) (library.NativeObject, error) {
+	var r library.NativeObject
+	if !changeID.MatchString(id) {
+		return r, nativesync.ErrInvalid
+	}
+	err := vault.Load(filepath.Join(b.dir, "objects", id), &r)
+	return r, err
+}
+func (b *nativeBackend) remember(id string, ref library.NativeObject) error {
+	name := filepath.Join(b.dir, "objects", id)
+	other, err := b.reference(id)
+	if errors.Is(err, os.ErrNotExist) {
+		if err = vault.Create(name, &ref); !errors.Is(err, os.ErrExist) {
+			return err
+		}
+		other, err = b.reference(id)
+	}
+	if err == nil && (other.Hash != ref.Hash || other.Size != ref.Size) {
+		return nativesync.ErrConflict
+	}
+	return err
+}
+
+// Logical list addresses cover child hashes. Ordering and the v3/v4
+// headers may differ; compare every named member before retaining the
+// existing byte representation. A raw file cannot be replaced with a list.
+func (b *nativeBackend) verifyAlternateIndex(ctx context.Context, id string, incoming []nativeEntry) error {
+	prev, err := b.reference(id)
+	if err != nil {
+		return err
+	}
+	if prev.Hash == id {
+		return nativesync.ErrConflict
+	}
+	stored, err := b.fetchIndex(ctx, id)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(orderedNativeEntries(stored), orderedNativeEntries(incoming)) {
+		return nativesync.ErrConflict
+	}
+	return nil
+}
+
+func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claimed string) (string, error) {
+	if !changeID.MatchString(id) {
+		return "", nativesync.ErrInvalid
+	}
+	select {
+	case b.uploads <- struct{}{}:
+		defer func() { <-b.uploads }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	var owner vault.Owner
+	if err := vault.Load(b.state, &owner); err != nil {
+		return "", err
+	}
+	f, err := os.CreateTemp(b.dir, "transfer-")
+	if err != nil {
+		return "", err
+	}
+	// Linux and macOS keep an unlinked transfer readable only by its open handle.
+	defer os.Remove(f.Name())
+	defer f.Close()
+	_ = os.Remove(f.Name())
+	sum, crc := sha256.New(), crc32.New(nativeCRC)
+	length, err := io.Copy(io.MultiWriter(f, sum, crc), io.LimitReader(src, nativeFileLimit+1))
+	if err != nil {
+		return "", err
+	}
+	if length > nativeFileLimit {
+		return "", nativesync.ErrLimit
+	}
+	actual := nativesync.CRCText(crc.Sum32())
+	if err = nativesync.CheckCRC(claimed, actual); err != nil {
+		return "", err
+	}
+	sha := hex.EncodeToString(sum.Sum(nil))
+	var uploadedIndex []nativeEntry
+	if sha != id {
+		entries, e := parseNativeIndex(io.NewSectionReader(f, 0, length), length)
+		if e != nil || nativeLogical(entries) != id {
+			return "", nativesync.ErrInvalid
+		}
+		uploadedIndex = entries
+	}
+	old, err := b.reference(id)
+	if err == nil {
+		if old.Hash != sha || old.Size != length {
+			if sha == id {
+				return "", nativesync.ErrConflict
+			}
+			if e := b.verifyAlternateIndex(ctx, id, uploadedIndex); e != nil {
+				return "", e
+			}
+			return actual, nil
+		}
+		// Validate upstream presence on retry as well; the previous response
+		// might have been lost or the administrator might have restored storage.
+		if err = library.FetchNativeObject(ctx, &owner, old, io.Discard); err != nil {
+			return "", err
+		}
+		return actual, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return "", err
+	}
+	ref, err := library.StoreNativeObject(ctx, &owner, io.NewSectionReader(f, 0, length))
+	if err == nil {
+		err = b.remember(id, ref)
+		if errors.Is(err, nativesync.ErrConflict) && sha != id {
+			// Another upload may have installed its representation first.
+			err = b.verifyAlternateIndex(ctx, id, uploadedIndex)
+		}
+	}
+	return actual, err
+}
+
+func (b *nativeBackend) Open(ctx context.Context, id string) (nativesync.Blob, error) {
+	var blob nativesync.Blob
+	ref, err := b.reference(id)
+	if err != nil {
+		return blob, err
+	}
+	var owner vault.Owner
+	if err = vault.Load(b.state, &owner); err != nil {
+		return blob, err
+	}
+	f, err := os.CreateTemp(b.dir, "download-")
+	if err != nil {
+		return blob, err
+	}
+	if err = os.Remove(f.Name()); err != nil {
+		f.Close()
+		return blob, err
+	}
+	crc := crc32.New(nativeCRC)
+	if err = library.FetchNativeObject(ctx, &owner, ref, io.MultiWriter(f, crc)); err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		f.Close()
+		return blob, err
+	}
+	return nativesync.Blob{File: f, CRC: nativesync.CRCText(crc.Sum32()), SHA: ref.Hash}, nil
+}
+
+func (b *nativeBackend) index(ctx context.Context, id string) ([]nativeEntry, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	ref, err := b.reference(id)
+	if err != nil {
+		return nil, err
+	}
+	if entries, ok := b.indexes.get(id, ref.Hash); ok {
+		return entries, nil
+	}
+	return b.fetchIndex(ctx, id)
+}
+
+func (b *nativeBackend) fetchIndex(ctx context.Context, id string) ([]nativeEntry, error) {
+	blob, err := b.Open(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer blob.File.Close()
+	info, err := blob.File.Stat()
+	if err != nil {
+		return nil, err
+	}
+	entries, err := parseNativeIndex(blob.File, info.Size())
+	if err != nil {
+		return nil, err
+	}
+	if blob.SHA != id && nativeLogical(entries) != id {
+		return nil, nativesync.ErrInvalid
+	}
+	b.indexes.save(id, blob.SHA, entries)
+	return entries, nil
+}
+
+func (b *nativeBackend) writeIndex(ctx context.Context, entries []nativeEntry, root bool) (nativeEntry, error) {
+	var out nativeEntry
+	if len(entries) > 50000 {
+		return out, nativesync.ErrLimit
+	}
+	sort.Slice(entries, func(i, j int) bool { return entries[i].Name < entries[j].Name })
+	var payload bytes.Buffer
+	for _, e := range entries {
+		if e.Size > (1<<63-1)-out.Size {
+			return out, nativesync.ErrLimit
+		}
+		out.Size += e.Size
+	}
+	if root {
+		fmt.Fprintf(&payload, "4\n0:.:%d:%d\n", len(entries), out.Size)
+	} else {
+		payload.WriteString("3\n")
+	}
+	for _, e := range entries {
+		fmt.Fprintf(&payload, "%s:0:%s:%d:%d\n", e.Hash, e.Name, e.Children, e.Size)
+	}
+	if payload.Len() > nativeIndexLimit {
+		return out, nativesync.ErrLimit
+	}
+	serializedSHA := digest(payload.Bytes())
+	out.Hash = serializedSHA
+	if !root {
+		out.Hash = nativeLogical(entries)
+	}
+	out.Children = int64(len(entries))
+	out.Group = true
+	if prev, e := b.reference(out.Hash); e == nil {
+		if prev.Hash != serializedSHA {
+			if root || prev.Hash == out.Hash {
+				return out, nativesync.ErrConflict
+			}
+			stored, err := b.index(ctx, out.Hash)
+			if err != nil {
+				return out, err
+			}
+			if !slices.Equal(orderedNativeEntries(stored), entries) {
+				return out, nativesync.ErrConflict
+			}
+		}
+		return out, nil
+	} else if !errors.Is(e, os.ErrNotExist) {
+		return out, e
+	}
+	_, err := b.Put(ctx, out.Hash, &payload, "")
+	if err == nil {
+		b.indexes.save(out.Hash, serializedSHA, entries)
+	}
+	return out, err
+}

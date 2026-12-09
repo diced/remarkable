@@ -4,6 +4,7 @@ import type { Access } from '../protocol/types';
 import { isRecord } from '../protocol/types';
 import { encodeLoginKey, openGrant, portableIdentity, verifyHead } from '../protocol/crypto';
 import { LibraryKeyError, readLibrary, renewAccess } from '../library/library';
+import { currentLibrary } from '../library/pending';
 import { createPasskey, usePasskey } from './passkey';
 import { signIn, signInPasskey, type VerifiedLogin } from './signin';
 import {
@@ -177,12 +178,24 @@ function openSession(publish: (view: SessionView) => void) {
   function scopedLibrary(raw: Library): Library {
     const saved = sessionLibraries.get(raw);
     if (saved) return saved;
+    function showSaved(signal: AbortSignal) {
+      signal.throwIfAborted();
+      if (access && view.library) update({ library: scopedLibrary(currentLibrary(access)) });
+      channel?.postMessage('library-changed');
+    }
     const scoped: Library = {
       ...raw,
-      submitChange: (change, file, signal) =>
-        raw.submitChange(change, file, AbortSignal.any([signal, lifetime.signal]), () =>
-          currentStore().requireCurrent(),
-        ),
+      async submitChange(change, file, signal) {
+        const life = AbortSignal.any([signal, lifetime.signal]);
+        const id = await raw.submitChange(change, file, life, () => currentStore().requireCurrent());
+        showSaved(life);
+        return id;
+      },
+      async dismissIssue(id, signal) {
+        const life = AbortSignal.any([signal, lifetime.signal]);
+        await raw.dismissIssue(id, life, () => currentStore().requireCurrent());
+        showSaved(life);
+      },
     };
     sessionLibraries.set(raw, scoped);
     return scoped;
@@ -238,7 +251,7 @@ function openSession(publish: (view: SessionView) => void) {
       try {
         const next = await readLibrary(access!, signal);
         signal.throwIfAborted();
-        if (next.head.signature !== view.library?.head.signature) await showLibrary(signal, next);
+        if (scopedLibrary(next) !== view.library) await showLibrary(signal, next);
       } catch (error) {
         if (!signal.aborted && error instanceof LibraryKeyError) report(error);
       } finally {
@@ -507,6 +520,10 @@ function openSession(publish: (view: SessionView) => void) {
       if (channel)
         channel.onmessage = (event) => {
           if (event.data === 'forgotten') reload();
+          if (event.data === 'library-changed') {
+            lastCheck = 0;
+            checkForChanges();
+          }
         };
       run(async (signal) => {
         const configuredRelay = await defaultRelay(signal);

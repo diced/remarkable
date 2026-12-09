@@ -16,9 +16,14 @@ import (
 	"rmcsv/internal/vault"
 )
 
-const usage = `rmcsv-proxy • tablet vault publisher
+const usage = `rmcsv-proxy • encrypted native sync
 
   setup           [--url URL] [--reader-site URL] [--provision-file FILE] [--source NATIVE_DIR]
+  activate        switch the existing tablet proxy service to rmcsv
+  deactivate      restore the previous native proxy service
+  serve           run the native HTTPS endpoint (use --help for TLS and routing options)
+  prepare-native  verify the tablet baseline and prepare the native sync root
+  native-code     generate a one-time account code for an unpaired tablet
   account         --username NAME
   capture         --dest NEW_DIR [--source NATIVE_DIR]
   init            --url URL --provision-file FILE [--reader-site URL]
@@ -27,9 +32,7 @@ const usage = `rmcsv-proxy • tablet vault publisher
   sync            [--source NATIVE_DIR]
   watch           [--source NATIVE_DIR] [--interval 5m]
   screen          share the live tablet screen until Ctrl-C (requires rm-shot)
-  changes          list encrypted requests awaiting tablet approval
-  approve          --id REQUEST_ID [--yes] [--source NATIVE_DIR]
-  reject           --id REQUEST_ID
+  changes          list encrypted website changes
   enroll          --reader-key PUBLIC_HEX --grant-file NEW_FILE
   rotate
   recovery-export --secret-file NEW_FILE --bundle-file NEW_FILE
@@ -41,8 +44,9 @@ username and password. Run setup again to resume with the same tablet identity.
 For a previously configured login, use account --username NAME to keep its password.
 Capture works offline without any vault state. Other commands accept --state-dir DIR.
 Use one private identity directory per tablet vault.
-Publish a reviewed export once before enabling sync or watch. Automatic sync reads
-the native library, verifies a temporary copy, and publishes from the copy.
+After setup, run activate once on a tablet with the standard local proxy routing.
+Website and tablet changes then travel through native sync. Use deactivate to roll back.
+The sync and watch commands are for backup-only installations.
 Publish from an immutable copy of the native library. To intentionally remove
 entries, provide a JSON array of the exact missing relative paths.
 Transfer enrollment files and public keys through an independently trusted channel.
@@ -51,8 +55,6 @@ Keep the offline recovery secret physically separate from its encrypted bundle.`
 func main() { endpoint.Run("rmcsv-proxy", usage, run) }
 
 type options struct {
-	proposalID                                                                         string
-	approveYes                                                                         bool
 	interval                                                                           time.Duration
 	stateDir, url, provision, source, dest, removals, readerKey, grant, secret, bundle string
 	fenced                                                                             bool
@@ -61,12 +63,15 @@ type options struct {
 }
 
 func run(ctx context.Context, name string, args []string) error {
+	if handled, err := runNativeCommand(ctx, name, args); handled {
+		return err
+	}
 	var o options
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
 	if name != "capture" {
 		fs.StringVar(&o.stateDir, "state-dir", "", "private tablet identity directory")
 	}
-	if name == "capture" || name == "sync" || name == "watch" || name == "setup" || name == "approve" {
+	if name == "capture" || name == "sync" || name == "watch" || name == "setup" {
 		fs.StringVar(&o.source, "source", "/home/root/.local/share/remarkable/xochitl", "native library to copy and independently verify")
 	}
 	switch name {
@@ -78,11 +83,6 @@ func run(ctx context.Context, name string, args []string) error {
 			fs.DurationVar(&o.interval, "interval", 5*time.Minute, "time between local metadata checks")
 		}
 	case "changes", "screen":
-	case "approve", "reject":
-		fs.StringVar(&o.proposalID, "id", "", "opaque request ID from changes")
-		if name == "approve" {
-			fs.BoolVar(&o.approveYes, "yes", false, "approve this exact request without an interactive prompt")
-		}
 	case "link":
 		fs.StringVar(&o.site, "site", "", "reader website (defaults to the saved site or relay URL)")
 		fs.BoolVar(&o.panel, "panel", false, "communicate with the local tablet settings panel")
@@ -158,12 +158,17 @@ func run(ctx context.Context, name string, args []string) error {
 		return err
 	}
 	defer unlock()
+	if name == "publish" {
+		if err = legacyPublicationAllowed(state); err != nil {
+			return err
+		}
+	}
 	switch name {
 	case "setup", "publish", "rotate", "recovery-import", "recovery-verify":
 		if pending, err := pendingProposal(filepath.Dir(state)); err != nil {
 			return err
 		} else if pending != "" {
-			return fmt.Errorf("finish applying pending change %s before %s", pending, name)
+			return fmt.Errorf("finish the interrupted import %s with the previous proxy before %s", pending, name)
 		}
 	}
 	switch name {
@@ -190,26 +195,6 @@ func run(ctx context.Context, name string, args []string) error {
 	switch name {
 	case "changes":
 		return listChanges(ctx, &owner)
-	case "approve":
-		return approveChange(ctx, &owner, state, o)
-	case "reject":
-		if o.proposalID == "" {
-			return errors.New("supply the exact pending ID with --id")
-		}
-		pending, err := pendingProposal(filepath.Dir(state))
-		if err != nil {
-			return err
-		}
-		if pending == o.proposalID {
-			if err := discardUnstartedChange(filepath.Dir(state)); err != nil {
-				return err
-			}
-		}
-		if err := library.RetireProposal(ctx, &owner, o.proposalID); err != nil {
-			return err
-		}
-		fmt.Println("Request removed from the tablet inbox.")
-		return nil
 	case "account":
 		if o.username == "" {
 			return errors.New("supply the username with --username NAME")

@@ -611,7 +611,7 @@ export default function PDFTools({
           signal,
         );
         signal.throwIfAborted();
-        setStatus('Sent for approval on your tablet.');
+        setStatus('Saved to library.');
       } else {
         const url = URL.createObjectURL(blob);
         const a = document.createElement('a');

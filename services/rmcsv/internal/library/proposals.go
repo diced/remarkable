@@ -11,6 +11,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"rmcsv/internal/vault"
@@ -34,6 +35,40 @@ func PendingProposals(ctx context.Context, o *vault.Owner) ([]string, error) {
 	return ids, nil
 }
 
+type ProposalStatus struct {
+	ID       string `json:"id"`
+	Conflict bool   `json:"conflict"`
+}
+
+var ErrInvalidProposal = errors.New("invalid or stale encrypted website change")
+
+func ProposalIndex(ctx context.Context, o *vault.Owner) ([]ProposalStatus, error) {
+	b, _, err := request(ctx, &o.Access, o.WriteToken, "GET", "/proposals/index", nil, 512<<10)
+	if err != nil {
+		return nil, err
+	}
+	var list []ProposalStatus
+	if json.Unmarshal(b, &list) != nil || list == nil || len(list) > 32 {
+		return nil, errors.New("invalid website change index")
+	}
+	seen := make(map[string]bool)
+	for _, item := range list {
+		if !validID(item.ID) || seen[item.ID] {
+			return nil, errors.New("invalid website change identifier")
+		}
+		seen[item.ID] = true
+	}
+	return list, nil
+}
+
+func ConflictProposal(ctx context.Context, o *vault.Owner, id string) error {
+	if !validID(id) {
+		return ErrInvalidProposal
+	}
+	_, _, err := request(ctx, &o.Access, o.WriteToken, "PUT", "/proposals/"+id+"/conflict", nil, 1024)
+	return err
+}
+
 // ReadProposal returns private plaintext only to the writer. The caller clears the
 // returned buffer. The store never receives this key or the proposal header.
 func ReadProposal(ctx context.Context, o *vault.Owner, id string) ([]byte, error) {
@@ -45,7 +80,7 @@ func ReadProposal(ctx context.Context, o *vault.Owner, id string) ([]byte, error
 		return nil, err
 	}
 	if len(b) < wire.MinProposalSize {
-		return nil, errors.New("short encrypted proposal")
+		return nil, fmt.Errorf("%w: short encrypted proposal", ErrInvalidProposal)
 	}
 	key, err := hkdf.Key(sha256.New, o.Key, b[:32], "rmcsv/v2/proposal", 32)
 	if err != nil {
@@ -63,7 +98,7 @@ func ReadProposal(ctx context.Context, o *vault.Owner, id string) ([]byte, error
 	payload := b[44:]
 	plain, err := g.Open(payload[:0], b[32:44], payload, []byte("rmcsv/v2/proposal\x00"+o.Vault+"\x00"+id))
 	if err != nil {
-		return nil, errors.New("proposal did not open with the current vault key")
+		return nil, fmt.Errorf("%w: proposal did not open with the current vault key", ErrInvalidProposal)
 	}
 	return plain, nil
 }
@@ -81,7 +116,7 @@ func RetireProposal(ctx context.Context, o *vault.Owner, id string) error {
 func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[string]string, error) {
 	signature, err := base64.StdEncoding.DecodeString(base)
 	if o.Checkpoint == nil || err != nil || len(signature) != ed25519.SignatureSize {
-		return nil, errors.New("invalid or missing signed proposal base")
+		return nil, fmt.Errorf("%w: invalid or missing signed proposal base", ErrInvalidProposal)
 	}
 	if err := CheckPublishCheckpoint(ctx, o); err != nil {
 		return nil, err
@@ -91,7 +126,7 @@ func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[str
 	parent := o.Checkpoint
 	for depth := 0; !bytes.Equal(signature, parent.Signature); depth++ {
 		if depth == 128 || parent.Sequence <= 1 {
-			return nil, errors.New("proposal base is outside the recent signed history; resubmit from the current backup")
+			return nil, fmt.Errorf("%w: proposal base is outside the recent signed history; resubmit from the current backup", ErrInvalidProposal)
 		}
 		previous, err := getHead(ctx, &o.Access, parent.Sequence-1)
 		if err != nil {

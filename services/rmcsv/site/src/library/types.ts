@@ -31,7 +31,17 @@ export type SubmitChange = (
   authorize?: () => Promise<void>,
 ) => Promise<string>;
 
+export type SignedLibrary = Omit<Library, 'submitChange' | 'dismissIssue' | 'issues'>;
+export interface SyncIssue {
+  id: string;
+  name: string;
+  message: string;
+  dismissible: boolean;
+  original?: { filename: string; read(signal: AbortSignal): Promise<Blob> };
+}
 export interface Library {
+  issues: readonly SyncIssue[];
+  dismissIssue(id: string, signal: AbortSignal, authorize?: () => Promise<void>): Promise<void>;
   screen(after: number, signal?: AbortSignal): Promise<import('../screen/frames').FrameResult>;
   head: SignedHead;
   submitChange: SubmitChange;

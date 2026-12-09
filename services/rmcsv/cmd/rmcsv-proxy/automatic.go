@@ -108,6 +108,9 @@ func safeSyncError(err error) error {
 }
 
 func syncPass(ctx context.Context, state, source string, last *watchState) (seq uint64, err error) {
+	if e := legacyPublicationAllowed(state); e != nil {
+		return 0, e
+	}
 	var before vault.Owner
 	if err = vault.Load(state, &before); errors.Is(err, os.ErrNotExist) {
 		return 0, errBaseline
@@ -159,7 +162,7 @@ func syncPass(ctx context.Context, state, source string, last *watchState) (seq 
 	if pending, err := pendingProposal(filepath.Dir(state)); err != nil {
 		return 0, err
 	} else if pending != "" {
-		return 0, fmt.Errorf("resume approval of %s to complete the interrupted tablet change", pending)
+		return 0, fmt.Errorf("finish the interrupted import %s with the previous proxy before cutover", pending)
 	}
 	export := filepath.Join(work, "capture")
 	verified, err := library.Capture(ctx, source, export)
@@ -174,6 +177,9 @@ func syncPass(ctx context.Context, state, source string, last *watchState) (seq 
 		return 0, err
 	}
 	defer unlock()
+	if e := legacyPublicationAllowed(state); e != nil {
+		return 0, e
+	}
 	var owner vault.Owner
 	if err = vault.Load(state, &owner); err != nil {
 		return 0, err
@@ -188,12 +194,26 @@ func syncPass(ctx context.Context, state, source string, last *watchState) (seq 
 	return owner.Checkpoint.Sequence, nil
 }
 
+func legacyPublicationAllowed(state string) error {
+	_, err := os.Lstat(filepath.Join(filepath.Dir(state), "native-enabled"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return errors.New("built-in native sync now publishes this library")
+}
+
 func resumeSync(ctx context.Context, state string, owner *vault.Owner) error {
 	_, unlock, err := endpoint.StateLock(filepath.Dir(state), "proxy")
 	if err != nil {
 		return err
 	}
 	defer unlock()
+	if e := legacyPublicationAllowed(state); e != nil {
+		return e
+	}
 	var current vault.Owner
 	if err := vault.Load(state, &current); err != nil {
 		return err

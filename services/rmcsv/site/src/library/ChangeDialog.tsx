@@ -116,7 +116,6 @@ export function ChangeDialog({
             </label>
           </>
         )}
-        <p className='change-note'>Your tablet will ask you to approve this change.</p>
         {notice && <output>{notice}</output>}
         <div className='change-actions'>
           <button type='button' className='workspace-button' disabled={busy} onClick={onClose}>
@@ -129,7 +128,13 @@ export function ChangeDialog({
               busy || (named && !name.trim()) || (edit.action === 'move' && destination === edit.doc.parent)
             }
           >
-            {busy ? 'Sending…' : 'Send to tablet'}
+            {busy
+              ? 'Saving…'
+              : edit.action === 'folder'
+                ? 'Create folder'
+                : edit.action === 'trash'
+                  ? 'Move to Trash'
+                  : 'Save'}
           </button>
         </div>
       </form>

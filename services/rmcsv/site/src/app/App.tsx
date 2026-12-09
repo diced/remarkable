@@ -13,19 +13,7 @@ const ToolsView = lazy(() => import('../pdf-tools/ToolsView'));
 import { Header } from './Header';
 import { useRoute } from './useRoute';
 
-function saveDownload(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  try {
-    link.href = url;
-    link.download = filename;
-    document.body.append(link);
-    link.click();
-  } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30_000);
-  }
-}
+import { saveDownload } from '../library/download';
 
 export function App() {
   const session = useReaderSession();

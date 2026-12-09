@@ -1,9 +1,22 @@
 import type { Access } from '../protocol/types';
-import { hex, relayURL } from '../protocol/transport';
+import { isRecord } from '../protocol/types';
+import { fetchRelay, hex, parseJSON, readBytes, relayURL } from '../protocol/transport';
 import type { SubmitChange, LibraryChange } from './types';
+
 const encoder = new TextEncoder();
 const maxUpload = 64 << 20;
+const maxHeader = 8192;
 const label = 'rmcsv/v2/proposal';
+const identifier = /^[a-f0-9]{64}$/;
+const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+export type PendingChange = {
+  id: string;
+  change: LibraryChange;
+  base: string;
+  created: number | null;
+  dependsOn: string[];
+};
+type IndexEntry = { id: string; conflict?: boolean; preview?: string };
 
 export function saveLibraryPDF(submit: SubmitChange, file: File, parent: string, signal: AbortSignal) {
   return submit(
@@ -12,71 +25,250 @@ export function saveLibraryPDF(submit: SubmitChange, file: File, parent: string,
     signal,
   );
 }
+
+function endpoint(access: Access, suffix: string) {
+  return relayURL(access.url) + '/v2/vaults/' + access.vault + '/proposals/' + suffix;
+}
+function cryptParameters(access: Access, id: string, context: string, iv: Uint8Array<ArrayBuffer>) {
+  return { name: 'AES-GCM', iv, additionalData: encoder.encode(context + '\0' + access.vault + '\0' + id) };
+}
+function keyFor(access: Access, context: string, salt: Uint8Array<ArrayBuffer>, usage: KeyUsage) {
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(context) },
+    access.key,
+    { name: 'AES-GCM', length: 256 },
+    false,
+    [usage],
+  );
+}
+async function seal(
+  access: Access,
+  id: string,
+  context: string,
+  header: Uint8Array<ArrayBuffer>,
+  file?: Blob,
+) {
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await keyFor(access, context, salt, 'encrypt');
+  const plain = new Uint8Array(4 + header.length + (file?.size ?? 0));
+  try {
+    new DataView(plain.buffer).setUint32(0, header.length);
+    plain.set(header, 4);
+    if (file) {
+      const data = new Uint8Array(await file.arrayBuffer());
+      plain.set(data, 4 + header.length);
+      data.fill(0);
+    }
+    const box = await crypto.subtle.encrypt(cryptParameters(access, id, context, iv), key, plain);
+    return new Blob([salt, iv, box], { type: 'application/octet-stream' });
+  } finally {
+    plain.fill(0);
+  }
+}
+
+function readAction(v: Record<string, unknown>): LibraryChange {
+  const { action, parent, document, name, format, favorite } = v;
+  const parentOK = parent === '' || (typeof parent === 'string' && uuid.test(parent));
+  const targetOK = typeof document === 'string' && uuid.test(document);
+  const nameOK = typeof name === 'string' && !!name.trim() && encoder.encode(name).length <= 1024;
+  switch (action) {
+    case 'upload':
+      if (parentOK && nameOK && (format === 'pdf' || format === 'epub' || format === 'rmdoc'))
+        return { action, parent, name, format };
+      break;
+    case 'folder':
+      if (parentOK && nameOK) return { action, parent, name };
+      break;
+    case 'rename':
+      if (targetOK && nameOK) return { action, document, name };
+      break;
+    case 'move':
+    case 'restore':
+      if (targetOK && parentOK) return { action, document, parent };
+      break;
+    case 'favorite':
+      if (targetOK && typeof favorite === 'boolean') return { action, document, favorite };
+      break;
+    case 'trash':
+      if (targetOK) return { action, document };
+  }
+  throw Error('Invalid encrypted library change.');
+}
+async function open(
+  access: Access,
+  id: string,
+  bytes: Uint8Array<ArrayBuffer>,
+  preview: boolean,
+  keepFile: boolean,
+) {
+  const context = preview ? label + '-preview' : label;
+  if (bytes.length < 64) throw Error('Incomplete encrypted library change.');
+  const key = await keyFor(access, context, bytes.subarray(0, 32), 'decrypt');
+  const plain = new Uint8Array(
+    await crypto.subtle.decrypt(
+      cryptParameters(access, id, context, bytes.subarray(32, 44)),
+      key,
+      bytes.subarray(44),
+    ),
+  );
+  try {
+    const n = new DataView(plain.buffer).getUint32(0);
+    if (!n || n > maxHeader || n > plain.length - 4) throw Error('Invalid encrypted library change.');
+    const v = parseJSON(plain.subarray(4, 4 + n));
+    if (
+      !isRecord(v) ||
+      v.version !== 1 ||
+      typeof v.base !== 'string' ||
+      (v.created !== undefined &&
+        (typeof v.created !== 'number' ||
+          !Number.isSafeInteger(v.created) ||
+          !Number.isFinite(new Date(v.created).getTime()))) ||
+      (v.dependsOn !== undefined &&
+        (!Array.isArray(v.dependsOn) ||
+          v.dependsOn.length > 32 ||
+          !v.dependsOn.every((key) => typeof key === 'string' && identifier.test(key))))
+    ) {
+      throw Error('Invalid encrypted library change.');
+    }
+    const payload = plain.subarray(4 + n);
+    if (
+      preview || v.action !== 'upload' ? payload.length !== 0 : !payload.length || payload.length > maxUpload
+    ) {
+      throw Error('Invalid library upload.');
+    }
+    const change = {
+      id,
+      change: readAction(v),
+      base: v.base,
+      created: typeof v.created === 'number' ? v.created : null,
+      dependsOn: (v.dependsOn ?? []) as string[],
+    };
+    return { entry: change, file: keepFile && payload.length ? new Blob([payload]) : undefined };
+  } finally {
+    plain.fill(0);
+  }
+}
+
+export async function getChangeIndex(access: Access, signal?: AbortSignal): Promise<IndexEntry[] | null> {
+  const res = await fetchRelay(endpoint(access, 'index'), access.readToken, {}, signal);
+  // Older relays only expose the publisher's inbox. Their signed catalog is still readable.
+  if (res.status === 404 || res.status === 405) return null;
+  if (!res.ok) throw Error('Could not load web changes.');
+  const values = parseJSON(await readBytes(res, 1 << 20));
+  const seen = new Set<string>();
+  if (
+    !Array.isArray(values) ||
+    values.length > 32 ||
+    !values.every((v) => {
+      if (
+        !isRecord(v) ||
+        typeof v.id !== 'string' ||
+        !identifier.test(v.id) ||
+        seen.has(v.id) ||
+        (v.preview !== undefined && (typeof v.preview !== 'string' || v.preview.length > 12000)) ||
+        (v.conflict !== undefined && typeof v.conflict !== 'boolean')
+      )
+        return false;
+      seen.add(v.id);
+      return true;
+    })
+  )
+    throw Error('Invalid library change index.');
+  return values as IndexEntry[];
+}
+
+export async function getChange(access: Access, item: IndexEntry, keepFile: boolean, signal?: AbortSignal) {
+  if (item.preview && !keepFile) {
+    const encrypted = Uint8Array.from(atob(item.preview), (c) => c.charCodeAt(0));
+    return open(access, item.id, encrypted, true, false);
+  }
+  const res = await fetchRelay(endpoint(access, item.id), access.readToken, {}, signal);
+  if (res.status === 404) return null; // Incorporated into a signed revision since the list was read.
+  if (!res.ok) throw Error('Could not open the encrypted library change.');
+  return open(access, item.id, await readBytes(res, maxUpload + maxHeader + 64), false, keepFile);
+}
+
+export async function dismissConflict(access: Access, id: string, signal: AbortSignal) {
+  const res = await fetchRelay(endpoint(access, id), access.readToken, { method: 'DELETE' }, signal);
+  if (res.status !== 204 && res.status !== 404) throw Error('Could not dismiss the sync conflict.');
+}
+
 export async function sendChange(
   access: Access,
   base: string,
   change: LibraryChange,
   file: Blob | undefined,
+  dependsOn: string[],
   signal: AbortSignal,
   requireCurrent: () => void | Promise<void>,
-): Promise<string> {
+): Promise<PendingChange> {
   signal.throwIfAborted();
   await requireCurrent();
   signal.throwIfAborted();
   if ((change.action === 'upload') !== Boolean(file)) throw Error('An upload requires a file.');
-  if (file && (file.size === 0 || file.size > maxUpload))
-    throw Error('Choose a file between 1 byte and 64 MiB.');
-  const header = encoder.encode(JSON.stringify({ ...change, version: 1, base }));
-  if (header.length > 8192) throw Error('The change details are too long.');
-  const id = hex(crypto.getRandomValues(new Uint8Array(32)));
-  const salt = crypto.getRandomValues(new Uint8Array(32)),
-    iv = crypto.getRandomValues(new Uint8Array(12));
-  const key = await crypto.subtle.deriveKey(
-    { name: 'HKDF', hash: 'SHA-256', salt, info: encoder.encode(label) },
-    access.key,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    ['encrypt'],
-  );
-  signal.throwIfAborted();
-  const plaintext = new Uint8Array(4 + header.length + (file?.size ?? 0));
-  let box: ArrayBuffer;
-  try {
-    new DataView(plaintext.buffer).setUint32(0, header.length);
-    plaintext.set(header, 4);
-    if (file) {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      try {
-        signal.throwIfAborted();
-        plaintext.set(bytes, 4 + header.length);
-      } finally {
-        bytes.fill(0);
-      }
-    }
-    box = await crypto.subtle.encrypt(
-      { name: 'AES-GCM', iv, additionalData: encoder.encode(label + '\0' + access.vault + '\0' + id) },
-      key,
-      plaintext,
-    );
-  } finally {
-    header.fill(0);
-    plaintext.fill(0);
+  if (file && (!file.size || file.size > maxUpload)) throw Error('Choose a file between 1 byte and 64 MiB.');
+  if (
+    'name' in change &&
+    (!change.name.trim() || encoder.encode(change.name).length > 512 || /[/\\\p{Cc}]/u.test(change.name))
+  )
+    throw Error('Choose a name without slashes or control characters, up to 512 UTF-8 bytes.');
+  if (file && change.action === 'upload' && change.format === 'pdf') {
+    const [first, last] = await Promise.all([file.slice(0, 1024).text(), file.slice(-65536).text()]);
+    if (!first.includes('%PDF-') || !last.includes('%%EOF')) throw Error('Choose a complete PDF file.');
   }
-  signal.throwIfAborted();
+  const created = Date.now();
+  const header = encoder.encode(
+    JSON.stringify({ ...change, version: 1, base, created, ...(dependsOn.length ? { dependsOn } : {}) }),
+  );
+  if (header.length > maxHeader) throw Error('The change details are too long.');
+  const id = hex(crypto.getRandomValues(new Uint8Array(32)));
+  const [body, encryptedPreview] = await Promise.all([
+    seal(access, id, label, header, file),
+    seal(access, id, label + '-preview', header),
+  ]);
+  const preview = btoa(String.fromCharCode(...new Uint8Array(await encryptedPreview.arrayBuffer())));
+  const put = () =>
+    fetch(endpoint(access, id), {
+      method: 'PUT',
+      body,
+      headers: { Authorization: 'Bearer ' + access.readToken, 'X-Rmcsv-Change-Preview': preview },
+      signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]),
+      credentials: 'omit',
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+    });
+  const saved = { id, change, base, created, dependsOn };
+  let uncertain = false;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await requireCurrent();
+    signal.throwIfAborted();
+    let response: Response;
+    try {
+      response = await put();
+    } catch (error) {
+      signal.throwIfAborted();
+      if (!(error instanceof TypeError || (error instanceof Error && error.name === 'TimeoutError')))
+        throw error;
+      uncertain = true;
+      continue; // The relay can commit a PUT before its response is interrupted.
+    }
+    if (response.status === 204) return saved;
+    if (response.status >= 500) {
+      uncertain = true;
+      continue;
+    }
+    if (uncertain) break;
+    if (response.status === 429)
+      throw Error('The library has too many pending changes. Try again after the tablet syncs.');
+    throw Error('The storage service could not save this change.');
+  }
+  // A proxy can lose both replies. Confirm our encrypted receipt before reporting an unknown outcome.
   await requireCurrent();
   signal.throwIfAborted();
-  const response = await fetch(relayURL(access.url) + '/v2/vaults/' + access.vault + '/proposals/' + id, {
-    method: 'PUT',
-    body: new Blob([salt, iv, box], { type: 'application/octet-stream' }),
-    headers: { Authorization: 'Bearer ' + access.readToken },
-    signal: AbortSignal.any([signal, AbortSignal.timeout(180000)]),
-    credentials: 'omit',
-    redirect: 'error',
-    referrerPolicy: 'no-referrer',
-    cache: 'no-store',
-  });
-  if (response.status === 429)
-    throw Error('The tablet inbox is full. Review pending changes on the tablet and try again.');
-  if (response.status !== 204) throw Error('The storage service could not accept the encrypted change.');
-  return id;
+  const index = await getChangeIndex(access, signal).catch(() => null);
+  signal.throwIfAborted();
+  if (index?.some((row) => row.id === id && row.preview === preview)) return saved;
+  throw Error('Could not confirm this save. Refresh your library to see whether it arrived.');
 }

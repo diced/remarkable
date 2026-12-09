@@ -3,6 +3,8 @@ package relay
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,7 +12,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"sort"
 	"strconv"
+	"time"
 
 	"rmcsv/internal/wire"
 )
@@ -18,20 +22,30 @@ import (
 const maxPendingProposals = 32
 const proposalSpace = 512 << 20
 
-// A reader can only deposit opaque proposals. Only the tablet writer can inspect
-// or retire them; publishing a signed head uses the independent writer API.
-func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, proposalID, token string) {
-	upload := r.Method == http.MethodPut && proposalID != ""
-	if r.Method != http.MethodGet && !upload && !(r.Method == http.MethodDelete && proposalID != "") {
-		if proposalID == "" {
-			methodError(w, "GET")
-		} else {
-			methodError(w, "GET, PUT, DELETE")
-		}
+type proposalEntry struct {
+	ID       string `json:"id"`
+	Preview  []byte `json:"preview,omitempty"`
+	Conflict bool   `json:"conflict,omitempty"`
+	mtime    time.Time
+}
+
+func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, proposalID, action, token string) {
+	writeOnly := (proposalID == "" && action != "index") || action == "conflict"
+	if err := s.authorized(vaultID, token, writeOnly); err != nil {
+		respondError(w, err)
 		return
 	}
-	if err := s.authorized(vaultID, token, !upload); err != nil {
-		respondError(w, err)
+	list := proposalID == ""
+	upload := !list && action == "" && r.Method == http.MethodPut
+	if (list && r.Method != http.MethodGet) || (action == "conflict" && r.Method != http.MethodPut) || (!list && action == "" && !upload && r.Method != http.MethodDelete && r.Method != http.MethodGet) {
+		switch {
+		case list:
+			methodError(w, "GET")
+		case action == "conflict":
+			methodError(w, "PUT")
+		default:
+			methodError(w, "GET, PUT, DELETE")
+		}
 		return
 	}
 	dir := filepath.Join(s.vaultDir(vaultID), "proposals")
@@ -48,44 +62,103 @@ func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, 
 			http.Error(w, "Busy", http.StatusServiceUnavailable)
 			return
 		}
-		if err := s.deposit(vaultID, dir, proposalID, r.Body); err != nil {
+		var preview []byte
+		if values := r.Header.Values("X-Rmcsv-Change-Preview"); len(values) > 0 {
+			const max = wire.MaxProposalHeader + wire.MinProposalSize
+			if len(values) != 1 || len(values[0]) > base64.StdEncoding.EncodedLen(max) {
+				respondError(w, errInvalid)
+				return
+			}
+			b, err := base64.StdEncoding.Strict().DecodeString(values[0])
+			if err != nil || len(b) < wire.MinProposalSize || len(b) > max {
+				respondError(w, errInvalid)
+				return
+			}
+			preview = b
+		}
+		if err := s.deposit(vaultID, dir, proposalID, r.Body, preview); err != nil {
 			respondError(w, err)
 			return
 		}
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	if proposalID == "" {
-		entries, err := os.ReadDir(dir)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+	infoDir := filepath.Join(s.vaultDir(vaultID), "proposal-info")
+	if list {
+		mu := s.stripe(vaultID)
+		mu.Lock()
+		index, err := proposalIndex(dir, infoDir)
+		mu.Unlock()
+		if err != nil {
 			respondError(w, err)
 			return
 		}
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			if !e.Type().IsRegular() || !validHexID(e.Name()) {
-				respondError(w, errDamaged)
-				return
-			}
-			names = append(names, e.Name())
-		}
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(names)
+		if action == "index" {
+			_ = json.NewEncoder(w).Encode(index)
+		} else {
+			names := make([]string, 0, len(index))
+			for _, entry := range index {
+				names = append(names, entry.ID)
+			}
+			_ = json.NewEncoder(w).Encode(names)
+		}
 		return
 	}
 	name := filepath.Join(dir, proposalID)
-	if r.Method == http.MethodDelete {
+	marker := filepath.Join(infoDir, proposalID+".conflict")
+	if action == "conflict" || r.Method == http.MethodDelete {
 		mu := s.stripe(vaultID)
 		mu.Lock()
 		defer mu.Unlock()
-		if err := os.Remove(name); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			respondError(w, err)
-			return
+		if action == "conflict" {
+			if _, err := os.Stat(name); err != nil {
+				respondError(w, err)
+				return
+			}
+			if err := os.MkdirAll(infoDir, 0700); err != nil {
+				respondError(w, err)
+				return
+			}
+			if err := writeAtomic(marker, nil); err != nil {
+				respondError(w, err)
+				return
+			}
+			if err := syncDir(filepath.Dir(infoDir)); err != nil {
+				respondError(w, err)
+				return
+			}
+		} else {
+			if err := s.authorized(vaultID, token, true); err != nil {
+				if !errors.Is(err, errUnauthorized) {
+					respondError(w, err)
+					return
+				}
+				if _, err := os.Stat(marker); err != nil {
+					respondError(w, errUnauthorized)
+					return
+				}
+			}
+			if err := removeOptional(name); err != nil {
+				respondError(w, err)
+				return
+			}
+			if err := syncDir(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				respondError(w, err)
+				return
+			}
+			for _, suffix := range []string{".preview", ".conflict"} {
+				if err := removeOptional(filepath.Join(infoDir, proposalID+suffix)); err != nil {
+					respondError(w, err)
+					return
+				}
+			}
+			if err := syncDir(infoDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				respondError(w, err)
+				return
+			}
 		}
-		if err := syncDir(dir); err != nil && !errors.Is(err, fs.ErrNotExist) {
-			respondError(w, err)
-			return
-		}
+		s.wakeTablet(vaultID)
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -105,12 +178,13 @@ func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, 
 	_, _ = io.Copy(w, f)
 }
 
-func (s *Store) deposit(id, dir, name string, body io.Reader) error {
+func (s *Store) deposit(id, dir, name string, body io.Reader, preview []byte) error {
 	f, err := os.CreateTemp(s.staging(), ".writing-")
 	if err != nil {
 		return err
 	}
 	defer os.Remove(f.Name())
+	defer f.Close()
 	h := sha256.New()
 	n, err := io.Copy(io.MultiWriter(f, h), io.LimitReader(body, wire.MaxProposalSize+1))
 	if err == nil && n > wire.MaxProposalSize {
@@ -121,9 +195,6 @@ func (s *Store) deposit(id, dir, name string, body io.Reader) error {
 	}
 	if err == nil {
 		err = f.Sync()
-	}
-	if closeErr := f.Close(); err == nil {
-		err = closeErr
 	}
 	if err != nil {
 		return err
@@ -162,6 +233,7 @@ func (s *Store) deposit(id, dir, name string, body io.Reader) error {
 		return errMailboxLimit
 	}
 	total := n
+	mtime := time.Now()
 	for _, e := range entries {
 		info, err := e.Info()
 		if err != nil {
@@ -171,12 +243,154 @@ func (s *Store) deposit(id, dir, name string, body io.Reader) error {
 			return errDamaged
 		}
 		total += info.Size()
+		if !mtime.After(info.ModTime()) {
+			mtime = info.ModTime().Add(time.Millisecond)
+		}
 	}
 	if total > proposalSpace {
 		return errMailboxLimit
 	}
+	infoDir := filepath.Join(filepath.Dir(dir), "proposal-info")
+	if err := os.MkdirAll(infoDir, 0700); err != nil {
+		return err
+	}
+	if err := syncDir(filepath.Dir(dir)); err != nil {
+		return err
+	}
+	previewPath := filepath.Join(infoDir, name+".preview")
+	if len(preview) > 0 {
+		if err := writeAtomic(previewPath, preview); err != nil {
+			return err
+		}
+	} else if err := removeOptional(previewPath); err != nil {
+		return err
+	}
+	if err := removeOptional(filepath.Join(infoDir, name+".conflict")); err != nil {
+		return err
+	}
+	if err := syncDir(infoDir); err != nil {
+		return err
+	}
+	if err := os.Chtimes(f.Name(), mtime, mtime); err != nil {
+		return err
+	}
+	if err = f.Sync(); err != nil {
+		return err
+	}
 	if err = os.Link(f.Name(), dest); err != nil {
 		return err
 	}
-	return syncDir(dir)
+	if err := syncDir(dir); err != nil {
+		return err
+	}
+	s.wakeTablet(id)
+	return nil
+}
+
+func removeOptional(name string) error {
+	err := os.Remove(name)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	return err
+}
+
+func proposalIndex(dir, infoDir string) ([]proposalEntry, error) {
+	files, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return nil, err
+	}
+	result := make([]proposalEntry, 0, len(files))
+	for _, file := range files {
+		info, err := file.Info()
+		if err != nil {
+			return nil, err
+		}
+		if !info.Mode().IsRegular() || !validHexID(file.Name()) {
+			return nil, errDamaged
+		}
+		prefix := filepath.Join(infoDir, file.Name())
+		preview, err := readSmall(prefix+".preview", wire.MaxProposalHeader+wire.MinProposalSize)
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		_, err = os.Stat(prefix + ".conflict")
+		if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, err
+		}
+		result = append(result, proposalEntry{file.Name(), preview, err == nil, info.ModTime()})
+	}
+	sort.Slice(result, func(i, j int) bool {
+		if result[i].mtime.Equal(result[j].mtime) {
+			return result[i].ID < result[j].ID
+		}
+		return result[i].mtime.Before(result[j].mtime)
+	})
+	return result, nil
+}
+
+// The writer holds the vault stripe while checking the cursor and subscribing,
+// so an upload racing a reconnect cannot fall between the two.
+func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token, cursor string) {
+	if r.Method != http.MethodGet {
+		methodError(w, "GET")
+		return
+	}
+	if err := s.authorized(id, token, true); err != nil {
+		respondError(w, err)
+		return
+	}
+	timer := time.NewTimer(50 * time.Second)
+	defer timer.Stop()
+	mu := s.stripe(id)
+	expired := false
+	for {
+		mu.Lock()
+		index, err := proposalIndex(filepath.Join(s.vaultDir(id), "proposals"), filepath.Join(s.vaultDir(id), "proposal-info"))
+		if err != nil {
+			mu.Unlock()
+			respondError(w, err)
+			return
+		}
+		h := sha256.New()
+		for _, entry := range index {
+			io.WriteString(h, entry.ID)
+			if entry.Conflict {
+				h.Write([]byte{1})
+			} else {
+				h.Write([]byte{0})
+			}
+		}
+		current := hex.EncodeToString(h.Sum(nil))
+		if expired || current != cursor {
+			mu.Unlock()
+			w.Header().Set("Content-Type", "text/plain")
+			io.WriteString(w, current)
+			return
+		}
+		wait := make(chan struct{})
+		if _, loaded := s.proposalWake.LoadOrStore(id, wait); loaded {
+			mu.Unlock()
+			w.Header().Set("Retry-After", "3")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		mu.Unlock()
+		select {
+		case <-r.Context().Done():
+		case <-timer.C:
+			expired = true
+		case <-wait:
+		}
+		s.proposalWake.CompareAndDelete(id, wait)
+		if r.Context().Err() != nil {
+			return
+		}
+	}
+}
+
+func (s *Store) wakeTablet(id string) {
+	if wait, ok := s.proposalWake.LoadAndDelete(id); ok {
+		close(wait.(chan struct{}))
+	}
 }

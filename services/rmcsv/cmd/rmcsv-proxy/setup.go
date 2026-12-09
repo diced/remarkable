@@ -260,8 +260,20 @@ func setup(parent context.Context, state string, o options) error {
 		}
 	}
 	if owner.Checkpoint == nil || owner.Checkpoint.Sequence <= owner.RotatedAt {
-		if err := reviewSetupCapture(ctx, in, &owner, state, o.source); err != nil {
-			return safeSyncError(err)
+		if _, err = os.Lstat(filepath.Join(filepath.Dir(state), "native-enabled")); err == nil {
+			backend, e := openNativeBackend(state, o.source)
+			if e != nil {
+				return e
+			}
+			if _, e = backend.processRootLocked(ctx, &owner, "", 0); e != nil {
+				return safeSyncError(e)
+			}
+		} else if errors.Is(err, os.ErrNotExist) {
+			if err = reviewSetupCapture(ctx, in, &owner, state, o.source); err != nil {
+				return safeSyncError(err)
+			}
+		} else {
+			return err
 		}
 	}
 	if err := in.bindUsername(ctx, &owner, state); err != nil {
@@ -293,6 +305,9 @@ func setup(parent context.Context, state string, o options) error {
 		break
 	}
 	printWebsiteLogin(&owner)
+	if _, err := os.Stat(filepath.Join(filepath.Dir(state), "native-enabled")); errors.Is(err, os.ErrNotExist) {
+		fmt.Println("To connect built-in sync using the installed tablet proxy route, run ~/rmcsv-proxy activate.")
+	}
 	return nil
 }
 

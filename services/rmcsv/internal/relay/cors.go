@@ -64,7 +64,7 @@ func (s *Store) ReaderHandler(origin string) (http.Handler, error) {
 		}
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", method)
-			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
+			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Rmcsv-Change-Preview")
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
@@ -83,7 +83,7 @@ func allowedPreflightHeaders(values []string) bool {
 	for _, value := range values {
 		for field := range strings.SplitSeq(value, ",") {
 			switch strings.ToLower(strings.TrimSpace(field)) {
-			case "authorization", "content-type":
+			case "authorization", "content-type", "x-rmcsv-change-preview":
 			default:
 				return false
 			}
@@ -112,7 +112,7 @@ func browserRoute(method string, u *url.URL) bool {
 	case len(p) == 6 && (p[4] == "objects" || p[4] == "readers"):
 		return method == http.MethodGet && validHexID(p[5])
 	case len(p) == 6 && p[4] == "proposals":
-		return method == http.MethodPut && validHexID(p[5])
+		return (method == http.MethodGet && p[5] == "index") || (validHexID(p[5]) && (method == http.MethodPut || method == http.MethodGet || method == http.MethodDelete))
 	case len(p) == 6 && p[4] == "revisions":
 		n, err := strconv.ParseUint(p[5], 10, 64)
 		return method == http.MethodGet && err == nil && n > 0 && p[5] == strconv.FormatUint(n, 10)

@@ -1,5 +1,6 @@
 **
 !go.mod
+!go.sum
 !cmd/rmcsv/*.go
 !internal/relay/*.go
 !internal/wire/*.go

@@ -11,7 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -244,21 +243,4 @@ func stageNewDocument(dir, id string, p tabletProposal, payload []byte) error {
 		return err
 	}
 	return stageJSON(dir, id+".metadata", m)
-}
-
-// Only top-level native members are published. Moving the metadata last makes a
-// new notebook discoverable only after its full data directory and source exist.
-func stagedNames(dir, id string) ([]string, error) {
-	names, err := os.ReadDir(dir)
-	if err != nil {
-		return nil, err
-	}
-	var out []string
-	for _, e := range names {
-		if e.Name() != id+".metadata" {
-			out = append(out, e.Name())
-		}
-	}
-	sort.Strings(out)
-	return append(out, id+".metadata"), nil
 }

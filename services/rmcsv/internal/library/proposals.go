@@ -53,7 +53,7 @@ func ProposalIndex(ctx context.Context, o *vault.Owner) ([]ProposalStatus, error
 	}
 	seen := make(map[string]bool)
 	for _, item := range list {
-		if !validID(item.ID) || seen[item.ID] {
+		if !wire.ValidID(item.ID) || seen[item.ID] {
 			return nil, errors.New("invalid website change identifier")
 		}
 		seen[item.ID] = true
@@ -62,7 +62,7 @@ func ProposalIndex(ctx context.Context, o *vault.Owner) ([]ProposalStatus, error
 }
 
 func ConflictProposal(ctx context.Context, o *vault.Owner, id string) error {
-	if !validID(id) {
+	if !wire.ValidID(id) {
 		return ErrInvalidProposal
 	}
 	_, _, err := request(ctx, &o.Access, o.WriteToken, "PUT", "/proposals/"+id+"/conflict", nil, 1024)

@@ -11,6 +11,7 @@ import (
 	"rmcsv/internal/library"
 	"rmcsv/internal/nativesync"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *nativeState) error {
@@ -24,7 +25,7 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 		var receipt nativeOffer
 		err = vault.Load(filepath.Join(b.dir, "receipts", p.ID), &receipt)
 		if err == nil {
-			if receipt.ID != p.ID || !documentUUID.MatchString(receipt.Document) || !changeID.MatchString(receipt.Metadata) {
+			if receipt.ID != p.ID || !documentUUID.MatchString(receipt.Document) || !wire.ValidID(receipt.Metadata) {
 				return nativesync.ErrInvalid
 			}
 			if err = library.RetireProposal(ctx, o, p.ID); err != nil {
@@ -112,7 +113,7 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, i
 					return r, err
 				}
 			}
-			if v.ID != dep || !documentUUID.MatchString(v.Document) || !changeID.MatchString(v.Metadata) {
+			if v.ID != dep || !documentUUID.MatchString(v.Document) || !wire.ValidID(v.Metadata) {
 				return r, nativesync.ErrInvalid
 			}
 			base[v.Document+".metadata"] = v.Metadata

@@ -53,7 +53,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	// Route by exact path. Never redirect a credential-bearing request.
 	parts := strings.Split(r.URL.EscapedPath(), "/")
-	if len(parts) < 4 || len(parts) > 7 || parts[0] != "" || parts[1] != "v2" || !validHexID(parts[3]) || r.URL.RawQuery != "" || r.URL.ForceQuery {
+	if len(parts) < 4 || len(parts) > 7 || parts[0] != "" || parts[1] != "v2" || !wire.ValidID(parts[3]) || r.URL.RawQuery != "" || r.URL.ForceQuery {
 		http.NotFound(w, r)
 		return
 	}
@@ -84,7 +84,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(parts) >= 5 && parts[4] == "proposals" {
-		if len(parts) == 7 && parts[5] == "watch" && validHexID(parts[6]) {
+		if len(parts) == 7 && parts[5] == "watch" && wire.ValidID(parts[6]) {
 			s.watchProposals(w, r, id, token, parts[6])
 			return
 		}
@@ -93,9 +93,9 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		case len(parts) == 5:
 		case len(parts) == 6 && parts[5] == "index":
 			action = "index"
-		case len(parts) == 6 && validHexID(parts[5]):
+		case len(parts) == 6 && wire.ValidID(parts[5]):
 			key = parts[5]
-		case len(parts) == 7 && validHexID(parts[5]) && parts[6] == "conflict":
+		case len(parts) == 7 && wire.ValidID(parts[5]) && parts[6] == "conflict":
 			key, action = parts[5], "conflict"
 		default:
 			http.NotFound(w, r)
@@ -112,11 +112,11 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.servePassphrase(w, r, id, token)
 		return
 	}
-	if len(parts) == 6 && parts[4] == "readers" && validHexID(parts[5]) {
+	if len(parts) == 6 && parts[4] == "readers" && wire.ValidID(parts[5]) {
 		s.serveReaderGrant(w, r, id, parts[5], token)
 		return
 	}
-	if len(parts) >= 6 && parts[4] == "links" && validHexID(parts[5]) {
+	if len(parts) >= 6 && parts[4] == "links" && wire.ValidID(parts[5]) {
 		if len(parts) == 7 && parts[6] != "request" && parts[6] != "grant" {
 			http.NotFound(w, r)
 			return
@@ -170,7 +170,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.readBatch(w, r, id, parts[5])
-	case len(parts) == 6 && parts[4] == "objects" && validHexID(parts[5]):
+	case len(parts) == 6 && parts[4] == "objects" && wire.ValidID(parts[5]):
 		if write {
 			s.upload(w, r, id, parts[5])
 			return

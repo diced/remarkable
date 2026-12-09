@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 // ReaderSite uses the configured relay for a combined deployment unless the owner supplies a reader address.
@@ -103,7 +104,7 @@ func LinkBrowser(parent context.Context, o *vault.Owner, site string, present fu
 			Proof     string `json:"proof"`
 			LoginHash string `json:"login_hash,omitempty"`
 		}
-		if json.Unmarshal(b, &req) != nil || !validID(req.Reader) || !validID(req.Proof) || (req.LoginHash != "" && !validID(req.LoginHash)) {
+		if json.Unmarshal(b, &req) != nil || !wire.ValidID(req.Reader) || !wire.ValidID(req.Proof) || (req.LoginHash != "" && !wire.ValidID(req.LoginHash)) {
 			return errors.New("invalid pairing request")
 		}
 		mac := hmac.New(sha256.New, secret)

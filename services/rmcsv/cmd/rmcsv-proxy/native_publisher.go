@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"rmcsv/internal/endpoint"
+	"rmcsv/internal/wire"
 )
 
 // Installed releases of the old watch command only take the identity lock
@@ -107,7 +108,7 @@ func publisherVault(path string) (publisherIdentity, error) {
 		return owner, err
 	}
 	defer clear(b)
-	if json.Unmarshal(b, &owner) != nil || !changeID.MatchString(owner.Vault) || owner.URL == "" {
+	if json.Unmarshal(b, &owner) != nil || !wire.ValidID(owner.Vault) || owner.URL == "" {
 		return owner, errors.New("invalid publisher identity")
 	}
 	owner.URL = strings.TrimRight(owner.URL, "/")

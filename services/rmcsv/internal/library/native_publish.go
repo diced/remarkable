@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 // PublishNative reuses verified ciphertext from the stock sync upload. A signed
@@ -43,7 +44,7 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 		entries[e.Path] = e
 	}
 	for name, ref := range graph {
-		if !shared(name) || !validID(ref.Hash) || ref.Size < 0 {
+		if !shared(name) || !wire.ValidID(ref.Hash) || ref.Size < 0 {
 			return errors.New("invalid native object mapping")
 		}
 		if old, ok := entries[name]; ok && old.Hash == ref.Hash && previous.Epoch == o.Epoch {

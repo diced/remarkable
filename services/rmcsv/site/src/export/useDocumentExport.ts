@@ -5,7 +5,7 @@ import { saveDownload } from '../library/download';
 import { openDocument, type RenderedDocument } from '../render/pages';
 
 import { exportDocument, type ExportResult } from './documentExport';
-import { PageSelection, selectedPages, withPageContext } from './selection';
+import { selectedPages, annotatedSelection } from './selection';
 import {
   fromURL,
   updateURL,
@@ -105,8 +105,10 @@ export function useDocumentExport({
   const count = source?.book.pages.length ?? 0;
   const whole = ['rmdoc', 'epub', 'original-pdf'].includes(options.format);
   const scan = !!source && !whole && options.mode === 'annotated';
+  const verified = source && marked?.source === source.book ? marked : null;
+  const scanComplete = verified?.error === '';
   useEffect(() => {
-    if (!source || !scan) return;
+    if (!source || !scan || scanComplete) return;
     const stop = new AbortController(),
       signal = AbortSignal.any([stop.signal, sessionSignal]);
     void (async () => {
@@ -123,16 +125,13 @@ export function useDocumentExport({
       }
     })();
     return () => stop.abort();
-  }, [source, scan, sessionSignal]);
-  const verified = source && marked?.source === source.book ? marked : null;
-  let selection: PageSelection | null;
-  if (options.mode === 'annotated') {
-    const text = withPageContext(verified?.pages ?? [], count, options.before, options.after).join(',');
-    selection = selectedPages(text, count) ?? PageSelection.empty;
-  } else {
-    const spec = options.mode === 'current' ? String(current) : options.mode === 'all' ? 'all' : options.text;
-    selection = selectedPages(spec, count);
-  }
+  }, [source, scan, sessionSignal, scanComplete]);
+  const { mode, before, after, text } = options;
+  const selection = useMemo(() => {
+    if (mode === 'annotated') return annotatedSelection(verified?.pages ?? [], count, before, after);
+    return selectedPages(mode === 'current' ? String(current) : mode === 'all' ? 'all' : text, count);
+  }, [mode, before, after, text, current, count, verified]);
+
   function change(patch: Partial<Options>) {
     cached.current = null;
     setDownloaded(false);

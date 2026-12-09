@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"rmcsv/internal/wire"
 )
 
 // ReaderHandler admits the bundled reader and optionally one separately hosted reader.
@@ -94,7 +96,7 @@ func allowedPreflightHeaders(values []string) bool {
 
 func browserRoute(method string, u *url.URL) bool {
 	p := strings.Split(u.EscapedPath(), "/")
-	if len(p) < 4 || p[0] != "" || p[1] != "v2" || !validHexID(p[3]) || u.RawQuery != "" || u.ForceQuery {
+	if len(p) < 4 || p[0] != "" || p[1] != "v2" || !wire.ValidID(p[3]) || u.RawQuery != "" || u.ForceQuery {
 		return false
 	}
 	if p[2] == "accounts" {
@@ -112,16 +114,16 @@ func browserRoute(method string, u *url.URL) bool {
 	case len(p) == 6 && p[4] == "object-batch":
 		return method == http.MethodGet && batchObjectIDs(p[5]) != nil
 	case len(p) == 6 && (p[4] == "objects" || p[4] == "readers"):
-		return method == http.MethodGet && validHexID(p[5])
+		return method == http.MethodGet && wire.ValidID(p[5])
 	case len(p) == 6 && p[4] == "proposals":
-		return (method == http.MethodGet && p[5] == "index") || (validHexID(p[5]) && (method == http.MethodPut || method == http.MethodGet || method == http.MethodDelete))
+		return (method == http.MethodGet && p[5] == "index") || (wire.ValidID(p[5]) && (method == http.MethodPut || method == http.MethodGet || method == http.MethodDelete))
 	case len(p) == 6 && p[4] == "revisions":
 		if _, _, ok := revisionRange(p[5]); ok {
 			return method == http.MethodGet
 		}
 		n, err := strconv.ParseUint(p[5], 10, 64)
 		return method == http.MethodGet && err == nil && n > 0 && p[5] == strconv.FormatUint(n, 10)
-	case len(p) == 7 && p[4] == "links" && validHexID(p[5]):
+	case len(p) == 7 && p[4] == "links" && wire.ValidID(p[5]):
 		return (method == http.MethodPut && p[6] == "request") || (method == http.MethodGet && p[6] == "grant")
 	}
 	return false

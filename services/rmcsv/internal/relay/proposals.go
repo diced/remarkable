@@ -239,7 +239,7 @@ func (s *Store) deposit(id, dir, name string, body io.Reader, preview []byte) er
 		if err != nil {
 			return err
 		}
-		if !info.Mode().IsRegular() || !validHexID(e.Name()) {
+		if !info.Mode().IsRegular() || !wire.ValidID(e.Name()) {
 			return errDamaged
 		}
 		total += info.Size()
@@ -306,7 +306,7 @@ func proposalIndex(dir, infoDir string) ([]proposalEntry, error) {
 		if err != nil {
 			return nil, err
 		}
-		if !info.Mode().IsRegular() || !validHexID(file.Name()) {
+		if !info.Mode().IsRegular() || !wire.ValidID(file.Name()) {
 			return nil, errDamaged
 		}
 		prefix := filepath.Join(infoDir, file.Name())

@@ -8,6 +8,7 @@ import (
 	"io"
 
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 // NativeObject is a tablet-private mapping between an immutable native file and
@@ -69,7 +70,7 @@ func StoreNativeObject(ctx context.Context, o *vault.Owner, r io.Reader) (Native
 }
 
 func FetchNativeObject(ctx context.Context, o *vault.Owner, e NativeObject, dst io.Writer) error {
-	if !validID(e.Hash) || len(epochKey(&o.Access, e.Epoch)) != 32 || e.Size < 0 || int64(len(e.Chunks)) != (e.Size+chunkSize-1)/chunkSize {
+	if !wire.ValidID(e.Hash) || len(epochKey(&o.Access, e.Epoch)) != 32 || e.Size < 0 || int64(len(e.Chunks)) != (e.Size+chunkSize-1)/chunkSize {
 		return errors.New("invalid tablet object reference")
 	}
 	return streamFile(ctx, &o.Access, epochKey(&o.Access, e.Epoch), entry{Hash: e.Hash, Size: e.Size, Chunks: e.Chunks}, dst)

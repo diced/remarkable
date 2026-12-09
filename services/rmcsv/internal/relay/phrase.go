@@ -22,7 +22,7 @@ func (s *Store) servePassphrase(w http.ResponseWriter, r *http.Request, vaultID,
 	path := filepath.Join(s.phraseDirectory(), vaultID)
 	var record wire.PassphraseRecord
 	valid := func() bool {
-		return record.Version == 1 && len(record.Sealed) >= 28 && len(record.Sealed) <= 96<<10 && validHexID(record.TokenHash)
+		return record.Version == 1 && len(record.Sealed) >= 28 && len(record.Sealed) <= 96<<10 && wire.ValidID(record.TokenHash)
 	}
 	switch r.Method {
 	case http.MethodPut:

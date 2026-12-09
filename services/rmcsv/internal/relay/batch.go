@@ -20,7 +20,7 @@ func batchObjectIDs(path string) []string {
 		return nil
 	}
 	for _, id := range ids {
-		if !validHexID(id) {
+		if !wire.ValidID(id) {
 			return nil
 		}
 	}

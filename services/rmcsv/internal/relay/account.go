@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"rmcsv/internal/wire"
 )
 
 // Each immutable directory name encodes one complete claim. Creating it is a
@@ -37,7 +39,7 @@ func (s *Store) loadAccounts() error {
 	s.accounts.byVault = make(map[string]string, len(claims))
 	for _, claim := range claims {
 		account, vault, ok := strings.Cut(claim.Name(), ".")
-		if !ok || !claim.IsDir() || !validHexID(account) || !validHexID(vault) ||
+		if !ok || !claim.IsDir() || !wire.ValidID(account) || !wire.ValidID(vault) ||
 			s.accounts.byAccount[account] != "" || s.accounts.byVault[vault] != "" {
 			return errDamaged
 		}
@@ -88,7 +90,7 @@ func readAccount(body io.Reader) (string, error) {
 		return "", errInvalid
 	}
 	var account string
-	if dec.Decode(&account) != nil || !validHexID(account) || dec.More() {
+	if dec.Decode(&account) != nil || !wire.ValidID(account) || dec.More() {
 		return "", errInvalid
 	}
 	return account, nil

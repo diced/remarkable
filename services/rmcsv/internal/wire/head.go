@@ -18,15 +18,35 @@ type Head struct {
 	Signature []byte `json:"signature"`
 }
 
+var lowercaseHex = func() [256]bool {
+	var allowed [256]bool
+	for _, digit := range "0123456789abcdef" {
+		allowed[digit] = true
+	}
+	return allowed
+}()
+
+// ValidID checks the canonical representation used for 32-byte protocol identifiers.
+func ValidID(s string) bool {
+	if len(s) != sha256.Size*2 {
+		return false
+	}
+	for i := range len(s) {
+		if !lowercaseHex[s[i]] {
+			return false
+		}
+	}
+	return true
+}
+
 func DecodeID(s string) ([]byte, error) {
 	if len(s) != 64 {
 		return nil, errors.New("expected a 32-byte lowercase hex identifier")
 	}
-	b, err := hex.DecodeString(s)
-	if err != nil || hex.EncodeToString(b) != s {
+	if !ValidID(s) {
 		return nil, errors.New("invalid lowercase hex identifier")
 	}
-	return b, nil
+	return hex.DecodeString(s)
 }
 
 // A genesis head has no parent. All other signed fields have fixed-width encodings.

@@ -22,6 +22,7 @@ import (
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 
 	"github.com/golang-jwt/jwt/v5"
 )
@@ -65,7 +66,7 @@ func cleanLabel(s string) bool {
 
 func (s authState) Validate() error {
 	p := s.Device
-	if p.Hash != "" && (!validHash(p.Hash) || p.Account == "" || p.ID == "" || !cleanLabel(p.ID) || !cleanLabel(p.Account) || !cleanLabel(p.Description)) {
+	if p.Hash != "" && (!wire.ValidID(p.Hash) || p.Account == "" || p.ID == "" || !cleanLabel(p.ID) || !cleanLabel(p.Account) || !cleanLabel(p.Description)) {
 		return errors.New("invalid saved native pairing")
 	}
 	return nil

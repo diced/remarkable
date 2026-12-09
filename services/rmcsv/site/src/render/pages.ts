@@ -3,7 +3,7 @@ import type { Library, LibraryDocument } from '../library/types';
 import { parseJSON } from '../protocol/transport';
 import { isRecord } from '../protocol/types';
 import { documentPages, thumbnailBlob, type Page } from '../viewer/pages';
-import { stockTemplate, templateSVG } from './templates';
+import { DocumentTemplates } from './templates';
 
 export type { Page } from '../viewer/pages';
 export interface Artwork {
@@ -77,12 +77,6 @@ function imageType(path: string) {
   return (
     { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' } as Record<string, string>
   )[path.split('.').at(-1)?.toLowerCase() ?? ''];
-}
-function embeddedTemplate(paths: string[], name: string) {
-  if (!name || name.includes('/')) return null;
-  const matches = paths.filter((p) => p.split('/').at(-1) === name + '.template');
-  if (matches.length > 1) throw Error('Multiple templates share this name.');
-  return matches[0];
 }
 function numberAt(v: unknown) {
   return isRecord(v) && 'value' in v ? v.value : v;
@@ -177,6 +171,7 @@ export async function openDocument(
         throw Error('The original PDF background is unavailable.');
       return pdf.getPage(page.sourcePage + 1);
     }
+    let patterns: DocumentTemplates | undefined;
     const images = new Map<string, string[]>();
     for (const path of paths) {
       if (!path.startsWith(doc.id + '/') || !imageType(path)) continue;
@@ -262,9 +257,8 @@ export async function openDocument(
         page.template.toLowerCase() !== 'blank'
       ) {
         try {
-          const path = embeddedTemplate(paths, page.template);
-          const model = path ? await json(path, 1 << 20, s) : await stockTemplate(page.template);
-          pattern = templateSVG(model, viewWidth, viewHeight);
+          patterns ??= new DocumentTemplates(paths, (path, signal) => json(path, 1 << 20, signal));
+          pattern = await patterns.render(page.template, viewWidth, viewHeight, s);
         } catch {
           s.throwIfAborted();
           warnings.push('The page template could not be rendered.');

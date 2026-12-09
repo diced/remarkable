@@ -11,6 +11,7 @@ import (
 	"rmcsv/internal/library"
 	"rmcsv/internal/nativesync"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 type nativeOffer struct{ ID, Document, Metadata string }
@@ -29,7 +30,7 @@ func (b *nativeBackend) Head(ctx context.Context) (nativesync.Head, error) {
 	return b.processRoot(ctx, "", 0)
 }
 func (b *nativeBackend) Commit(ctx context.Context, id string, generation int64) (nativesync.Head, error) {
-	if !changeID.MatchString(id) || generation < 0 {
+	if !wire.ValidID(id) || generation < 0 {
 		return nativesync.Head{}, nativesync.ErrInvalid
 	}
 	return b.processRoot(ctx, id, generation)
@@ -115,7 +116,7 @@ func (b *nativeBackend) currentNative(ctx context.Context, o *vault.Owner, st *n
 	} else if err != nil {
 		return err
 	}
-	if !changeID.MatchString(st.Head.Hash) || st.Head.Generation < 1 {
+	if !wire.ValidID(st.Head.Hash) || st.Head.Generation < 1 {
 		return nativesync.ErrNotReady
 	}
 	journal := filepath.Join(b.dir, "commit.json")
@@ -244,7 +245,7 @@ func (b *nativeBackend) commitNative(ctx context.Context, o *vault.Owner, st *na
 }
 
 func (b *nativeBackend) finishNative(ctx context.Context, o *vault.Owner, st *nativeState, tx *nativeTransaction) error {
-	if !changeID.MatchString(tx.Hash) || tx.Generation < 1 {
+	if !wire.ValidID(tx.Hash) || tx.Generation < 1 {
 		return nativesync.ErrInvalid
 	}
 	if st.Head.Generation == tx.Generation && st.Pin == o.Checkpoint.ID() && st.Head.Hash == tx.Hash {

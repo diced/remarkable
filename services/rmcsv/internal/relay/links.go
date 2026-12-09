@@ -173,7 +173,7 @@ func (s *Store) serveLink(w http.ResponseWriter, r *http.Request, id linkID, act
 			respondError(w, err)
 			return
 		}
-		if !validHexID(body.TokenHash) {
+		if !wire.ValidID(body.TokenHash) {
 			respondError(w, errInvalid)
 			return
 		}
@@ -197,7 +197,7 @@ func (s *Store) serveLink(w http.ResponseWriter, r *http.Request, id linkID, act
 			respondError(w, err)
 			return
 		}
-		if !validHexID(req.Reader) || !validHexID(req.Proof) || (req.LoginHash != "" && !validHexID(req.LoginHash)) {
+		if !wire.ValidID(req.Reader) || !wire.ValidID(req.Proof) || (req.LoginHash != "" && !wire.ValidID(req.LoginHash)) {
 			respondError(w, errInvalid)
 			return
 		}

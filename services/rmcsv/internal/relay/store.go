@@ -150,18 +150,6 @@ func (s *Store) initialize() error {
 
 func (s *Store) staging() string { return filepath.Join(s.dir, ".staging-v2") }
 
-func validHexID(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range []byte(s) {
-		if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 func validToken(s string) bool {
 	if len(s) < 32 || len(s) > 256 {
 		return false
@@ -237,7 +225,7 @@ func (s *Store) credential(id string) (credentials, error) {
 	if err != nil {
 		return c, err
 	}
-	if err = json.Unmarshal(b, &c); err != nil || !validHexID(c.ReadHash) || !validHexID(c.WriteHash) || c.ReadHash == c.WriteHash {
+	if err = json.Unmarshal(b, &c); err != nil || !wire.ValidID(c.ReadHash) || !wire.ValidID(c.WriteHash) || c.ReadHash == c.WriteHash {
 		return c, errDamaged
 	}
 	return c, nil
@@ -265,7 +253,7 @@ func (s *Store) authorized(id, token string, write bool) error {
 }
 
 func (s *Store) register(id string, c credentials) error {
-	if !validHexID(c.ReadHash) || !validHexID(c.WriteHash) || c.ReadHash == c.WriteHash {
+	if !wire.ValidID(c.ReadHash) || !wire.ValidID(c.WriteHash) || c.ReadHash == c.WriteHash {
 		return errInvalid
 	}
 	mu := s.stripe(id)
@@ -438,7 +426,7 @@ func (s *Store) latest(id string) (wire.Head, error) {
 }
 
 func (s *Store) commit(id string, h wire.Head) error {
-	if h.Vault != id || h.Verify() != nil || !validHexID(h.Manifest) {
+	if h.Vault != id || h.Verify() != nil || !wire.ValidID(h.Manifest) {
 		return errInvalid
 	}
 	mu := s.stripe(id)

@@ -20,12 +20,12 @@ import (
 	"strings"
 	"sync"
 	"unicode"
-	"unicode/utf8"
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/library"
 	"rmcsv/internal/nativesync"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 const nativeIndexLimit = 8 << 20
@@ -172,24 +172,15 @@ func parseNativeIndex(r io.Reader, size int64) ([]nativeEntry, error) {
 	seen := map[string]bool{}
 	var entries []nativeEntry
 	for sc.Scan() {
-		if sc.Text() == "" {
+		if len(sc.Bytes()) == 0 {
 			continue
 		}
-		f := strings.Split(sc.Text(), ":")
-		if len(f) != 5 || !changeID.MatchString(f[0]) || (f[1] != "0" && f[1] != "80000000") {
+		entry, err := parseNativeEntry(sc.Text())
+		if err != nil || seen[entry.Name] || len(entries) >= 50000 {
 			return nil, nativesync.ErrInvalid
 		}
-		name := f[2]
-		if !fs.ValidPath(name) || name == "." || !utf8.ValidString(name) || len(name) > 1024 || strings.ContainsRune(name, '\\') || strings.IndexFunc(name, unicode.IsControl) >= 0 || seen[name] || len(entries) >= 50000 {
-			return nil, nativesync.ErrInvalid
-		}
-		children, e := strconv.ParseInt(f[3], 10, 64)
-		length, err := strconv.ParseInt(f[4], 10, 64)
-		if e != nil || err != nil || children < 0 || children > 50000 || length < 0 {
-			return nil, nativesync.ErrInvalid
-		}
-		entries = append(entries, nativeEntry{f[0], name, children, length, f[1] == "80000000" || children > 0})
-		seen[name] = true
+		entries = append(entries, entry)
+		seen[entry.Name] = true
 	}
 	if err := sc.Err(); err != nil {
 		return nil, err
@@ -198,6 +189,27 @@ func parseNativeIndex(r io.Reader, size int64) ([]nativeEntry, error) {
 		return nil, nativesync.ErrInvalid
 	}
 	return entries, nil
+}
+
+func parseNativeEntry(line string) (nativeEntry, error) {
+	fields := strings.Split(line, ":")
+	if len(fields) != 5 || !wire.ValidID(fields[0]) {
+		return nativeEntry{}, nativesync.ErrInvalid
+	}
+	hash, kind, name := fields[0], fields[1], fields[2]
+	if kind != "0" && kind != "80000000" {
+		return nativeEntry{}, nativesync.ErrInvalid
+	}
+	// fs.ValidPath also requires valid UTF-8.
+	if len(name) > 1024 || name == "." || !fs.ValidPath(name) || strings.ContainsRune(name, '\\') || strings.IndexFunc(name, unicode.IsControl) >= 0 {
+		return nativeEntry{}, nativesync.ErrInvalid
+	}
+	children, childErr := strconv.ParseInt(fields[3], 10, 64)
+	size, sizeErr := strconv.ParseInt(fields[4], 10, 64)
+	if childErr != nil || sizeErr != nil || children < 0 || children > 50000 || size < 0 {
+		return nativeEntry{}, nativesync.ErrInvalid
+	}
+	return nativeEntry{Hash: hash, Name: name, Children: children, Size: size, Group: kind == "80000000" || children > 0}, nil
 }
 
 func orderedNativeEntries(entries []nativeEntry) []nativeEntry {
@@ -213,8 +225,9 @@ func orderedNativeEntries(entries []nativeEntry) []nativeEntry {
 func nativeLogical(entries []nativeEntry) string {
 	entries = orderedNativeEntries(entries)
 	sum := sha256.New()
+	var digest [sha256.Size]byte
 	for _, e := range entries {
-		raw, _ := hex.DecodeString(e.Hash)
+		raw, _ := hex.AppendDecode(digest[:0], []byte(e.Hash))
 		sum.Write(raw)
 	}
 	return hex.EncodeToString(sum.Sum(nil))
@@ -222,7 +235,7 @@ func nativeLogical(entries []nativeEntry) string {
 
 func (b *nativeBackend) reference(id string) (library.NativeObject, error) {
 	var r library.NativeObject
-	if !changeID.MatchString(id) {
+	if !wire.ValidID(id) {
 		return r, nativesync.ErrInvalid
 	}
 	err := vault.Load(filepath.Join(b.dir, "objects", id), &r)
@@ -265,7 +278,7 @@ func (b *nativeBackend) verifyAlternateIndex(ctx context.Context, id string, inc
 }
 
 func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claimed string) (string, error) {
-	if !changeID.MatchString(id) {
+	if !wire.ValidID(id) {
 		return "", nativesync.ErrInvalid
 	}
 	select {

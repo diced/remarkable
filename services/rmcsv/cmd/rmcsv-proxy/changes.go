@@ -44,7 +44,7 @@ func decodeProposal(plain []byte) (tabletProposal, []byte, error) {
 		return p, nil, invalid
 	}
 	for _, id := range p.DependsOn {
-		if !changeID.MatchString(id) {
+		if !wire.ValidID(id) {
 			return p, nil, invalid
 		}
 	}

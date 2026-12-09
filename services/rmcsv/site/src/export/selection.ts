@@ -44,8 +44,7 @@ export class PageSelection {
     const endpoints: number[] = [];
     for (let page = 1; page <= newOrder.length && remaining.size; page++) {
       if (!remaining.delete(newOrder[page - 1])) continue;
-      if (endpoints.at(-1) === page) endpoints[endpoints.length - 1] = page + 1;
-      else endpoints.push(page, page + 1);
+      appendRange(endpoints, page, page + 1);
     }
     return new PageSelection(endpoints);
   }
@@ -67,6 +66,13 @@ export class PageSelection {
   }
 }
 
+// The caller supplies runs in ascending start order. Endpoints are exclusive.
+function appendRange(endpoints: number[], first: number, end: number) {
+  const last = endpoints.length - 1;
+  if (last >= 0 && first <= endpoints[last]) endpoints[last] = Math.max(endpoints[last], end);
+  else endpoints.push(first, end);
+}
+
 export function selectedPages(value: string, count: number): PageSelection | null {
   if (value === 'all') return count ? new PageSelection([1, count + 1]) : PageSelection.empty;
   if (!value.trim() || value.length > 120_000) return null;
@@ -81,20 +87,16 @@ export function selectedPages(value: string, count: number): PageSelection | nul
   }
   bounds.sort((a, b) => a[0] - b[0]);
   const endpoints: number[] = [];
-  for (const [first, last] of bounds) {
-    const i = endpoints.length - 1;
-    if (i >= 0 && first <= endpoints[i]) endpoints[i] = Math.max(endpoints[i], last + 1);
-    else endpoints.push(first, last + 1);
-  }
+  for (const [first, last] of bounds) appendRange(endpoints, first, last + 1);
   return new PageSelection(endpoints);
 }
 
-export function withPageContext(pages: number[], count: number, before: boolean, after: boolean): number[] {
-  const selected = new Set<number>();
-  for (const n of pages) {
-    if (before && n > 1) selected.add(n - 1);
-    selected.add(n);
-    if (after && n < count) selected.add(n + 1);
+export function annotatedSelection(pages: readonly number[], count: number, before: boolean, after: boolean) {
+  const endpoints: number[] = [];
+  for (const page of pages) {
+    const first = before && page > 1 ? page - 1 : page;
+    const last = after && page < count ? page + 1 : page;
+    appendRange(endpoints, first, last + 1);
   }
-  return Array.from(selected).sort((a, b) => a - b);
+  return new PageSelection(endpoints);
 }

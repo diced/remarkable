@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"rmcsv/internal/wire"
 )
 
 var (
@@ -95,18 +97,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mux.ServeHTTP(w, r)
 }
 
-func validHash(s string) bool {
-	if len(s) != 64 {
-		return false
-	}
-	for _, c := range s {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
-}
-
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
 func CRCText(sum uint32) string {
@@ -171,7 +161,7 @@ func writeJSON(w http.ResponseWriter, value any, checksum bool) {
 
 func (s *Service) getRoot(w http.ResponseWriter, r *http.Request) {
 	root, err := s.backend.Head(r.Context())
-	if err == nil && (!validHash(root.Hash) || root.Generation < 1) {
+	if err == nil && (!wire.ValidID(root.Hash) || root.Generation < 1) {
 		// A synthetic empty root could tell the tablet to erase its library.
 		err = ErrNotReady
 	}
@@ -198,7 +188,7 @@ func (s *Service) putRoot(w http.ResponseWriter, r *http.Request) {
 		failure(w, err)
 		return
 	}
-	if in.Generation == nil || *in.Generation < 0 || !validHash(in.Hash) {
+	if in.Generation == nil || *in.Generation < 0 || !wire.ValidID(in.Hash) {
 		failure(w, ErrInvalid)
 		return
 	}
@@ -212,7 +202,7 @@ func (s *Service) putRoot(w http.ResponseWriter, r *http.Request) {
 
 func (s *Service) file(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("hash")
-	if !validHash(id) {
+	if !wire.ValidID(id) {
 		failure(w, ErrInvalid)
 		return
 	}
@@ -262,7 +252,7 @@ func (s *Service) missing(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, id := range in.Files {
-			if !validHash(id) {
+			if !wire.ValidID(id) {
 				failure(w, ErrInvalid)
 				return
 			}

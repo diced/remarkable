@@ -30,14 +30,6 @@ func digest(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
-func validID(s string) bool {
-	if len(s) != 64 || s != strings.ToLower(s) {
-		return false
-	}
-	_, err := hex.DecodeString(s)
-	return err == nil
-}
-
 func request(ctx context.Context, a *vault.Access, token, method, suffix string, data []byte, limit int64) ([]byte, int, error) {
 	res, status, err := relayResponse(ctx, a, token, method, suffix, data, limit)
 	if err != nil {
@@ -70,7 +62,7 @@ func request(ctx context.Context, a *vault.Access, token, method, suffix string,
 
 // The caller owns the response body on success and enforces the streaming limit.
 func relayResponse(ctx context.Context, a *vault.Access, token, method, suffix string, data []byte, limit int64) (*http.Response, int, error) {
-	if !validID(a.Vault) {
+	if !wire.ValidID(a.Vault) {
 		return nil, 0, errors.New("invalid vault ID")
 	}
 	u, err := vault.ParseServiceURL(a.URL)
@@ -214,7 +206,7 @@ func ancestors(ctx context.Context, a *vault.Access, tip *vault.Head, oldest uin
 }
 
 func getObject(ctx context.Context, a *vault.Access, id string, limit int) ([]byte, error) {
-	if !validID(id) {
+	if !wire.ValidID(id) {
 		return nil, errors.New("invalid encrypted object address")
 	}
 	b, _, err := request(ctx, a, a.ReadToken, "GET", "/objects/"+id, nil, int64(limit))
@@ -273,7 +265,7 @@ func descriptorBatch(ctx context.Context, a *vault.Access, entries map[string]en
 // Publication only needs proof of the stored ciphertext digest. Hash the read-back
 // in one pass without retaining another copy of the object on the tablet.
 func verifyObject(ctx context.Context, a *vault.Access, id string) error {
-	if !validID(id) {
+	if !wire.ValidID(id) {
 		return errors.New("invalid encrypted object address")
 	}
 	res, _, err := relayResponse(ctx, a, a.ReadToken, "GET", "/objects/"+id, nil, vault.MaxCiphertext)

@@ -18,6 +18,7 @@ import (
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 const chunkSize = 1 << 20
@@ -57,11 +58,11 @@ func (m *manifest) validate() error {
 			directories[e.Path] = true
 			continue
 		}
-		if e.Size < 0 || e.Size > 1<<40 || !validID(e.Hash) || int64(len(e.Chunks)) != (e.Size+chunkSize-1)/chunkSize {
+		if e.Size < 0 || e.Size > 1<<40 || !wire.ValidID(e.Hash) || int64(len(e.Chunks)) != (e.Size+chunkSize-1)/chunkSize {
 			return errors.New("invalid snapshot file metadata")
 		}
 		for _, id := range e.Chunks {
-			if !validID(id) {
+			if !wire.ValidID(id) {
 				return errors.New("invalid snapshot chunk address")
 			}
 		}

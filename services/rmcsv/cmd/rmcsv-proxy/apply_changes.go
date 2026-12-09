@@ -17,6 +17,7 @@ import (
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/library"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 // The signed native graph includes changes already staged from this proposal queue.
@@ -39,7 +40,7 @@ func pendingProposal(work string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if json.Unmarshal(raw, &pending) != nil || !changeID.MatchString(pending.Request) {
+	if json.Unmarshal(raw, &pending) != nil || !wire.ValidID(pending.Request) {
 		return "", errors.New("invalid legacy import journal")
 	}
 	return pending.Request, nil

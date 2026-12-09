@@ -25,7 +25,7 @@ type readerRecord struct {
 }
 
 func (record readerRecord) valid(vault, recipient string) bool {
-	return validHexID(record.TokenHash) && record.Grant != nil && record.Grant.Vault == vault &&
+	return wire.ValidID(record.TokenHash) && record.Grant != nil && record.Grant.Vault == vault &&
 		record.Grant.Recipient == recipient && record.Grant.Validate() == nil
 }
 

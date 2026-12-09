@@ -90,11 +90,43 @@ function color(raw: unknown, fallback: string) {
     return raw;
   throw invalid();
 }
-export async function stockTemplate(name: string): Promise<unknown> {
+async function stockTemplate(name: string): Promise<unknown> {
   const { default: models } = await import('./templates.json');
   return Object.hasOwn(models, name) ? (models as Record<string, unknown>)[name] : undefined;
 }
-export function templateSVG(model: unknown, width: number, height: number): string {
+// A document's verified files are immutable for the lifetime of its open reader.
+export class DocumentTemplates {
+  private readonly paths = new Map<string, string | null>();
+  private last?: { name: string; width: number; height: number; svg: string };
+
+  constructor(
+    files: readonly string[],
+    private readonly readModel: (path: string, signal: AbortSignal) => Promise<unknown>,
+  ) {
+    for (const path of files) {
+      if (!path.endsWith('.template')) continue;
+      const name = path.slice(path.lastIndexOf('/') + 1, -'.template'.length);
+      this.paths.set(name, this.paths.has(name) ? null : path);
+    }
+  }
+
+  async render(name: string, width: number, height: number, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const cached = this.last;
+    if (cached && cached.name === name && cached.width === width && cached.height === height)
+      return cached.svg;
+    const path = this.paths.get(name);
+    if (path === null) throw Error('Multiple templates share this name.');
+    const model = path === undefined ? await stockTemplate(name) : await this.readModel(path, signal);
+    signal.throwIfAborted();
+    const svg = templateSVG(model, width, height);
+    // Pages commonly share one paper size and pattern. Bound retained custom artwork.
+    if (svg.length <= 512 * 1024) this.last = { name, width, height, svg };
+    return svg;
+  }
+}
+
+function templateSVG(model: unknown, width: number, height: number): string {
   if (!isRecord(model) || !Array.isArray(model.items)) throw invalid();
   const env = new Map(
     Object.entries({

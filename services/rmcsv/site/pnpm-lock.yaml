@@ -4,6 +4,11 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+patchedDependencies:
+  remarkable-rm@1.1.0:
+    hash: d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615
+    path: patches/remarkable-rm@1.1.0.patch
+
 importers:
 
   .:
@@ -43,7 +48,7 @@ importers:
         version: 19.3.1(react@19.3.1)
       remarkable-rm:
         specifier: 1.1.0
-        version: 1.1.0
+        version: 1.1.0(patch_hash=d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615)
     devDependencies:
       '@types/node':
         specifier: 24.19.2
@@ -1785,7 +1790,7 @@ snapshots:
 
   react@19.3.1: {}
 
-  remarkable-rm@1.1.0: {}
+  remarkable-rm@1.1.0(patch_hash=d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615): {}
 
   rollup@4.68.8:
     dependencies:

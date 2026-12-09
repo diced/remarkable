@@ -1,0 +1,2 @@
+patchedDependencies:
+  remarkable-rm@1.1.0: patches/remarkable-rm@1.1.0.patch

@@ -1,5 +1,5 @@
-import { createIdentity } from '../protocol/crypto';
-import type { Grant, Identity, Invite, SignedHead } from '../protocol/types';
+import { createIdentity, restoreIdentity } from '../protocol/crypto';
+import type { Grant, Identity, Invite, SignedHead, WrappedReaderKey } from '../protocol/types';
 import { isRecord, readGrant, readSignedHead } from '../protocol/types';
 
 export type PairMode = 'local' | 'portable' | 'passkey';
@@ -22,7 +22,7 @@ export interface BrowserStore {
 }
 
 type IdentityRecord = {
-  identity: Identity;
+  identity: Identity | { pub: string; wrappedKey: WrappedReaderKey };
   wrappingKey: CryptoKey;
   version: string;
   sessionID?: string;
@@ -119,11 +119,12 @@ function replace(
 async function loadIdentity(db: IDBDatabase): Promise<IdentityRecord> {
   const existing = await getRecord(db);
   if (existing) return existing;
-  const [identity, wrappingKey] = await Promise.all([
-    createIdentity(),
-    crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']),
-  ]);
-  const first = { identity, wrappingKey, version: crypto.randomUUID() };
+  const { pub, local } = await createIdentity();
+  const first = {
+    identity: { pub, wrappedKey: local.wrappedKey },
+    wrappingKey: local.wrappingKey,
+    version: crypto.randomUUID(),
+  };
   try {
     await replace(db, undefined, first);
     return first;
@@ -154,21 +155,30 @@ export async function browserState(): Promise<BrowserStore> {
         )
       : {};
     const store: BrowserStore = {
-      identity: record.identity,
+      identity:
+        'wrappedKey' in record.identity
+          ? await restoreIdentity(record.identity.pub, record.identity.wrappedKey, record.wrappingKey)
+          : record.identity,
       state,
       async requireCurrent() {
         if ((await getRecord(db))?.version !== record.version)
           throw Error('Library state changed in another tab. Reload this page.');
       },
-      async save(value, identity = record.identity) {
+      async save(value, identity = store.identity) {
         const previous = record;
+        const wrappingKey = identity.local?.wrappingKey ?? previous.wrappingKey;
+        const savedIdentity = identity.local
+          ? { pub: identity.pub, wrappedKey: identity.local.wrappedKey }
+          : identity === store.identity
+            ? previous.identity
+            : identity;
         const iv = crypto.getRandomValues(new Uint8Array(12));
         const plaintext = new TextEncoder().encode(JSON.stringify(value));
         let ciphertext;
         try {
           ciphertext = await crypto.subtle.encrypt(
             { name: 'AES-GCM', iv, additionalData: label },
-            record.wrappingKey,
+            wrappingKey,
             plaintext,
           );
         } finally {
@@ -177,7 +187,8 @@ export async function browserState(): Promise<BrowserStore> {
         // The first version also identifies existing records created before sessionID.
         const next = {
           ...previous,
-          identity,
+          identity: savedIdentity,
+          wrappingKey,
           sessionID: previous.sessionID ?? previous.version,
           version: crypto.randomUUID(),
           iv,

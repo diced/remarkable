@@ -6,6 +6,8 @@
 !internal/wire/*.go
 !site/package.json
 !site/pnpm-lock.yaml
+!site/pnpm-workspace.yaml
+!site/patches/*.patch
 !site/vite.config.ts
 !site/tsconfig.json
 !site/index.html

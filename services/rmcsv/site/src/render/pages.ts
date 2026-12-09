@@ -248,6 +248,12 @@ export async function openDocument(
       const warnings = [...(native?.warnings ?? [])];
       const width = native?.width ?? w,
         height = native?.height ?? h;
+      // The tablet-paper PDF renderer rounds its sheet to whole points and
+      // centres the native ink horizontally at its original physical scale.
+      const sheetWidth = source ? width * pointsPerUnit : Math.round(width * pointsPerUnit);
+      const sheetHeight = source ? height * pointsPerUnit : Math.round(height * pointsPerUnit);
+      const viewWidth = sheetWidth / pointsPerUnit,
+        viewHeight = sheetHeight / pointsPerUnit;
       let pattern = '';
       if (
         native?.backgroundVisible !== false &&
@@ -258,7 +264,7 @@ export async function openDocument(
         try {
           const path = embeddedTemplate(paths, page.template);
           const model = path ? await json(path, 1 << 20, s) : await stockTemplate(page.template);
-          pattern = templateSVG(model, width, height);
+          pattern = templateSVG(model, viewWidth, viewHeight);
         } catch {
           s.throwIfAborted();
           warnings.push('The page template could not be rendered.');
@@ -271,11 +277,11 @@ export async function openDocument(
         sourceX: (native?.offsetX ?? 0) * pointsPerUnit,
         sourceY: (native?.offsetY ?? 0) * pointsPerUnit,
         documentVisible: native?.documentVisible ?? true,
-        width: width * pointsPerUnit,
-        height: height * pointsPerUnit,
+        width: sheetWidth,
+        height: sheetHeight,
         warnings,
         hasMarks: native?.hasMarks ?? false,
-        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width * pointsPerUnit}" height="${height * pointsPerUnit}" viewBox="0 0 ${width} ${height}">${source ? '' : '<rect width="100%" height="100%" fill="white"/>'}${pattern}${ink}</svg>`,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${sheetWidth}" height="${sheetHeight}" viewBox="0 0 ${viewWidth} ${viewHeight}">${source ? '' : '<rect width="100%" height="100%" fill="white"/>'}${pattern}${source ? ink : `<g transform="translate(${(viewWidth - width) / 2} 0)">${ink}</g>`}</svg>`,
       };
     }
     async function preview(page: Page, s: AbortSignal) {

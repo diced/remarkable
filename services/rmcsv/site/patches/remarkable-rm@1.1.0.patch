@@ -1,0 +1,174 @@
+diff --git a/dist/index.cjs b/dist/index.cjs
+index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116f36b5777309ef7ffdd0f21a975a0cdf1424b762f2ea7deccb4f4905c 100644
+--- a/dist/index.cjs
++++ b/dist/index.cjs
+@@ -170,7 +170,10 @@ var PEN_COLOUR_ID_MAP = {
+   10: "green-2",
+   11: "cyan",
+   12: "magenta",
+-  13: "yellow-2"
++  13: "yellow-2",
++  14: "highlighter-blue",
++  15: "highlighter-orange",
++  16: "highlighter-grey"
+ };
+ var COLOUR_RGB_MAP = {
+   black: { r: 0, g: 0, b: 0 },
+@@ -186,7 +189,10 @@ var COLOUR_RGB_MAP = {
+   "green-2": { r: 161, g: 216, b: 125 },
+   cyan: { r: 139, g: 208, b: 229 },
+   magenta: { r: 183, g: 130, b: 205 },
+-  "yellow-2": { r: 247, g: 232, b: 81 }
++  "yellow-2": { r: 247, g: 232, b: 81 },
++  "highlighter-blue": { r: 190, g: 234, b: 254 },
++  "highlighter-orange": { r: 255, g: 195, b: 140 },
++  "highlighter-grey": { r: 199, g: 199, b: 198 }
+ };
+ function penColourFromId(id) {
+   const colour = PEN_COLOUR_ID_MAP[id];
+@@ -272,6 +278,7 @@ function parseV5(data) {
+       }
+       const stroke = {
+         type: "stroke",
++        toolId: penTypeId,
+         pen,
+         colour,
+         penColour,
+@@ -856,6 +863,7 @@ function parseLine(reader, stream, blockVersion) {
+   }
+   return {
+     type: "stroke",
++    toolId: penId,
+     pen,
+     colour,
+     penColour,
+diff --git a/dist/index.d.cts b/dist/index.d.cts
+index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef93e36129066d23062915d1c530c199d1d990902632b48a49485410466 100644
+--- a/dist/index.d.cts
++++ b/dist/index.d.cts
+@@ -14,6 +14,7 @@ interface RmLayer {
+ type RmItem = RmStroke | RmText | RmGroup | RmHighlight;
+ interface RmStroke {
+     type: 'stroke';
++    toolId: number;
+     pen: PenType;
+     colour: RmColour;
+     penColour: PenColour;
+@@ -73,7 +74,7 @@ interface RmColour {
+     a?: number;
+ }
+ type PenType = 'ballpoint' | 'fineliner' | 'highlighter' | 'eraser' | 'eraser-area' | 'paintbrush' | 'pencil' | 'mechanical-pencil' | 'marker' | 'calligraphy' | 'shader';
+-type PenColour = 'black' | 'grey' | 'white' | 'yellow' | 'green' | 'pink' | 'blue' | 'red' | 'grey-overlap' | 'highlight' | 'green-2' | 'cyan' | 'magenta' | 'yellow-2';
++type PenColour = 'black' | 'grey' | 'white' | 'yellow' | 'green' | 'pink' | 'blue' | 'red' | 'grey-overlap' | 'highlight' | 'green-2' | 'cyan' | 'magenta' | 'yellow-2' | 'highlighter-blue' | 'highlighter-orange' | 'highlighter-grey';
+ type ParagraphStyle = 'plain' | 'heading' | 'bold' | 'bullet' | 'bullet2' | 'checkbox' | 'checkbox-checked' | 'numbered';
+ interface RenderOptions {
+     /** Embed the Noto Sans font as base64 in the SVG. Makes the SVG self-contained. */
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef93e36129066d23062915d1c530c199d1d990902632b48a49485410466 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -14,6 +14,7 @@ interface RmLayer {
+ type RmItem = RmStroke | RmText | RmGroup | RmHighlight;
+ interface RmStroke {
+     type: 'stroke';
++    toolId: number;
+     pen: PenType;
+     colour: RmColour;
+     penColour: PenColour;
+@@ -73,7 +74,7 @@ interface RmColour {
+     a?: number;
+ }
+ type PenType = 'ballpoint' | 'fineliner' | 'highlighter' | 'eraser' | 'eraser-area' | 'paintbrush' | 'pencil' | 'mechanical-pencil' | 'marker' | 'calligraphy' | 'shader';
+-type PenColour = 'black' | 'grey' | 'white' | 'yellow' | 'green' | 'pink' | 'blue' | 'red' | 'grey-overlap' | 'highlight' | 'green-2' | 'cyan' | 'magenta' | 'yellow-2';
++type PenColour = 'black' | 'grey' | 'white' | 'yellow' | 'green' | 'pink' | 'blue' | 'red' | 'grey-overlap' | 'highlight' | 'green-2' | 'cyan' | 'magenta' | 'yellow-2' | 'highlighter-blue' | 'highlighter-orange' | 'highlighter-grey';
+ type ParagraphStyle = 'plain' | 'heading' | 'bold' | 'bullet' | 'bullet2' | 'checkbox' | 'checkbox-checked' | 'numbered';
+ interface RenderOptions {
+     /** Embed the Noto Sans font as base64 in the SVG. Makes the SVG self-contained. */
+diff --git a/dist/index.global.js b/dist/index.global.js
+index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e41507c248b53e91c258391c117da062bb9ee5a2019a803367149d1b8 100644
+--- a/dist/index.global.js
++++ b/dist/index.global.js
+@@ -164,7 +164,10 @@ var RemarkableRM = (() => {
+     10: "green-2",
+     11: "cyan",
+     12: "magenta",
+-    13: "yellow-2"
++    13: "yellow-2",
++    14: "highlighter-blue",
++    15: "highlighter-orange",
++    16: "highlighter-grey"
+   };
+   var COLOUR_RGB_MAP = {
+     black: { r: 0, g: 0, b: 0 },
+@@ -180,7 +183,10 @@ var RemarkableRM = (() => {
+     "green-2": { r: 161, g: 216, b: 125 },
+     cyan: { r: 139, g: 208, b: 229 },
+     magenta: { r: 183, g: 130, b: 205 },
+-    "yellow-2": { r: 247, g: 232, b: 81 }
++    "yellow-2": { r: 247, g: 232, b: 81 },
++    "highlighter-blue": { r: 190, g: 234, b: 254 },
++    "highlighter-orange": { r: 255, g: 195, b: 140 },
++    "highlighter-grey": { r: 199, g: 199, b: 198 }
+   };
+   function penColourFromId(id) {
+     const colour = PEN_COLOUR_ID_MAP[id];
+@@ -266,6 +272,7 @@ var RemarkableRM = (() => {
+         }
+         const stroke = {
+           type: "stroke",
++          toolId: penTypeId,
+           pen,
+           colour,
+           penColour,
+@@ -850,6 +857,7 @@ var RemarkableRM = (() => {
+     }
+     return {
+       type: "stroke",
++      toolId: penId,
+       pen,
+       colour,
+       penColour,
+diff --git a/dist/index.js b/dist/index.js
+index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89cfbc27eb644e2982aba5f6f0719a8349acc1a03d1eeaeb813c1909e6 100644
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -145,7 +145,10 @@ var PEN_COLOUR_ID_MAP = {
+   10: "green-2",
+   11: "cyan",
+   12: "magenta",
+-  13: "yellow-2"
++  13: "yellow-2",
++  14: "highlighter-blue",
++  15: "highlighter-orange",
++  16: "highlighter-grey"
+ };
+ var COLOUR_RGB_MAP = {
+   black: { r: 0, g: 0, b: 0 },
+@@ -161,7 +164,10 @@ var COLOUR_RGB_MAP = {
+   "green-2": { r: 161, g: 216, b: 125 },
+   cyan: { r: 139, g: 208, b: 229 },
+   magenta: { r: 183, g: 130, b: 205 },
+-  "yellow-2": { r: 247, g: 232, b: 81 }
++  "yellow-2": { r: 247, g: 232, b: 81 },
++  "highlighter-blue": { r: 190, g: 234, b: 254 },
++  "highlighter-orange": { r: 255, g: 195, b: 140 },
++  "highlighter-grey": { r: 199, g: 199, b: 198 }
+ };
+ function penColourFromId(id) {
+   const colour = PEN_COLOUR_ID_MAP[id];
+@@ -247,6 +253,7 @@ function parseV5(data) {
+       }
+       const stroke = {
+         type: "stroke",
++        toolId: penTypeId,
+         pen,
+         colour,
+         penColour,
+@@ -831,6 +838,7 @@ function parseLine(reader, stream, blockVersion) {
+   }
+   return {
+     type: "stroke",
++    toolId: penId,
+     pen,
+     colour,
+     penColour,

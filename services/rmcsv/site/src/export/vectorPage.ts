@@ -91,6 +91,18 @@ function circle(x: number, y: number, r: number) {
   ].join('\n');
 }
 
+// The worker emits horizontal one-unit ink runs for the ballpoint stencil.
+function ballpointClip(path: string) {
+  const run = /M(-?\d+) (-?\d+)h(\d+)v1h-(\d+)z/y;
+  const commands: string[] = [];
+  while (run.lastIndex < path.length) {
+    const match = run.exec(path);
+    if (!match || match[3] !== match[4]) throw unsupported;
+    commands.push(operands(match.slice(1, 4).map((v) => number(v))) + ' 1 re');
+  }
+  return commands.join('\n') + ' W n';
+}
+
 const shapes: Record<string, string> = {
   svg: 'xmlns width height viewBox',
   g: 'clip-path',
@@ -104,14 +116,14 @@ const shapes: Record<string, string> = {
   polygon: 'points',
 };
 const common =
-  'style fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap';
+  'style fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap stroke-miterlimit';
 // Only convert the finite, generated drawing vocabulary we understand. Masks,
 // text and unfamiliar SVG features use the composited canvas as a whole.
 export function vectorArtwork(svg: string): Form | null {
   if (
     svg.length > 32_000_000 ||
-    (svg.length > 4_000_000 &&
-      svg.replace(/data:image\/(?:jpeg|png);base64,[\w+/=]+/g, '').length > 4_000_000)
+    (svg.length > 16_000_000 &&
+      svg.replace(/data:image\/(?:jpeg|png);base64,[\w+/=]+/g, '').length > 16_000_000)
   )
     return null;
   try {
@@ -140,12 +152,17 @@ export function vectorArtwork(svg: string): Form | null {
       if (kind === 'clipPath') {
         const id = attr('id'),
           poly = el.firstElementChild;
-        if (!id || !/^crop-\d+$/.test(id) || el.childElementCount !== 1 || poly?.localName !== 'polygon')
-          throw unsupported;
-        const points = args(poly.getAttribute('points') ?? '');
-        if (points.length !== 8) throw unsupported;
-        const path = [0, 2, 4, 6].map((i) => operands(points.slice(i, i + 2)) + (i ? ' l' : ' m')).join(' ');
-        clips.set(id, path + ' h W n');
+        if (!id || el.childElementCount !== 1 || !poly) throw unsupported;
+        if (/^ballpoint-\d+$/.test(id) && poly.localName === 'path') {
+          clips.set(id, ballpointClip(poly.getAttribute('d') ?? ''));
+        } else if (/^crop-\d+$/.test(id) && poly.localName === 'polygon') {
+          const points = args(poly.getAttribute('points') ?? '');
+          if (points.length !== 8) throw unsupported;
+          const path = [0, 2, 4, 6]
+            .map((i) => operands(points.slice(i, i + 2)) + (i ? ' l' : ' m'))
+            .join(' ');
+          clips.set(id, path + ' h W n');
+        } else throw unsupported;
       } else if (kind === 'use') {
         const id = attr('href')?.slice(1);
         if (!id || !images.has(id)) throw unsupported;
@@ -153,7 +170,7 @@ export function vectorArtwork(svg: string): Form | null {
         lines.push('1 0 0 -1 0 1 cm /' + id + ' Do');
       } else if (group) {
         if (kind === 'g' && attr('clip-path')) {
-          const id = /^url\(#(crop-\d+)\)$/.exec(attr('clip-path')!)?.[1];
+          const id = /^url\(#((?:crop|ballpoint)-\d+)\)$/.exec(attr('clip-path')!)?.[1];
           if (!id || !clips.has(id)) throw unsupported;
           lines.push(clips.get(id)!);
         }
@@ -216,7 +233,18 @@ export function vectorArtwork(svg: string): Form | null {
         if (fill) lines.push(fill + ' rg');
         const outline = stroke && lineWidth > 0;
         if (outline)
-          lines.push(stroke + ' RG ' + numberToString(lineWidth) + ' w ' + cap + ' J ' + join + ' j 4 M');
+          lines.push(
+            stroke +
+              ' RG ' +
+              numberToString(lineWidth) +
+              ' w ' +
+              cap +
+              ' J ' +
+              join +
+              ' j ' +
+              numberToString(num('stroke-miterlimit', 4)) +
+              ' M',
+          );
         if (kind === 'path') lines.push(templatePath(attr('d') ?? ''));
         else if (kind === 'rect') {
           const w = attr('width') === '100%' ? width : num('width'),

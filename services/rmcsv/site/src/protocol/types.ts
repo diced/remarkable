@@ -13,9 +13,14 @@ export interface Grant {
   ciphertext: string;
 }
 
+export interface WrappedReaderKey {
+  iv: Uint8Array<ArrayBuffer>;
+  ciphertext: ArrayBuffer;
+}
 export interface Identity {
   pub: string;
   privateKey: CryptoKey;
+  local?: { wrappingKey: CryptoKey; wrappedKey: WrappedReaderKey };
 }
 
 export interface Access {

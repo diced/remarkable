@@ -1,6 +1,7 @@
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
 WORKDIR /src
-COPY site/package.json site/pnpm-lock.yaml ./
+COPY site/package.json site/pnpm-lock.yaml site/pnpm-workspace.yaml ./
+COPY site/patches/ ./patches/
 RUN corepack pnpm install --frozen-lockfile
 COPY site/ ./
 RUN corepack pnpm build

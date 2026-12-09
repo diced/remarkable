@@ -15,6 +15,9 @@ const palette = {
   cyan: '#74d2e8',
   magenta: '#c07fd2',
   'yellow-2': '#fae719',
+  'highlighter-blue': '#beeafe',
+  'highlighter-orange': '#ffc38c',
+  'highlighter-grey': '#c7c7c6',
 };
 const brushOpening = [
   [0.19, 0],
@@ -36,20 +39,91 @@ function opening(pressure: number) {
 export function penWidth(stroke: RmStroke, point: RmPoint, modern: boolean) {
   let width = point.width / (modern ? 4 : 1);
   if (modern) {
-    if (stroke.pen === 'marker') width *= 0.74;
-    if (stroke.pen === 'mechanical-pencil' || stroke.pen === 'pencil') width *= 0.69;
-    if (stroke.pen === 'paintbrush') width *= 0.72 * opening(point.pressure / 255);
+    if (stroke.toolId === 16) width *= 0.74;
+    if (stroke.toolId === 13 || stroke.toolId === 14) width *= 0.69;
+    if (stroke.toolId === 12) width *= 0.72 * opening(point.pressure / 255);
   }
   return Math.min(200, Math.max(0.7, width));
 }
 const coord = (v: number) => Math.round(v * 100) / 100;
 const pair = (x: number, y: number) => coord(x) + ' ' + coord(y);
 
-// Extend each side of the recorded centreline by its local nib radius. The
-// bisector joins consecutive samples without holes or overlaps at width changes.
-export function strokeSVG(stroke: RmStroke, modern: boolean) {
+// Simplify only where the centreline and its changing width still agree with the pen samples.
+function straightRun(points: RmPoint[], widths: number[], start: number, end: number) {
+  const a = points[start],
+    b = points[end],
+    dx = b.x - a.x,
+    dy = b.y - a.y;
+  const len = Math.hypot(dx, dy);
+  if (!len) return false;
+  for (let i = start + 1; i < end; i++) {
+    const x = points[i].x - a.x,
+      y = points[i].y - a.y;
+    if (Math.abs(dx * y - dy * x) > 0.1 * len) return false;
+    const t = Math.min(1, Math.max(0, (x * dx + y * dy) / (len * len)));
+    if (Math.abs(widths[i] - (widths[start] + t * (widths[end] - widths[start]))) > 0.25) return false;
+  }
+  return true;
+}
+
+// Build a union of tapered strips and outside arcs. A pen reversing direction
+// over its own marks must add ink, including at the tight turns inside small letters.
+function outline(points: RmPoint[], widths: number[]) {
+  const parts: string[] = [];
+  const polygon = (vertices: string[]) => parts.push('M ' + vertices.join(' L ') + ' Z');
+  function arc(p: RmPoint, r: number, angle: number, sweep: number, cap = false) {
+    const step = r <= 0.1 ? Math.PI : 2 * Math.acos(1 - 0.1 / r);
+    const count = Math.min(64, Math.max(cap ? 2 : 1, Math.ceil(Math.abs(sweep) / step)));
+    const vertices: string[] = [];
+    for (let k = 0; k <= count; k++) {
+      const a = angle + (sweep * k) / count;
+      vertices.push(pair(p.x + r * Math.cos(a), p.y + r * Math.sin(a)));
+    }
+    if (sweep > 0) vertices.reverse();
+    if (!cap) vertices.unshift(pair(p.x, p.y));
+    polygon(vertices);
+  }
+  let start = 0,
+    firstAngle: number | undefined,
+    prevAngle: number | undefined;
+  while (start < points.length - 1) {
+    let end = start + 1;
+    while (end + 1 < points.length && end - start < 24 && straightRun(points, widths, start, end + 1)) end++;
+    const a = points[start],
+      b = points[end];
+    const dx = b.x - a.x,
+      dy = b.y - a.y,
+      len = Math.hypot(dx, dy);
+    if (len) {
+      const nx = -dy / len,
+        ny = dx / len,
+        r = widths[start] / 2,
+        s = widths[end] / 2;
+      polygon([
+        pair(a.x + nx * r, a.y + ny * r),
+        pair(b.x + nx * s, b.y + ny * s),
+        pair(b.x - nx * s, b.y - ny * s),
+        pair(a.x - nx * r, a.y - ny * r),
+      ]);
+      const direction = Math.atan2(dy, dx);
+      if (prevAngle !== undefined) {
+        const turn = Math.atan2(Math.sin(direction - prevAngle), Math.cos(direction - prevAngle));
+        if (Math.abs(turn) > 1e-6) arc(a, r, prevAngle + (turn < 0 ? Math.PI / 2 : -Math.PI / 2), turn);
+      }
+      firstAngle ??= direction;
+      prevAngle = direction;
+    }
+    start = end;
+  }
+  if (firstAngle !== undefined && prevAngle !== undefined) {
+    arc(points[0], widths[0] / 2, firstAngle - Math.PI / 2, -Math.PI, true);
+    arc(points.at(-1)!, widths.at(-1)! / 2, prevAngle + Math.PI / 2, -Math.PI, true);
+  }
+  return parts.join(' ');
+}
+
+export function strokeSVG(stroke: RmStroke, widths: number[]) {
   const { points, pen, penColour, colour } = stroke;
-  const widths = points.map((p) => penWidth(stroke, p, modern));
   let ink = palette[penColour] ?? '#000000';
   const marker = pen === 'highlighter' || pen === 'shader';
   if (marker) {
@@ -69,6 +143,9 @@ export function strokeSVG(stroke: RmStroke, modern: boolean) {
   const first = points[0],
     radius = widths[0] / 2;
   if (points.every((p) => p.x === first.x && p.y === first.y)) {
+    if (pen === 'highlighter') {
+      return `<rect x="${coord(first.x - radius)}" y="${coord(first.y - radius)}" width="${coord(2 * radius)}" height="${coord(2 * radius)}" fill="${ink}"${opacity}/>`;
+    }
     return (
       '<circle cx="' +
       coord(first.x) +
@@ -85,67 +162,12 @@ export function strokeSVG(stroke: RmStroke, modern: boolean) {
   }
   if (pen === 'fineliner' || pen === 'highlighter' || widths.every((w) => Math.abs(w - widths[0]) < 0.15)) {
     const width = widths.reduce((a, b) => a + b, 0) / widths.length;
-    return (
-      '<polyline fill="none" stroke="' +
-      ink +
-      '" stroke-width="' +
-      coord(width) +
-      '" stroke-linecap="' +
-      (pen === 'highlighter' ? 'butt' : 'round') +
-      '" stroke-linejoin="' +
-      (pen === 'highlighter' ? 'miter' : 'round') +
-      '" points="' +
-      points.map((p) => pair(p.x, p.y)).join(' ') +
-      '"' +
-      opacity +
-      '/>'
-    );
+    const joins =
+      pen === 'highlighter'
+        ? 'stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="2"'
+        : 'stroke-linecap="round" stroke-linejoin="round"';
+    const line = points.map((p) => pair(p.x, p.y)).join(' ');
+    return `<polyline fill="none" stroke="${ink}" stroke-width="${coord(width)}" ${joins} points="${line}"${opacity}/>`;
   }
-  const left: string[] = [],
-    right: string[] = [];
-  let nx = 0,
-    ny = 0;
-  for (let i = 0; i < points.length; i++) {
-    const p = points[i],
-      next = points[i + 1];
-    let ax = nx,
-      ay = ny;
-    if (next) {
-      const dx = next.x - p.x,
-        dy = next.y - p.y,
-        length = Math.hypot(dx, dy);
-      if (!length) continue;
-      nx = -dy / length;
-      ny = dx / length;
-    }
-    if (!left.length) {
-      ax = nx;
-      ay = ny;
-    }
-    const r = widths[i] / 2,
-      m = Math.max(1 + nx * ax + ny * ay, 0.5);
-    const x = ((ax + nx) * r) / m,
-      y = ((ay + ny) * r) / m;
-    left.push(pair(p.x + x, p.y + y));
-    right.push(pair(p.x - x, p.y - y));
-  }
-  const last = points[points.length - 1],
-    lastR = widths[widths.length - 1] / 2;
-  // Filled outlines stay vector paths in both the viewer and the PDF export.
-  const outline = 'M ' + left.join(' L ') + ' L ' + right.reverse().join(' L ') + ' Z';
-  const tip = (p: RmPoint, r: number) =>
-    '<circle cx="' +
-    coord(p.x) +
-    '" cy="' +
-    coord(p.y) +
-    '" r="' +
-    coord(r) +
-    '" fill="' +
-    ink +
-    '"' +
-    opacity +
-    '/>';
-  return (
-    '<path d="' + outline + '" fill="' + ink + '"' + opacity + '/>' + tip(first, radius) + tip(last, lastR)
-  );
+  return '<path d="' + outline(points, widths) + '" fill="' + ink + '"' + opacity + '/>';
 }

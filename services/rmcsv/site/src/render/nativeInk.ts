@@ -1,5 +1,6 @@
 import { parse, type RmItem } from 'remarkable-rm';
 import { imageMarker, prepareNative, type Capture } from './nativeFormat';
+import { ballpointMask } from './ballpoint';
 import { penWidth, strokeSVG } from './strokes';
 
 export interface NativeArtwork {
@@ -147,7 +148,25 @@ export async function nativeArtwork(
           enclosed++;
         } else {
           hasMarks = true;
-          result.push(content(strokeSVG(item, doc.version === 6)));
+          const modern = doc.version === 6;
+          const widths = item.points.map((p) => penWidth(item, p, modern));
+          const stroke = strokeSVG(item, widths);
+          if (item.toolId === 15 && item.points.length > 1) {
+            const mask = ballpointMask(item.points, widths, modern);
+            if (mask !== null) {
+              if (mask) {
+                const id = 'ballpoint-' + objects;
+                result.push(
+                  content(
+                    `<clipPath id="${id}"><path d="${mask}"/></clipPath><g clip-path="url(#${id})">${stroke}</g>`,
+                  ),
+                );
+              }
+              continue;
+            }
+            format.warnings.add('A large ballpoint stroke is shown without its ink texture.');
+          }
+          result.push(content(stroke));
         }
         continue;
       }

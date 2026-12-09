@@ -1,7 +1,7 @@
 // Browser equivalents of internal/vault and internal/wire. The Go publisher
 // produces all grants, objects and revisions. No endpoint private key is exported.
 
-import type { Access, Grant, Identity, SignedHead } from './types';
+import type { Access, Grant, Identity, SignedHead, WrappedReaderKey } from './types';
 import { isRecord, readSignedHead } from './types';
 import { relayURL } from './transport';
 
@@ -63,12 +63,54 @@ export async function verifySignature(vaultID: string, signature: BufferSource, 
   check(await crypto.subtle.verify('Ed25519', publicKey, signature, message), 'Invalid tablet signature');
 }
 
-export async function createIdentity(): Promise<Identity> {
+function readerKeyCipher(pub: string, iv: Uint8Array<ArrayBuffer>) {
+  return { name: 'AES-GCM', iv, additionalData: utf8.encode('rmcsv/browser-identity/v1\0' + pub) };
+}
+
+// WebKit can persist a nonextractable AES key even when it cannot clone an X25519 key.
+export async function createIdentity(seed?: Uint8Array<ArrayBuffer>) {
   check(globalThis.crypto?.subtle, 'Open the reader over HTTPS in a browser with Web Crypto support.');
-  const keys = await crypto.subtle.generateKey('X25519', false, ['deriveBits']);
-  check('publicKey' in keys, 'Could not generate a reader key pair.');
-  const publicBytes = await crypto.subtle.exportKey('raw', keys.publicKey);
-  return { pub: hex(new Uint8Array(publicBytes)), privateKey: keys.privateKey };
+  const scalar = seed ?? crypto.getRandomValues(new Uint8Array(32));
+  // RFC 8410 PKCS#8 PrivateKeyInfo for id-X25519.
+  const prefix = Uint8Array.of(0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 4, 0x22, 4, 0x20);
+  const encoded = join(prefix, scalar);
+  try {
+    const privateKey = await crypto.subtle.importKey('pkcs8', encoded, 'X25519', false, ['deriveBits']);
+    // X25519(privateKey, 9) gives the public key without exporting the private key.
+    const basepoint = new Uint8Array(32);
+    basepoint[0] = 9;
+    const base = await crypto.subtle.importKey('raw', basepoint, 'X25519', false, []);
+    const bits = await crypto.subtle.deriveBits({ name: 'X25519', public: base }, privateKey, 256);
+    const pub = hex(new Uint8Array(bits));
+    const wrappingKey = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, [
+      'encrypt',
+      'decrypt',
+      'unwrapKey',
+    ]);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ciphertext = await crypto.subtle.encrypt(readerKeyCipher(pub, iv), wrappingKey, encoded);
+    return { pub, privateKey, local: { wrappingKey, wrappedKey: { iv, ciphertext } } };
+  } finally {
+    encoded.fill(0);
+    if (!seed) scalar.fill(0);
+  }
+}
+
+export async function restoreIdentity(
+  pub: string,
+  wrapped: WrappedReaderKey,
+  wrappingKey: CryptoKey,
+): Promise<Identity> {
+  const privateKey = await crypto.subtle.unwrapKey(
+    'pkcs8',
+    wrapped.ciphertext,
+    wrappingKey,
+    readerKeyCipher(pub, wrapped.iv),
+    'X25519',
+    false,
+    ['deriveBits'],
+  );
+  return { pub, privateKey };
 }
 
 // Verify the public head and return the address used in the next head's parent field.
@@ -88,8 +130,7 @@ export async function verifyHead(head: SignedHead, pinnedVault: string): Promise
   return sha256Hex(join(message, signature));
 }
 
-// The caller pins the tablet independently. Keep state in IndexedDB using
-// structured clone so X25519 and HKDF keys remain nonextractable CryptoKeys.
+// The caller pins the tablet independently before opening the signed grant.
 export async function openGrant(identity: Identity, grant: Grant, pinnedVault: string): Promise<Access> {
   check(
     grant && grant.vault === pinnedVault && grant.recipient === identity.pub,
@@ -213,28 +254,18 @@ export async function openObject(
 export async function portableIdentity(seedHex?: string) {
   check(globalThis.crypto?.subtle, 'Open the reader over HTTPS in a browser with Web Crypto support.');
   const seed = seedHex === undefined ? crypto.getRandomValues(new Uint8Array(32)) : fromID(seedHex);
-  // RFC 8410 PKCS#8 PrivateKeyInfo (id-X25519), followed by the 32-byte scalar.
-  const prefix = Uint8Array.of(0x30, 0x2e, 2, 1, 0, 0x30, 5, 6, 3, 0x2b, 0x65, 0x6e, 4, 0x22, 4, 0x20);
-  const encodedKey = join(prefix, seed);
   const authInput = join(utf8.encode('rmcsv/login/auth\0'), seed);
   try {
-    const privateKey = await crypto.subtle.importKey('pkcs8', encodedKey, 'X25519', false, ['deriveBits']);
-    // X25519(privateKey, 9) gives the raw public key (RFC 7748 section 6.1).
-    // Derive it without making even the temporary private CryptoKey extractable.
-    const basepoint = new Uint8Array(32);
-    basepoint[0] = 9;
-    const base = await crypto.subtle.importKey('raw', basepoint, 'X25519', false, []);
-    const bits = await crypto.subtle.deriveBits({ name: 'X25519', public: base }, privateKey, 256);
+    const identity = await createIdentity(seed);
     const token = await sha256Hex(authInput);
     return {
-      identity: { pub: hex(new Uint8Array(bits)), privateKey },
+      identity,
       seed: hex(seed),
       token,
       tokenHash: await sha256Hex(utf8.encode(token)),
     };
   } finally {
     seed.fill(0);
-    encodedKey.fill(0);
     authInput.fill(0);
   }
 }

@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import { FileArchive } from 'lucide-react';
+
+import { DocumentPanelHeader } from '@/components/DocumentPanelHeader';
+import { Button } from '@/components/ui/button';
+
 import type { Library } from '../library/types';
-import { openDocument } from '../render/pages';
-import {
-  exportDocument,
-  type RenderedDocument,
-  type ExportFormat,
-  type ExportResult,
-} from './documentExport';
-import { PageSelection, selectedPages, withPageContext } from './selection';
-import { ArrowLeft, FileArchive } from 'lucide-react';
+
+import type { ExportFormat } from './documentExport';
+import { PageSelection } from './selection';
+import { formats, updateURL, type Revision } from './exportOptions';
+import { useDocumentExport } from './useDocumentExport';
 import ExportPicker, { type PickerPosition } from './ExportPicker';
+
 import './export.css';
 
 type Props = {
@@ -21,111 +23,6 @@ type Props = {
   onClose: () => void;
   onTools?: () => void;
 };
-type Mode = 'current' | 'all' | 'picked' | 'range' | 'annotated';
-type Options = {
-  format: ExportFormat;
-  mode: Mode;
-  text: string;
-  before: boolean;
-  after: boolean;
-  review: boolean;
-};
-type Revision = { order: string; ids: string[] };
-const initial: Options = {
-  format: 'pdf',
-  mode: 'current',
-  text: '',
-  before: false,
-  after: false,
-  review: false,
-};
-const formats: Record<ExportFormat, string> = {
-  pdf: 'Combined PDF',
-  zip: 'Individual PDFs in a ZIP',
-  png: 'PNG images',
-  svg: 'SVG images',
-  rmdoc: 'Original .rmdoc',
-  'original-pdf': 'Original PDF',
-  epub: 'Original EPUB',
-};
-const errorText = (err: unknown) =>
-  err instanceof Error ? err.message : 'The document could not be opened.';
-const displayPage = (value: number, count: number) => Math.max(1, Math.min(value, count || 1));
-
-function fromURL(next: Revision, previous?: Revision) {
-  const search = new URLSearchParams(location.hash.split('?')[1]);
-  const format = search.get('format') ?? '';
-  const selection = search.get('pages') ?? '';
-  const mode: Mode =
-    selection === 'all'
-      ? 'all'
-      : selection === 'annotated'
-        ? 'annotated'
-        : search.get('mode') === 'current'
-          ? 'current'
-          : search.get('mode') === 'range'
-            ? 'range'
-            : selection
-              ? 'picked'
-              : 'current';
-  const options: Options = {
-    ...initial,
-    format: Object.hasOwn(formats, format) ? (format as ExportFormat) : 'pdf',
-    mode,
-    text: selection.slice(0, 120000),
-    before: search.get('before') === '1',
-    after: search.get('after') === '1',
-    review: search.get('review') === '1',
-  };
-  const oldOrder = search.get('order');
-  if (oldOrder && oldOrder !== next.order && !['all', 'annotated'].includes(mode)) {
-    const old = previous?.order === oldOrder ? selectedPages(selection, previous.ids.length) : null;
-    const remapped = previous && old ? old.remap(previous.ids, next.ids) : null;
-    options.text = remapped?.toText() ?? '';
-    options.review = !remapped || remapped.size !== old?.size;
-    options.mode = 'picked';
-  }
-  return options;
-}
-
-function updateURL(options: Options, revision: Revision, current: number, doc: string) {
-  const path = '#doc/' + doc + '/export';
-  if (location.hash.split('?')[0] !== path) return;
-  const params = new URLSearchParams(location.hash.split('?')[1]);
-  params.set('page', String(current));
-  params.set('format', options.format);
-  params.set('mode', options.mode);
-  params.set(
-    'pages',
-    options.mode === 'range' || options.mode === 'picked'
-      ? options.text
-      : options.mode === 'current'
-        ? String(current)
-        : options.mode,
-  );
-  params.set('order', revision.order);
-  for (const key of ['before', 'after', 'review'] as const) {
-    if (options[key]) params.set(key, '1');
-    else params.delete(key);
-  }
-  const hash = path + '?' + params.toString().replaceAll('%2C', ',');
-  if (location.hash !== hash) history.replaceState(history.state, '', hash);
-}
-
-function save(blob: Blob, filename: string) {
-  const url = URL.createObjectURL(blob),
-    link = document.createElement('a');
-  try {
-    link.href = url;
-    link.download = filename;
-    document.body.append(link);
-    link.click();
-  } finally {
-    link.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 30000);
-  }
-}
-
 export function ExportPanel(props: Props) {
   const revision = useRef<Revision | undefined>(undefined);
   const remember = useCallback((next: Revision) => {
@@ -155,184 +52,41 @@ function DocumentExport({
   onClose,
   onTools,
 }: Props & { remember: (value: Revision) => Revision | undefined; onRetry: () => void }) {
-  const doc = library.docs.get(documentID);
   const backButton = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     backButton.current?.focus({ preventScroll: true });
   }, []);
-  const [options, setOptions] = useState<Options>(initial);
-  const [source, setSource] = useState<{ book: RenderedDocument; revision: Revision } | null>(null);
-  const [loading, setLoading] = useState(true),
-    [notice, setNotice] = useState(''),
-    [loadError, setLoadError] = useState('');
-  const [busy, setBusy] = useState(false),
-    [downloaded, setDownloaded] = useState(false);
-  const pickerPosition = useRef<PickerPosition | null>(null),
-    running = useRef<AbortController | null>(null),
-    cached = useRef<ExportResult | null>(null);
+  const {
+    doc,
+    source,
+    options,
+    current,
+    change,
+    count,
+    whole,
+    scan,
+    verified,
+    selection,
+    loading,
+    loadError,
+    notice,
+    busy,
+    downloaded,
+    start,
+    cancel,
+    available,
+  } = useDocumentExport({ library, documentID, currentPage, sessionSignal, requireCurrent, remember });
+  const pickerPosition = useRef<PickerPosition | null>(null);
   const restorePosition = useCallback(() => pickerPosition.current, []);
   const savePosition = useCallback((pos: PickerPosition) => {
     pickerPosition.current = pos;
   }, []);
-  const [marked, setMarked] = useState<{ source: RenderedDocument; pages: number[]; error: string } | null>(
-    null,
-  );
-  useEffect(() => {
-    const stop = new AbortController(),
-      signal = AbortSignal.any([stop.signal, sessionSignal]);
-    let opened: RenderedDocument | undefined;
-    if (doc)
-      void (async () => {
-        try {
-          opened = await openDocument(library, doc, signal);
-          if (signal.aborted) {
-            opened.close();
-            return;
-          }
-          const ids = opened.pages.map((p) => p.id);
-          // Without unique stable sheet IDs only the signed revision identifies the selection.
-          const stable = ids.every((id) => /^[a-f0-9-]{36}$/i.test(id)) && new Set(ids).size === ids.length;
-          const data = new TextEncoder().encode(JSON.stringify(ids));
-          const hash = stable
-            ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (v) =>
-                v.toString(16).padStart(2, '0'),
-              ).join('')
-            : library.head.manifest;
-          signal.throwIfAborted();
-          const fresh = { order: hash, ids };
-          const previous = remember(fresh);
-          setOptions(fromURL(fresh, stable ? previous : undefined));
-          setSource({ book: opened, revision: fresh });
-        } catch (error) {
-          if (!signal.aborted) setLoadError(errorText(error));
-        } finally {
-          if (!signal.aborted) setLoading(false);
-        }
-      })();
-    return () => {
-      stop.abort();
-      const job = running.current;
-      running.current = null;
-      job?.abort();
-      cached.current = null;
-      opened?.close();
-    };
-  }, [library, doc, sessionSignal, remember, currentPage]);
-  const current = displayPage(
-    currentPage || (source?.book.initialPage ?? 0) + 1,
-    source?.book.pages.length ?? 1,
-  );
-  useEffect(() => {
-    if (!source) return;
-    const timer = window.setTimeout(() => {
-      try {
-        updateURL(options, source.revision, current, documentID);
-      } catch {
-        /* Browser history can be rate limited. */
-      }
-    }, 100);
-    return () => clearTimeout(timer);
-  }, [options, source, current, documentID]);
-
-  const count = source?.book.pages.length ?? 0;
-  const whole = ['rmdoc', 'epub', 'original-pdf'].includes(options.format);
-  const scan = !!source && !whole && options.mode === 'annotated';
-  useEffect(() => {
-    if (!source || !scan) return;
-    const stop = new AbortController(),
-      signal = AbortSignal.any([stop.signal, sessionSignal]);
-    void (async () => {
-      const pages: number[] = [];
-      try {
-        for (const [i, page] of source.book.pages.entries()) {
-          signal.throwIfAborted();
-          if (page.annotated && (await source.book.hasAnnotations(i, signal))) pages.push(i + 1);
-        }
-        signal.throwIfAborted();
-        setMarked({ source: source.book, pages, error: '' });
-      } catch (error) {
-        if (!signal.aborted) setMarked({ source: source.book, pages: [], error: errorText(error) });
-      }
-    })();
-    return () => stop.abort();
-  }, [source, scan, sessionSignal]);
-  const verified = source && marked?.source === source.book ? marked : null;
-  let selection: PageSelection | null;
-  if (options.mode === 'annotated') {
-    const text = withPageContext(verified?.pages ?? [], count, options.before, options.after).join(',');
-    selection = selectedPages(text, count) ?? PageSelection.empty;
-  } else {
-    const spec = options.mode === 'current' ? String(current) : options.mode === 'all' ? 'all' : options.text;
-    selection = selectedPages(spec, count);
-  }
-  function change(patch: Partial<Options>) {
-    cached.current = null;
-    setDownloaded(false);
-    setNotice('');
-    setOptions((x) => ({ ...x, review: false, ...patch }));
-  }
-  async function start() {
-    if (!doc || running.current || (!whole && (!selection?.size || options.review))) return;
-    const cancel = new AbortController();
-    running.current = cancel;
-    const signal = AbortSignal.any([sessionSignal, cancel.signal]);
-    setBusy(true);
-    try {
-      await requireCurrent();
-      signal.throwIfAborted();
-      if (!cached.current) {
-        setNotice('Preparing download…');
-        const prepared = await exportDocument(
-          library,
-          doc,
-          source?.book ?? null,
-          options.format,
-          [...(selection ?? [])],
-          signal,
-          (done, total) => {
-            if (!signal.aborted) setNotice('Preparing page ' + done + ' of ' + total + '…');
-          },
-        );
-        signal.throwIfAborted();
-        if (running.current !== cancel) return;
-        cached.current = prepared;
-      }
-      await requireCurrent();
-      signal.throwIfAborted();
-      const result = cached.current;
-      save(result.blob, result.filename);
-      setDownloaded(true);
-      setNotice(['Download ready.', ...result.warnings].join(' '));
-    } catch (error) {
-      if (!sessionSignal.aborted && running.current === cancel)
-        setNotice(cancel.signal.aborted ? 'Download cancelled.' : errorText(error));
-    } finally {
-      if (running.current === cancel) {
-        running.current = null;
-        setBusy(false);
-      }
-    }
-  }
-  const available = doc ? library.files(doc.id) : [];
   return (
     <section className='rd-export' aria-label='Export document'>
-      <header className='rd-export-header'>
-        <button
-          ref={backButton}
-          className='rd-export-back'
-          type='button'
-          aria-label='Back to reader'
-          onClick={onClose}
-        >
-          <ArrowLeft /> Reader
-        </button>
-        <h1>Export</h1>
-        <span className='rd-export-filename' title={doc?.title}>
-          {doc?.title}
-        </span>
+      <DocumentPanelHeader title='Export' documentName={doc?.title} onBack={onClose} backRef={backButton}>
         {onTools && (
-          <button
-            className='workspace-button rd-export-switch'
+          <Button
+            variant='outline'
             type='button'
             disabled={busy}
             onClick={() => {
@@ -341,9 +95,9 @@ function DocumentExport({
             }}
           >
             PDF tools
-          </button>
+          </Button>
         )}
-      </header>
+      </DocumentPanelHeader>
       <form
         className='rd-export-form'
         onSubmit={(e) => {
@@ -353,7 +107,7 @@ function DocumentExport({
       >
         {!whole && source && count > 0 ? (
           <fieldset className='rd-picker' disabled={busy}>
-            <legend className='la-sr-only'>Pages</legend>
+            <legend className='sr-only'>Pages</legend>
             <div className='rd-picker-tools'>
               <div className='rd-options'>
                 {(['all', 'current', 'range', 'annotated'] as const).map((mode) => (
@@ -391,7 +145,7 @@ function DocumentExport({
               )}
               {options.mode === 'range' && (
                 <label className='rd-range'>
-                  <span className='la-sr-only'>Pages to export</span>
+                  <span className='sr-only'>Pages to export</span>
                   <input
                     value={options.text}
                     maxLength={120000}
@@ -401,7 +155,9 @@ function DocumentExport({
                   />
                 </label>
               )}
-              <button
+              <Button
+                variant='ghost'
+                size='sm'
                 className='rd-picker-clear'
                 type='button'
                 disabled={!selection?.size}
@@ -409,7 +165,7 @@ function DocumentExport({
                 onClick={() => change({ mode: options.mode === 'range' ? 'range' : 'picked', text: '' })}
               >
                 Clear
-              </button>
+              </Button>
             </div>
             <ExportPicker
               book={source.book}
@@ -437,9 +193,9 @@ function DocumentExport({
             ) : loadError ? (
               <>
                 <p role='alert'>{loadError}</p>
-                <button type='button' className='workspace-button' onClick={onRetry}>
+                <Button variant='outline' type='button' onClick={onRetry}>
                   Retry
-                </button>
+                </Button>
               </>
             ) : (
               <p>No pages to export.</p>
@@ -462,15 +218,15 @@ function DocumentExport({
               </output>
             )}
             {!whole && options.review && !!selection?.size && (
-              <button className='workspace-button' type='button' onClick={() => change({})}>
+              <Button variant='outline' type='button' onClick={() => change({})}>
                 Use remaining pages
-              </button>
+              </Button>
             )}
             <output aria-live='polite'>{notice}</output>
           </div>
           <div className='rd-export-submit'>
             <label className='rd-format'>
-              <span className='la-sr-only'>File format</span>
+              <span className='sr-only'>File format</span>
               <select
                 value={options.format}
                 disabled={busy || loading}
@@ -491,17 +247,16 @@ function DocumentExport({
                   ))}
               </select>
             </label>
-            <button
-              className='rd-primary'
+            <Button
               type='submit'
               disabled={!doc || busy || (!whole && (!source || !selection?.size || options.review))}
             >
               {busy ? 'Preparing' : downloaded ? 'Download again' : 'Download'}
-            </button>
+            </Button>
             {busy && (
-              <button className='workspace-button' type='button' onClick={() => running.current?.abort()}>
+              <Button variant='outline' type='button' onClick={cancel}>
                 Cancel
-              </button>
+              </Button>
             )}
           </div>
         </footer>

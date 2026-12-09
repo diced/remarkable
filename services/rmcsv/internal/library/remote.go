@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"iter"
 	"net/http"
 	"strconv"
 	"strings"
@@ -152,6 +153,66 @@ func getHead(ctx context.Context, a *vault.Access, sequence uint64) (*vault.Head
 	return &h, nil
 }
 
+// ancestors yields verified parents, newest first. The known child anchors each
+// signature to this history. Short lookups can start small and stop immediately.
+func ancestors(ctx context.Context, a *vault.Access, tip *vault.Head, oldest uint64, initialWindow int) iter.Seq2[*vault.Head, error] {
+	return func(yield func(*vault.Head, error) bool) {
+		child, window := tip, initialWindow
+		rangeReads := true
+		for child.Sequence > oldest {
+			last := child.Sequence - 1
+			count := min(uint64(window), child.Sequence-oldest)
+			var heads []vault.Head
+			if rangeReads && count > 1 {
+				first := child.Sequence - count
+				path := fmt.Sprintf("/revisions/%d-%d", first, last)
+				raw, status, err := request(ctx, a, a.ReadToken, "GET", path, nil, int64(count)*8192)
+				switch {
+				case status == http.StatusNotFound || status == http.StatusMethodNotAllowed:
+					rangeReads = false
+				case err != nil:
+					yield(nil, err)
+					return
+				default:
+					if json.Unmarshal(raw, &heads) != nil || len(heads) != int(count) {
+						yield(nil, errors.New("incomplete signed revision range"))
+						return
+					}
+				}
+			}
+			if len(heads) == 0 {
+				head, err := getHead(ctx, a, last)
+				if err != nil {
+					yield(nil, err)
+					return
+				}
+				heads = []vault.Head{*head}
+			}
+			for i := len(heads) - 1; i >= 0; i-- {
+				head := &heads[i]
+				if err := ctx.Err(); err != nil {
+					yield(nil, err)
+					return
+				}
+				// Single GETs have already verified the signature in getHead.
+				if len(heads) > 1 && head.Verify() != nil {
+					yield(nil, errors.New("invalid signed relay revision"))
+					return
+				}
+				if head.Sequence != child.Sequence-1 || head.Vault != a.Vault || head.ID() != child.Parent {
+					yield(nil, errors.New("broken signed revision chain"))
+					return
+				}
+				child = head
+				if !yield(head, nil) {
+					return
+				}
+			}
+			window = min(wire.MaxBatchRevisions, window*4)
+		}
+	}
+}
+
 func getObject(ctx context.Context, a *vault.Access, id string, limit int) ([]byte, error) {
 	if !validID(id) {
 		return nil, errors.New("invalid encrypted object address")
@@ -275,31 +336,30 @@ func verifiedHead(ctx context.Context, a *vault.Access, sequence uint64) (*vault
 	if sequence != 0 && (sequence <= pin.Sequence || sequence > tip.Sequence) {
 		return nil, errors.New("requested revision lies outside the verified range")
 	}
-	selected := tip
-	cursor := tip
-	for cursor.Sequence > pin.Sequence {
-		if cursor.Sequence == sequence {
-			selected = cursor
+	if floor != nil && ((floor.Sequence == pin.Sequence && floor.ID() != pin.ID()) ||
+		(floor.Sequence == tip.Sequence && floor.ID() != tip.ID())) {
+		return nil, errors.New("relay diverges from enrollment revision")
+	}
+	if tip.Sequence == pin.Sequence {
+		if tip.ID() != pin.ID() {
+			return nil, errors.New("revision diverges from local checkpoint")
 		}
-		if floor != nil && cursor.Sequence == floor.Sequence && cursor.ID() != floor.ID() {
-			return nil, errors.New("relay diverges from enrollment revision")
-		}
-		if cursor.Sequence == pin.Sequence+1 {
-			if cursor.Parent != pin.ID() {
-				return nil, errors.New("revision diverges from local checkpoint")
-			}
-			return selected, nil
-		}
-		prior, err := getHead(ctx, a, cursor.Sequence-1)
+		return tip, nil
+	}
+	selected, cursor := tip, tip
+	for prior, err := range ancestors(ctx, a, tip, pin.Sequence+1, wire.MaxBatchRevisions) {
 		if err != nil {
 			return nil, err
 		}
-		if prior.ID() != cursor.Parent {
-			return nil, errors.New("broken signed revision chain")
+		if floor != nil && prior.Sequence == floor.Sequence && prior.ID() != floor.ID() {
+			return nil, errors.New("relay diverges from enrollment revision")
+		}
+		if prior.Sequence == sequence {
+			selected = prior
 		}
 		cursor = prior
 	}
-	if cursor.ID() != pin.ID() {
+	if cursor.Parent != pin.ID() {
 		return nil, errors.New("revision diverges from local checkpoint")
 	}
 	return selected, nil

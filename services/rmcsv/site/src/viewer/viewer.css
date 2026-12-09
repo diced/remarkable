@@ -6,8 +6,8 @@
   min-height: 0;
   overflow: hidden;
   height: calc(100dvh - var(--mast-height, 48px));
-  color: var(--ink, #131313);
-  background: var(--paper, #fff);
+  color: var(--foreground);
+  background: var(--background);
 }
 #viewer.rd-reader:fullscreen {
   height: 100dvh;
@@ -25,8 +25,8 @@
   gap: 0.5rem;
   min-height: 42px;
   padding: 0.2rem clamp(0.4rem, 2vw, 1.5rem);
-  border-bottom: 1px solid var(--line, #d7dae0);
-  background: var(--panel, #fff);
+  border-bottom: 1px solid var(--border);
+  background: var(--card);
 }
 #viewer .rd-heading {
   flex: 1;
@@ -45,55 +45,9 @@
 #viewer input {
   font-family: inherit;
 }
-#viewer .rd-icon,
-#viewer .rd-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 0.4rem;
-  flex: none;
-  min-height: 2rem;
-  border-radius: 4px;
-  font-size: 0.8rem;
-  font-weight: 550;
-  line-height: 1.25;
-  cursor: pointer;
-}
-#viewer .rd-button {
-  padding: 0.25rem 0.65rem;
-  color: var(--ink, #131313);
-  background: var(--panel, #fff);
-  border: 1px solid var(--line, #d7dae0);
-  white-space: nowrap;
-}
-#viewer .rd-icon {
-  width: 2rem;
-  padding: 0.2rem;
-  color: var(--muted, #626770);
-  background: transparent;
-  border: 0;
-}
-#viewer .rd-icon svg {
-  display: block;
-  width: 1.05rem;
-  height: 1.05rem;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.65;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-#viewer .rd-icon:disabled {
-  opacity: 0.38;
-  cursor: default;
-}
-#viewer .rd-button:hover:not(:disabled),
-#viewer .rd-icon:hover:not(:disabled) {
-  background: var(--soft, #f0f2f5);
-}
-#viewer .rd-icon[aria-pressed='true'] {
-  background: var(--tint, #dee4f2);
-  color: var(--accent, #3a538d);
+#viewer [data-size='icon'][aria-pressed='true'] {
+  background: var(--selection);
+  color: var(--primary);
 }
 #viewer .rd-control-group,
 #viewer .rd-toolbar,
@@ -115,7 +69,7 @@
   gap: 0.35rem;
 }
 #viewer .rd-pager {
-  color: var(--muted, #626770);
+  color: var(--muted-foreground);
   margin: 0 0.15rem;
   gap: 0.5rem;
   font-size: 0.77rem;
@@ -124,9 +78,9 @@
 }
 #viewer .rd-pager input,
 #viewer .rd-toolbar select {
-  color: var(--ink, #131313);
-  background: var(--panel, #fff);
-  border: 1px solid var(--line, #d7dae0);
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
   border-radius: 4px;
   font-size: 0.77rem;
   min-height: 1.65rem;
@@ -154,7 +108,7 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  background: var(--soft);
+  background: var(--accent);
 }
 .rd-page-track {
   position: relative;
@@ -171,8 +125,8 @@
   position: absolute;
   inset: 0;
   overflow: auto;
-  color: var(--ink);
-  background: var(--panel);
+  color: var(--foreground);
+  background: var(--card);
 }
 .rd-sheet canvas {
   display: block;
@@ -195,9 +149,9 @@
   inset: auto 0.5rem 0.5rem;
   font-size: 0.7rem;
   padding: 0.45rem 0.65rem;
-  background: var(--tint);
-  color: var(--ink);
-  border: 1px solid var(--accent);
+  background: var(--selection);
+  color: var(--foreground);
+  border: 1px solid var(--primary);
 }
 .rd-empty,
 .rd-message {
@@ -215,7 +169,7 @@
 .rd-empty > svg {
   width: 2rem;
   height: 2rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
 }
 .rd-empty h2 {
   font-size: 1.1rem;
@@ -228,8 +182,8 @@
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  background: var(--panel);
-  border-right: 1px solid var(--line);
+  background: var(--card);
+  border-right: 1px solid var(--border);
 }
 .page-rail-track {
   position: relative;
@@ -244,7 +198,7 @@
   height: var(--rail-step);
   width: 100%;
   padding: 0.45rem 0.65rem 0.25rem;
-  color: var(--muted);
+  color: var(--muted-foreground);
   font-size: 0.7rem;
   line-height: 1rem;
   text-align: center;
@@ -254,16 +208,16 @@
   outline-offset: -2px;
 }
 .page-rail-item[aria-current='page'] {
-  color: var(--accent);
+  color: var(--primary);
   font-weight: 650;
 }
 .page-rail-item .rd-thumb-image {
-  border: 1px solid var(--line);
+  border: 1px solid var(--border);
   background: white;
   color: var(--color-black-200);
 }
 .page-rail-item[aria-current='page'] .rd-thumb-image {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--primary);
 }
 @media (max-width: 520px) {
   .page-rail {
@@ -321,7 +275,7 @@
   }
 }
 @media (max-width: 400px) {
-  #viewer .rd-actions .rd-button {
+  #viewer .rd-actions [data-slot='button'] {
     font-size: 0.68rem;
     padding-inline: 0.35rem;
   }

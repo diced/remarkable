@@ -1,3 +1,4 @@
+import { passwordParameters } from './password';
 import type { Access } from '../protocol/types';
 import { isRecord, readGrant } from '../protocol/types';
 import type { VerifiedLogin } from './signin';
@@ -43,6 +44,40 @@ function binary(value: unknown) {
   return Uint8Array.from(atob(value), (c) => c.charCodeAt(0));
 }
 
+// A short-lived worker keeps the memory-hard step off the UI thread. A browser
+// that cannot launch workers can still open its existing password envelope.
+async function derivePassword(password: Uint8Array, binding: Uint8Array, signal: AbortSignal) {
+  signal.throwIfAborted();
+  let worker: Worker | undefined;
+  let abort: (() => void) | undefined;
+  try {
+    worker = new Worker(new URL('./password.worker.ts', import.meta.url), { type: 'module' });
+    const job = worker;
+    const key = await new Promise<Uint8Array<ArrayBuffer> | undefined>((resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+      job.onmessage = ({ data }: MessageEvent<Uint8Array<ArrayBuffer> | null>) => {
+        if (data?.length === passwordParameters.dkLen) resolve(data);
+        else reject(Error('Could not derive the website login key.'));
+      };
+      job.onerror = (event) => {
+        event.preventDefault();
+        resolve(undefined);
+      };
+      job.postMessage({ password, binding });
+    });
+    if (key) return key;
+  } catch (error) {
+    if (worker) throw error;
+  } finally {
+    if (abort) signal.removeEventListener('abort', abort);
+    worker?.terminate();
+  }
+  signal.throwIfAborted();
+  const { scryptAsync } = await import('@noble/hashes/scrypt.js');
+  return scryptAsync(password, binding, passwordParameters);
+}
+
 export async function signInWithUsername(
   relay: string,
   username: string,
@@ -63,9 +98,7 @@ export async function signInWithUsername(
   let plaintext: Uint8Array<ArrayBuffer> | undefined;
   let seed: Uint8Array<ArrayBuffer> | undefined;
   try {
-    const { scryptAsync } = await import('@noble/hashes/scrypt.js');
-    signal?.throwIfAborted();
-    keys = await scryptAsync(password, binding, { N: 131072, r: 8, p: 1, dkLen: 64 });
+    keys = await derivePassword(password, binding, signal);
     const key = await crypto.subtle.importKey('raw', keys.subarray(0, 32), 'AES-GCM', false, ['decrypt']);
     signal?.throwIfAborted();
     const response = await fetchRelay(

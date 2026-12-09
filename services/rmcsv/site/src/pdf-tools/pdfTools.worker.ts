@@ -1,6 +1,6 @@
 import { grayscale, PDFArray, PDFDocument, PDFName, PDFNumber, PDFPage } from 'pdf-lib';
 import type { OutputPage } from './pdfToolsEngine';
-import { bindLinks, prepareLinks } from './pdfToolsLinks';
+import { bindLinks, sourceLinks } from './pdfToolsLinks';
 
 type Box = ReturnType<PDFPage['getMediaBox']>;
 
@@ -108,7 +108,8 @@ async function compose(sources: Sources, pages: OutputPage[]) {
     // One copy per source preserves shared fonts and images across copied pages.
     const content = indices.filter((i) => !pages[i].note);
     const numbers = content.map((i) => pages[i].page);
-    const links = prepareLinks(input, numbers);
+    const { links, prepare } = sourceLinks(input);
+    numbers.forEach(prepare);
     const copies = await output.copyPages(
       input,
       numbers.map((number) => number - 1),

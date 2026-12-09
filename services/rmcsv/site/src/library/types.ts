@@ -9,6 +9,7 @@ export interface LibraryDocument {
   parent: string;
   folder: string;
   modified: number | null;
+  lastOpenedPage?: number;
   pinned: boolean;
   trash: boolean;
 }

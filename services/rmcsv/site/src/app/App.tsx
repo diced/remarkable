@@ -1,100 +1,22 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useRef, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+
 import { Auth } from '../auth/Auth';
 import { useReaderSession } from '../auth/useReaderSession';
-import { Workspace } from '../library/Workspace';
-import type { DownloadFormat, Library, LibraryDocument } from '../library/types';
+import type { DownloadFormat, LibraryDocument } from '../library/types';
 import CollectPage from '../pdf-tools/CollectPage';
-const DocumentViewer = lazy(async () => ({
-  default: (await import('../viewer/DocumentViewer')).DocumentViewer,
-}));
-const ExportPanel = lazy(async () => ({ default: (await import('../export/ExportPanel')).ExportPanel }));
-const ScreenShare = lazy(async () => ({ default: (await import('../screen/ScreenShare')).ScreenShare }));
-const ToolsView = lazy(() => import('../pdf-tools/ToolsView'));
+import { fileStem, saveDownload } from '../library/download';
+
+import { ExportWorkspace } from './ExportWorkspace';
 import { Header } from './Header';
 import { useRoute } from './useRoute';
 
-import { saveDownload } from '../library/download';
-
-function ExportWorkspace({
-  library,
-  id,
-  page,
-  panel,
-  collection,
-  files,
-  signal,
-  requireCurrent,
-  close,
-}: {
-  library: Library;
-  id: string;
-  page: number;
-  panel: 'export' | 'tools';
-  collection: boolean;
-  files: File[];
-  signal: AbortSignal;
-  requireCurrent: () => Promise<void>;
-  close: () => void;
-}) {
-  const tools = panel === 'tools';
-  const workspace = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    function escape(event: KeyboardEvent) {
-      const target = event.target,
-        root = workspace.current;
-      if (
-        event.key !== 'Escape' ||
-        event.repeat ||
-        event.defaultPrevented ||
-        event.isComposing ||
-        !root ||
-        !(target instanceof Node)
-      )
-        return;
-      if (root.contains(target) || target.contains(root)) {
-        event.preventDefault();
-        close();
-      }
-    }
-    window.addEventListener('keydown', escape);
-    return () => window.removeEventListener('keydown', escape);
-  }, [close]);
-  const [visitedTools, setVisitedTools] = useState(tools);
-  if (tools && !visitedTools) setVisitedTools(true);
-  const switchTo = (next: 'export' | 'tools') => {
-    window.location.hash = location.hash.replace(/\/(?:export|tools)(?=\?|$)/, '/' + next);
-  };
-  return (
-    <div ref={workspace}>
-      {!tools && (
-        <ExportPanel
-          library={library}
-          documentID={id}
-          currentPage={page}
-          sessionSignal={signal}
-          requireCurrent={requireCurrent}
-          onClose={close}
-          onTools={() => switchTo('tools')}
-        />
-      )}
-      {(tools || visitedTools) && (
-        <div hidden={!tools}>
-          <ToolsView
-            library={library}
-            id={id}
-            page={page}
-            collection={collection}
-            files={files}
-            signal={signal}
-            requireCurrent={requireCurrent}
-            close={close}
-            standard={() => switchTo('export')}
-          />
-        </div>
-      )}
-    </div>
-  );
-}
+const Workspace = lazy(async () => ({ default: (await import('../library/Workspace')).Workspace }));
+const DocumentViewer = lazy(async () => ({
+  default: (await import('../viewer/DocumentViewer')).DocumentViewer,
+}));
+const ScreenShare = lazy(async () => ({ default: (await import('../screen/ScreenShare')).ScreenShare }));
 
 export function App() {
   const session = useReaderSession();
@@ -130,11 +52,7 @@ export function App() {
       signal.throwIfAborted();
       await session.requireCurrent();
       signal.throwIfAborted();
-      const filename =
-        doc.title
-          .replace(/[^\p{L}\p{N}\s_()-]/gu, '_')
-          .trim()
-          .slice(0, 100) || 'notebook';
+      const filename = fileStem(doc.title);
       const extension = format === true ? '.pdf' : format === 'epub' ? '.epub' : '.rmdoc';
       saveDownload(blob, filename + extension);
       session.setMessage('Download ready.');
@@ -145,13 +63,16 @@ export function App() {
     }
   }
 
+  const statusClass = library
+    ? 'mx-(--page-gutter) my-2 text-xs leading-relaxed text-muted-foreground'
+    : 'mx-auto my-3 max-w-[23rem] px-(--page-gutter) text-xs leading-relaxed text-muted-foreground';
   const status =
     session.message || (route.missing ? 'This document is unavailable in the current revision.' : '');
 
   return (
     <>
       <a
-        className='skip-link'
+        className='sr-only focus:not-sr-only focus:fixed focus:top-1 focus:left-2 focus:z-50 focus:bg-card focus:p-2'
         href='#content'
         onClick={(event) => {
           event.preventDefault();
@@ -167,23 +88,25 @@ export function App() {
         section={route.section}
         hash={route.hash}
       />
-      <main id='content' ref={content} tabIndex={-1}>
+      <main className='focus:outline-none' id='content' ref={content} tabIndex={-1}>
         <Auth session={session} />
         {library && (
           <>
-            <div hidden={route.screen}>
-              <Workspace
-                key={library.head.vault}
-                library={library}
-                route={route}
-                refresh={session.refresh}
-                refreshing={session.busy}
-                download={download}
-                signal={session.signal}
-                onExport={(doc) => openPanel(doc.id, 'export')}
-              />
-            </div>
-            <Suspense fallback={<output className='app-status'>Opening…</output>}>
+            <Suspense fallback={<output className={statusClass}>Opening library…</output>}>
+              <div hidden={route.screen}>
+                <Workspace
+                  key={library.head.vault}
+                  library={library}
+                  route={route}
+                  refresh={session.refresh}
+                  refreshing={session.busy}
+                  download={download}
+                  signal={session.signal}
+                  onExport={(doc) => openPanel(doc.id, 'export')}
+                />
+              </div>
+            </Suspense>
+            <Suspense fallback={<output className={statusClass}>Opening…</output>}>
               {route.screen && (
                 <ScreenShare
                   library={library}
@@ -235,14 +158,14 @@ export function App() {
             </Suspense>
           </>
         )}
-        <div id='status' className='app-status' hidden={!status && !session.retry}>
+        <div id='status' className={statusClass} hidden={!status && !session.retry}>
           <output id='message' aria-live='polite'>
             {status}
           </output>
           {session.retry && (
-            <button type='button' className='workspace-button' onClick={() => window.location.reload()}>
+            <Button variant='outline' type='button' onClick={() => window.location.reload()}>
               Try again
-            </button>
+            </Button>
           )}
         </div>
       </main>

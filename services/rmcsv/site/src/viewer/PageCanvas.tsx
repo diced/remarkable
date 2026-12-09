@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { useEffect, useRef, useState } from 'react';
 import type { RenderedDocument } from '../render/pages';
 import type { PageRenderQueue } from './pageRenderQueue';
@@ -74,9 +75,9 @@ export function PageCanvas({
       {failed && (
         <div className='rd-page-error rd-message'>
           <output>{failed}</output>
-          <button className='rd-button' onClick={() => retry((n) => n + 1)}>
+          <Button variant='outline' onClick={() => retry((n) => n + 1)}>
             Retry page
-          </button>
+          </Button>
         </div>
       )}
       {notice && (

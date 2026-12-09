@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -12,11 +15,17 @@ import (
 	"time"
 
 	"rmcsv/internal/endpoint"
+	"rmcsv/internal/library"
+	"rmcsv/internal/vault"
 )
 
-type changePlan struct {
-	Source, Document string
+// The signed native graph includes changes already staged from this proposal queue.
+type changeSource struct {
+	files map[string]library.NativeObject
+	owner *vault.Owner
 }
+
+var errDescriptorRead = errors.New("could not read verified native metadata")
 
 func digest(b []byte) string { h := sha256.Sum256(b); return hex.EncodeToString(h[:]) }
 
@@ -36,28 +45,34 @@ func pendingProposal(work string) (string, error) {
 	return pending.Request, nil
 }
 
-func checkedFields(source, id string, expected map[string]string) (documentFields, error) {
+func (v changeSource) checkedFields(ctx context.Context, id string, expected map[string]string) (documentFields, error) {
 	if !documentUUID.MatchString(id) {
 		return nil, errors.New("invalid native document ID")
 	}
 	key := id + ".metadata"
-	b, err := endpoint.ReadFile(filepath.Join(source, key), 4<<20, false)
-	if err != nil {
-		return nil, err
-	}
-	if digest(b) != expected[key] {
+	ref, ok := v.files[key]
+	if !ok || ref.Hash != expected[key] {
 		return nil, errors.New("tablet metadata changed; refresh the backup and submit the change again")
 	}
-	return readFields(b)
+	if ref.Size > 4<<20 {
+		return nil, fmt.Errorf("%w: descriptor exceeds size limit", errDescriptorRead)
+	}
+	var buf bytes.Buffer
+	err := library.FetchNativeObject(ctx, v.owner, ref, &buf)
+	defer clear(buf.Bytes())
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", errDescriptorRead, err)
+	}
+	return readFields(buf.Bytes())
 }
 
-func checkAncestors(source, parent, moving string, base map[string]string) error {
+func (v changeSource) checkAncestors(ctx context.Context, parent, moving string, base map[string]string) error {
 	seen := map[string]bool{}
 	for parent != "" {
 		if seen[parent] || parent == moving || len(seen) >= 128 {
 			return errors.New("destination is inside the selected folder or has an invalid hierarchy")
 		}
-		m, err := checkedFields(source, parent, base)
+		m, err := v.checkedFields(ctx, parent, base)
 		if err != nil {
 			return err
 		}
@@ -70,19 +85,15 @@ func checkAncestors(source, parent, moving string, base map[string]string) error
 	return nil
 }
 
-func checkTrashFolder(source string, base map[string]string) error {
-	entries, err := os.ReadDir(source)
-	if err != nil {
-		return err
-	}
+func (v changeSource) checkTrashFolder(ctx context.Context, base map[string]string) error {
 	found := 0
-	for _, entry := range entries {
-		id, ok := strings.CutSuffix(entry.Name(), ".metadata")
+	for name := range v.files {
+		id, ok := strings.CutSuffix(name, ".metadata")
 		if !ok || !documentUUID.MatchString(id) {
 			continue
 		}
 		found++
-		if _, err := checkedFields(source, id, base); err != nil {
+		if _, err := v.checkedFields(ctx, id, base); err != nil {
 			return err
 		}
 	}
@@ -98,15 +109,14 @@ func checkTrashFolder(source string, base map[string]string) error {
 	return nil
 }
 
-func stageChange(dir string, plan *changePlan, p tabletProposal, data []byte, base map[string]string) error {
-	source := plan.Source
+func (v changeSource) stageChange(ctx context.Context, dir, document string, p tabletProposal, data []byte, base map[string]string) error {
 	if p.Action == "folder" || p.Action == "upload" {
-		if err := checkAncestors(source, p.Parent, "", base); err != nil {
+		if err := v.checkAncestors(ctx, p.Parent, "", base); err != nil {
 			return err
 		}
-		return stageNewDocument(dir, plan.Document, p, data)
+		return stageNewDocument(dir, document, p, data)
 	}
-	m, err := checkedFields(source, p.Document, base)
+	m, err := v.checkedFields(ctx, p.Document, base)
 	if err != nil {
 		return err
 	}
@@ -118,7 +128,7 @@ func stageChange(dir string, plan *changePlan, p tabletProposal, data []byte, ba
 		if m.trashed() {
 			return errors.New("restore this item first")
 		}
-		if err := checkAncestors(source, m.text("parent"), p.Document, base); err != nil {
+		if err := v.checkAncestors(ctx, m.text("parent"), p.Document, base); err != nil {
 			return err
 		}
 	}
@@ -137,12 +147,11 @@ func stageChange(dir string, plan *changePlan, p tabletProposal, data []byte, ba
 		if p.Action == "restore" && !m.trashed() {
 			return errors.New("restore the enclosing folder first")
 		}
-		if err := checkAncestors(source, p.Parent, p.Document, base); err != nil {
+		if err := v.checkAncestors(ctx, p.Parent, p.Document, base); err != nil {
 			return err
 		}
 		if p.Action == "restore" && kind == "DocumentType" {
-			info, e := os.Lstat(filepath.Join(source, p.Document+".content"))
-			if e != nil || !info.Mode().IsRegular() || info.Size() == 0 {
+			if v.files[p.Document+".content"].Size <= 0 {
 				return errors.New("this item has no native content to restore")
 			}
 		}
@@ -150,7 +159,7 @@ func stageChange(dir string, plan *changePlan, p tabletProposal, data []byte, ba
 		m.set("deleted", false)
 	case "trash":
 		if kind == "CollectionType" {
-			if err := checkTrashFolder(source, base); err != nil {
+			if err := v.checkTrashFolder(ctx, base); err != nil {
 				return err
 			}
 		}

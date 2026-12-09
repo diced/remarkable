@@ -24,6 +24,7 @@ export interface PaintedPage {
 export interface RenderedDocument {
   pages: readonly Page[];
   initialPage: number;
+  originalPDF(signal: AbortSignal): Promise<Uint8Array>;
   render(
     index: number,
     targetWidth: number,
@@ -152,8 +153,7 @@ export async function openDocument(
     const lastOpened = numberAt(isRecord(content.cPages) ? content.cPages.lastOpened : undefined);
     let initialPage = pages.findIndex((p) => p.id === lastOpened);
     if (initialPage < 0) {
-      const meta = paths.includes(doc.id + '.metadata') ? await json(doc.id + '.metadata', 1 << 20) : {};
-      const n = Number((isRecord(meta) ? meta.lastOpenedPage : undefined) ?? content.lastOpenedPage);
+      const n = Number(doc.lastOpenedPage ?? content.lastOpenedPage);
       initialPage = Number.isSafeInteger(n) && n >= 0 && n < pages.length ? n : 0;
     }
     const portrait = numberAt(content.orientation) !== 'landscape';
@@ -297,6 +297,19 @@ export async function openDocument(
       pages,
       initialPage,
       close,
+      async originalPDF(request) {
+        const s = AbortSignal.any([life, request]);
+        s.throwIfAborted();
+        // PDF.js holds the verified original in its worker. getData returns a
+        // copy, so the exporter can clear its buffer without closing the viewer.
+        if (!pdf) return read(doc.id + '.pdf', 256 << 20, s);
+        const bytes = await pdf.getData();
+        if (s.aborted) {
+          bytes.fill(0);
+          s.throwIfAborted();
+        }
+        return bytes;
+      },
       async renderArtwork(index, s) {
         s = AbortSignal.any([life, s]);
         s.throwIfAborted();
@@ -368,7 +381,8 @@ export async function openDocument(
             ctx.fillStyle = 'white';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
           }
-          if (!source || !options.backgroundOnly) {
+          // A native PDF sheet without a scene has no SVG overlay to decode.
+          if (!source || (page.scene && !options.backgroundOnly)) {
             // Set the intrinsic SVG raster size before decode. Its viewBox stays in pen coordinates.
             let svg = art.svg;
             // An SVG image blends within its own surface. Include the PDF backdrop when it participates in a highlight.

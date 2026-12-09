@@ -1,9 +1,14 @@
 import { useEffect, useState } from 'react';
+
+import { DocumentPanelHeader } from '@/components/DocumentPanelHeader';
+import { Button } from '@/components/ui/button';
+
 import type { Library } from '../library/types';
+
 import PDFTools from './PDFTools';
-import { ArrowLeft } from 'lucide-react';
-import '../export/export.css';
 import { toolsSession, type ToolsSession, type Notebook } from './sources';
+
+import '../export/export.css';
 
 type Props = {
   library: Library;
@@ -48,16 +53,11 @@ export default function ToolsView({
   }, [snapshot, id, signal, requireCurrent]);
   return (
     <section className='tools-view rd-export' aria-label='PDF tools'>
-      <header className='rd-export-header'>
-        <button type='button' className='rd-export-back' aria-label='Back to reader' onClick={close}>
-          <ArrowLeft /> Reader
-        </button>
-        <h1>PDF tools</h1>
-        <span className='rd-export-filename'>{snapshot.docs.get(id)?.title}</span>
-        <button type='button' className='workspace-button rd-export-switch' onClick={standard}>
+      <DocumentPanelHeader title='PDF tools' documentName={snapshot.docs.get(id)?.title} onBack={close}>
+        <Button variant='outline' type='button' onClick={standard}>
           Standard export
-        </button>
-      </header>
+        </Button>
+      </DocumentPanelHeader>
       {error ? (
         <p className='tools-notice' role='alert'>
           {error}

@@ -11,9 +11,9 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: var(--panel);
-  color: var(--ink);
-  border: 1px solid var(--line);
+  background: var(--card);
+  color: var(--foreground);
+  border: 1px solid var(--border);
   border-radius: 5px;
   box-shadow: 0 3px 15px #0e152825;
   font-size: 0.8rem;
@@ -28,8 +28,8 @@
 .rd-collection-list header {
   flex: none;
   justify-content: space-between;
-  background: var(--panel);
-  border-bottom: 1px solid var(--line);
+  background: var(--card);
+  border-bottom: 1px solid var(--border);
 }
 .rd-collection-scroll {
   --collection-row-height: 2.5rem;
@@ -52,5 +52,5 @@
   white-space: nowrap;
 }
 .rd-collection-list li small {
-  color: var(--muted);
+  color: var(--muted-foreground);
 }

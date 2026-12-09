@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { nativeRenderer } from './native-renderer.vite';
 import react from '@vitejs/plugin-react';
+import tailwindcss from '@tailwindcss/vite';
 import { defineConfig } from 'vite';
 
 export default defineConfig(({ command, isPreview }) => {
@@ -14,6 +15,7 @@ export default defineConfig(({ command, isPreview }) => {
     html: { cspNonce: nonce },
     plugins: [
       react(),
+      tailwindcss(),
       nativeRenderer(),
       {
         name: 'pdf-reader-assets',
@@ -45,6 +47,7 @@ export default defineConfig(({ command, isPreview }) => {
     optimizeDeps: { exclude: ['remarkable-rm'] },
     resolve: {
       alias: [
+        { find: '@', replacement: fileURLToPath(new URL('./src', import.meta.url)) },
         {
           find: /^crypto$/,
           replacement: fileURLToPath(new URL('./src/protocol/webcrypto.ts', import.meta.url)),

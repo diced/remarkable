@@ -1,6 +1,13 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
+
+import { Button } from '@/components/ui/button';
+
 import type { Library } from '../library/types';
+
+import { useScreenFrame } from './useScreenFrame';
+
 import './screen.css';
+
 export function ScreenShare({
   library,
   signal,
@@ -10,97 +17,32 @@ export function ScreenShare({
   signal?: AbortSignal;
   onClose: () => void;
 }) {
-  const [status, setStatus] = useState('Waiting for tablet');
-  const [image, setImage] = useState('');
+  const { status, image } = useScreenFrame(library, signal);
   const [rotate, setRotate] = useState(0);
   const panel = useRef<HTMLElement>(null);
-  useEffect(() => {
-    const stop = new AbortController();
-    const active = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-    let url = '',
-      after = 0,
-      timer: ReturnType<typeof setTimeout> | undefined,
-      expiration: ReturnType<typeof setTimeout> | undefined;
-    const clear = () => {
-      if (url) URL.revokeObjectURL(url);
-      url = '';
-      after = 0;
-      setImage('');
-    };
-    let polling = false;
-    async function poll() {
-      if (active.aborted || polling) return;
-      if (document.hidden) {
-        clear();
-        setStatus('Paused while this tab is hidden');
-        return;
-      }
-      polling = true;
-      try {
-        const result = await library.screen(after, active);
-        if (active.aborted || document.hidden) return;
-        if (result.kind === 'frame') {
-          clear();
-          clearTimeout(expiration);
-          url = URL.createObjectURL(result.png);
-          after = result.stamp;
-          setImage(url);
-          setStatus('Live');
-          expiration = setTimeout(
-            () => {
-              clear();
-              setStatus('Waiting for tablet');
-            },
-            Math.max(0, result.stamp + 20_000 - Date.now()),
-          );
-        } else if (result.kind === 'idle') {
-          clear();
-          setStatus('Waiting for tablet');
-        }
-      } catch {
-        if (active.aborted) return;
-        clear();
-        setStatus('Reconnecting');
-      } finally {
-        polling = false;
-        if (!active.aborted && !document.hidden) timer = setTimeout(poll, 1500);
-      }
-    }
-    const visibility = () => {
-      clearTimeout(timer);
-      if (document.hidden) {
-        clear();
-        setStatus('Paused while this tab is hidden');
-      } else void poll();
-    };
-    const abort = () => {
-      clearTimeout(timer);
-      clearTimeout(expiration);
-      clear();
-    };
-    active.addEventListener('abort', abort, { once: true });
-    document.addEventListener('visibilitychange', visibility);
-    void poll();
-    return () => {
-      document.removeEventListener('visibilitychange', visibility);
-      active.removeEventListener('abort', abort);
-      stop.abort();
-      abort();
-    };
-  }, [library, signal]);
   return (
-    <section className='screen-share' ref={panel} aria-label='Screen Share'>
-      <header>
+    <section
+      className='mx-auto flex w-full max-w-6xl flex-col gap-4 bg-background p-4 text-foreground sm:p-6 fullscreen:h-full fullscreen:max-w-none'
+      ref={panel}
+      aria-label='Screen Share'
+    >
+      <header className='flex flex-wrap items-center justify-between gap-3'>
         <div>
-          <h1>Screen Share</h1>
-          <output>{status}</output>
+          <h1 className='text-xl font-semibold'>Screen Share</h1>
+          <output className='text-sm text-muted-foreground'>{status}</output>
         </div>
-        <div className='screen-actions'>
-          <button type='button' disabled={!image} onClick={() => setRotate((r) => (r + 1) % 4)}>
+        <div className='flex flex-wrap gap-2'>
+          <Button
+            variant='outline'
+            type='button'
+            disabled={!image}
+            onClick={() => setRotate((r) => (r + 1) % 4)}
+          >
             Rotate
-          </button>
+          </Button>
           {document.fullscreenEnabled && (
-            <button
+            <Button
+              variant='outline'
               type='button'
               onClick={() => {
                 const action = document.fullscreenElement
@@ -110,11 +52,11 @@ export function ScreenShare({
               }}
             >
               Fullscreen
-            </button>
+            </Button>
           )}
-          <button type='button' onClick={onClose}>
+          <Button variant='outline' type='button' onClick={onClose}>
             Close
-          </button>
+          </Button>
         </div>
       </header>
       {image ? (
@@ -122,9 +64,9 @@ export function ScreenShare({
           <img src={image} alt='Live reMarkable display' />
         </div>
       ) : (
-        <div className='screen-wait'>
-          <h2>Share your tablet screen</h2>
-          <p>
+        <div className='grid min-h-48 place-content-center gap-2 rounded-lg border border-border bg-muted p-5 text-center'>
+          <h2 className='font-semibold'>Share your tablet screen</h2>
+          <p className='text-muted-foreground'>
             Run <code>rmcsv-proxy screen</code> on the tablet. Press Ctrl-C there to end sharing.
           </p>
         </div>

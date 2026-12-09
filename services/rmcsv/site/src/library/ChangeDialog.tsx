@@ -1,4 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
+
+import { Input } from '@/components/ui/input';
+import { Button } from '@/components/ui/button';
+
 import type { LibraryChange, LibraryDocument } from './types';
 
 export type Edit =
@@ -37,10 +41,14 @@ export function ChangeDialog({
   const [search, setSearch] = useState('');
   const moving = edit.action === 'move' || edit.action === 'restore';
   const named = edit.action === 'folder' || edit.action === 'rename';
-  useEffect(() => {
-    const d = dialog.current;
-    d?.showModal();
-    return () => d?.close();
+  useLayoutEffect(() => {
+    const dialogElement = dialog.current!;
+    const opener = document.activeElement;
+    dialogElement.showModal();
+    return () => {
+      dialogElement.close();
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
+    };
   }, []);
   function validFolder(folder: LibraryDocument) {
     if (folder.kind !== 'folder' || folder.trash) return false;
@@ -73,7 +81,7 @@ export function ChangeDialog({
   return (
     <dialog
       ref={dialog}
-      className='library-dialog'
+      className='fixed inset-0 m-auto w-[min(28rem,90vw)] rounded-lg border border-border bg-card p-5 text-foreground backdrop:bg-black/35'
       aria-labelledby='change-title'
       onCancel={(e) => {
         e.preventDefault();
@@ -81,28 +89,43 @@ export function ChangeDialog({
       }}
     >
       <form
+        className='grid gap-4'
         onSubmit={(e) => {
           e.preventDefault();
           submit();
         }}
       >
-        <h2 id='change-title'>{title[edit.action]}</h2>
+        <h2 className='text-lg font-semibold' id='change-title'>
+          {title[edit.action]}
+        </h2>
         {entry && <p>{entry.title}</p>}
         {named && (
-          <label>
+          <label className='grid gap-2' htmlFor='change-name'>
             Name
-            <input required maxLength={200} value={name} onChange={(e) => setName(e.target.value)} />
+            <Input
+              id='change-name'
+              required
+              maxLength={200}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
           </label>
         )}
         {moving && (
           <>
-            <label>
+            <label className='grid gap-2' htmlFor='folder-search'>
               Find a folder
-              <input type='search' value={search} onChange={(e) => setSearch(e.target.value)} />
+              <Input
+                id='folder-search'
+                type='search'
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+              />
             </label>
-            <label>
+            <label className='grid gap-2'>
               Destination
               <select
+                className='rounded-md border border-input bg-card p-2'
                 value={destination}
                 size={Math.min(6, Math.max(2, choices.length))}
                 onChange={(e) => setDestination(e.target.value)}
@@ -117,13 +140,13 @@ export function ChangeDialog({
           </>
         )}
         {notice && <output>{notice}</output>}
-        <div className='change-actions'>
-          <button type='button' className='workspace-button' disabled={busy} onClick={onClose}>
+        <div className='flex justify-end gap-2'>
+          <Button variant='outline' type='button' disabled={busy} onClick={onClose}>
             Cancel
-          </button>
-          <button
+          </Button>
+          <Button
+            variant='outline'
             type='submit'
-            className='workspace-button'
             disabled={
               busy || (named && !name.trim()) || (edit.action === 'move' && destination === edit.doc.parent)
             }
@@ -135,7 +158,7 @@ export function ChangeDialog({
                 : edit.action === 'trash'
                   ? 'Move to Trash'
                   : 'Save'}
-          </button>
+          </Button>
         </div>
       </form>
     </dialog>

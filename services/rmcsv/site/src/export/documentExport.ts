@@ -1,3 +1,4 @@
+import { fileStem } from '../library/download';
 import {
   degrees,
   PDFDocument,
@@ -7,11 +8,12 @@ import {
   endPath,
   pushGraphicsState,
   rectangle,
-  type PDFPage,
+  PDFPage,
+  PDFObjectCopier,
 } from 'pdf-lib';
 import { storedZip } from '../library/zip';
 import type { Library, LibraryDocument } from '../library/types';
-import { bindLinks, prepareLinks } from '../pdf-tools/pdfToolsLinks';
+import { bindLinks, sourceLinks } from '../pdf-tools/pdfToolsLinks';
 import type { Artwork, RenderedDocument } from '../render/pages';
 import { drawVectorPage, embedArtworkImages, vectorArtwork } from './vectorPage';
 
@@ -20,15 +22,6 @@ export type ExportFormat = 'pdf' | 'zip' | 'png' | 'svg' | 'rmdoc' | 'original-p
 export type ExportResult = { blob: Blob; filename: string; warnings: string[] };
 const limit = 256 << 20;
 const rasterWidth = 2560;
-
-export function fileStem(title: string) {
-  return (
-    title
-      .replace(/[^\p{L}\p{N}\s_()-]/gu, '_')
-      .trim()
-      .slice(0, 100) || 'notebook'
-  );
-}
 
 async function imageBytes(canvas: HTMLCanvasElement): Promise<Uint8Array<ArrayBuffer>> {
   try {
@@ -125,46 +118,14 @@ async function readArtwork(book: RenderedDocument, index: number, signal: AbortS
   }
 }
 
-type SourcePDF = {
-  input: PDFDocument;
-  originalPages: Map<number, number>;
-  links: ReturnType<typeof prepareLinks>;
-  release: () => void;
-};
-async function openSource(
-  library: Library,
-  doc: LibraryDocument,
-  book: RenderedDocument,
-  selected: number[],
-  signal: AbortSignal,
-  warn: (messages: string[]) => void,
-): Promise<SourcePDF | undefined> {
-  if (!selected.some((n) => book.pages[n - 1].sourcePage !== null)) return;
-  const bytes = await library.readFile(doc.id, doc.id + '.pdf', limit, signal);
+type SourcePDF = Awaited<ReturnType<typeof openSource>>;
+async function openSource(book: RenderedDocument, signal: AbortSignal) {
+  const bytes = await book.originalPDF(signal);
   try {
-    const input = await PDFDocument.load(bytes, { updateMetadata: false });
-    const originalPages = new Map<number, number>();
-    for (const n of selected) {
-      signal.throwIfAborted();
-      const sheet = book.pages[n - 1],
-        index = sheet.sourcePage;
-      if (index === null) continue;
-      if (sheet.annotated) {
-        const artwork = await readArtwork(book, n - 1, signal);
-        if (!artwork) continue;
-        warn(artwork.warnings);
-        // Hidden PDF content must also disappear from text extraction and links.
-        if (!artwork.documentVisible) continue;
-      }
-      originalPages.set(n, index + 1);
-    }
     signal.throwIfAborted();
-    return {
-      input,
-      originalPages,
-      links: prepareLinks(input, [...originalPages.values()]),
-      release: () => bytes.fill(0),
-    };
+    const input = await PDFDocument.load(bytes, { updateMetadata: false });
+    await input.flush();
+    return { input, ...sourceLinks(input), release: () => bytes.fill(0) };
   } catch (error) {
     bytes.fill(0);
     throw error;
@@ -182,26 +143,27 @@ async function pdfBytes(
 ) {
   signal.throwIfAborted();
   const output = await PDFDocument.create();
-  const sourceNumbers = pages.flatMap((n) => {
-    const original = source?.originalPages.get(n);
-    return original === undefined ? [] : [original];
-  });
-  const copies = source
-    ? await output.copyPages(
-        source.input,
-        sourceNumbers.map((n) => n - 1),
-      )
-    : [];
-  let copyIndex = 0;
+  const sourceNumbers: number[] = [];
+  const copies: PDFPage[] = [];
+  // A single pdf-lib copier shares fonts and images across visible originals.
+  // Decide visibility while rendering so hidden originals never enter the output.
+  const copier = source && PDFObjectCopier.for(source.input.context, output.context);
   let embeddedSize = 0;
   for (const [position, number] of pages.entries()) {
     signal.throwIfAborted();
     const index = number - 1,
       sheet = book.pages[index];
-    const page = source?.originalPages.has(number) ? copies[copyIndex++] : undefined;
-    if (page) output.addPage(page);
+    const art = sheet.annotated || sheet.sourcePage === null ? await readArtwork(book, index, signal) : null;
+    let page: PDFPage | undefined;
+    if (source && copier && sheet.sourcePage !== null && (!sheet.annotated || art?.documentVisible)) {
+      const original = sheet.sourcePage + 1;
+      source.prepare(original);
+      const node = copier.copy(source.input.getPage(sheet.sourcePage).node);
+      page = output.addPage(PDFPage.of(node, output.context.register(node), output));
+      copies.push(page);
+      sourceNumbers.push(original);
+    }
     if (!page || sheet.annotated) {
-      const art = await readArtwork(book, index, signal);
       if (art) {
         warn(art.warnings);
         if (page) extendSheet(page, art);
@@ -245,10 +207,10 @@ async function pdfBytes(
   }
   if (source) bindLinks(output, copies, sourceNumbers, source.links, new Map());
   signal.throwIfAborted();
-  const result = new Uint8Array(await output.save());
+  const result = await output.save();
   signal.throwIfAborted();
   if (result.length > limit) throw Error('This PDF exceeds the 256 MiB browser export limit.');
-  return result;
+  return new Uint8Array(result.buffer as ArrayBuffer, result.byteOffset, result.byteLength);
 }
 
 async function svgBytes(
@@ -310,8 +272,8 @@ export async function exportDocument(
     for (const message of warnings) messages.add(message);
   };
   const source =
-    format === 'pdf' || format === 'zip'
-      ? await openSource(library, doc, book, pages, signal, warn)
+    (format === 'pdf' || format === 'zip') && pages.some((n) => book.pages[n - 1].sourcePage !== null)
+      ? await openSource(book, signal)
       : undefined;
   try {
     if (format === 'pdf') {

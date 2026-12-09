@@ -1,3 +1,4 @@
+import { Button } from '@/components/ui/button';
 import { useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import './collection.css';
 import { flushSync } from 'react-dom';
@@ -70,9 +71,11 @@ function CollectionList({
             >
               <span title={entry.name}>{entry.name}</span>
               <small>{number === null ? 'Unavailable' : 'p. ' + number}</small>
-              <button
+              <Button
+                variant='ghost'
+                size='icon'
                 type='button'
-                className='rd-icon'
+
                 data-row={i}
                 onFocus={() => setFocused(entry)}
                 aria-label={'Remove ' + entry.name + ', page ' + (number ?? entry.page)}
@@ -93,7 +96,7 @@ function CollectionList({
                 }}
               >
                 <X />
-              </button>
+              </Button>
             </li>
           );
         })}
@@ -134,28 +137,32 @@ export default function CollectPage({
   }, [pages.length, expanded]);
   return (
     <div className='rd-collection'>
-      <button
+      <Button
+        variant='ghost'
+        size='icon'
         ref={mark}
         type='button'
-        className='rd-icon rd-toggle'
+        className='rd-toggle'
         aria-pressed={checked}
         aria-label={label}
         title={label}
         onClick={() => toggleCollectedPage(session, doc, page)}
       >
         <Bookmark />
-      </button>
+      </Button>
       {pages.length > 0 && (
         <>
-          <button
+          <Button
+            variant='ghost'
+            size='icon'
             type='button'
-            className='rd-icon'
+
             popoverTarget={id}
             aria-label={'Collected pages (' + pages.length + ')'}
             title='Collected pages'
           >
             <Layers />
-          </button>
+          </Button>
           <section
             id={id}
             popover='auto'
@@ -165,16 +172,16 @@ export default function CollectPage({
           >
             <header>
               <strong>Collected pages</strong>
-              <button
+              <Button
+                variant='outline'
                 type='button'
-                className='rd-button'
                 onClick={() => {
                   document.getElementById(id)?.hidePopover();
                   open();
                 }}
               >
                 Export collection
-              </button>
+              </Button>
             </header>
             {expanded && (
               <CollectionList

@@ -7,7 +7,6 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"rmcsv/internal/library"
 	"rmcsv/internal/nativesync"
@@ -57,24 +56,10 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 		return err
 	}
 	defer os.RemoveAll(dir)
-	view := filepath.Join(dir, "descriptors")
-	if err = os.Mkdir(view, 0700); err != nil {
-		return err
-	}
-	for name, ref := range files {
-		if !strings.Contains(name, "/") && strings.HasSuffix(name, ".metadata") {
-			if ref.Size > 4<<20 {
-				return nativesync.ErrLimit
-			}
-			if err = fetchInto(ctx, o, ref, filepath.Join(view, name)); err != nil {
-				return err
-			}
-		}
-	}
 	bases := map[string]map[string]string{}
 	var receipts []nativeOffer
 	for _, id := range fresh {
-		receipt, err := b.stageWebsite(ctx, o, dir, view, id, files, known, bases)
+		receipt, err := b.stageWebsite(ctx, o, dir, id, files, known, bases)
 		if errors.Is(err, library.ErrInvalidProposal) {
 			if err = library.ConflictProposal(ctx, o, id); err != nil {
 				return err
@@ -97,15 +82,7 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 	return b.commitNative(ctx, o, st, hash, receipts)
 }
 
-func fetchInto(ctx context.Context, o *vault.Owner, r library.NativeObject, name string) error {
-	f, err := os.OpenFile(name, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
-	if err != nil {
-		return err
-	}
-	return errors.Join(library.FetchNativeObject(ctx, o, r, f), f.Close())
-}
-
-func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, view, id string, files map[string]library.NativeObject, offered map[string]nativeOffer, bases map[string]map[string]string) (nativeOffer, error) {
+func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, id string, files map[string]library.NativeObject, offered map[string]nativeOffer, bases map[string]map[string]string) (nativeOffer, error) {
 	var r nativeOffer
 	plain, err := library.ReadProposal(ctx, o, id)
 	if err != nil {
@@ -153,22 +130,15 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, v
 	if (newDocument && files[target].Hash != "") || (!newDocument && (base[target] == "" || base[target] != files[target].Hash)) {
 		return r, library.ErrInvalidProposal
 	}
-	// Only existence and size of .content are needed by stageChange's restore guard.
-	if p.Action == "restore" && files[doc+".content"].Size > 0 {
-		path := filepath.Join(view, doc+".content")
-		if err = os.WriteFile(path, []byte{1}, 0600); err != nil {
-			return r, err
-		}
-	}
 	stage := filepath.Join(dir, id)
 	if err = os.Mkdir(stage, 0700); err != nil {
 		return r, err
 	}
 	defer os.RemoveAll(stage)
-	plan := changePlan{Source: view, Document: doc}
-	if err = stageChange(stage, &plan, p, data, base); err != nil {
+	view := changeSource{files: files, owner: o}
+	if err = view.stageChange(ctx, stage, doc, p, data, base); err != nil {
 		var pathErr *os.PathError
-		if errors.As(err, &pathErr) && !errors.Is(err, os.ErrNotExist) {
+		if errors.Is(err, errDescriptorRead) || (errors.As(err, &pathErr) && !errors.Is(err, os.ErrNotExist)) {
 			return r, err
 		}
 		return r, fmt.Errorf("%w: private import validation failed", library.ErrInvalidProposal)
@@ -183,8 +153,5 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, v
 		}
 	}
 	maps.Copy(files, refs)
-	if err = os.Rename(filepath.Join(stage, target), filepath.Join(view, target)); err != nil {
-		return r, err
-	}
 	return nativeOffer{ID: id, Document: doc, Metadata: refs[target].Hash}, nil
 }

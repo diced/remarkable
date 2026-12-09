@@ -52,14 +52,17 @@ interface Link {
 
 // Strip page references before copying the page. Otherwise an annotation alone
 // can cause pdf-lib to carry the contents of an omitted target into the file.
-export function prepareLinks(input: PDFDocument, included: number[]) {
+export function sourceLinks(input: PDFDocument) {
   let pageNumbers: Map<PDFObject, number> | undefined;
   let named: ReturnType<typeof nameTree> | undefined;
   const links = new Map<number, Map<number, Link>>();
-  for (const number of new Set(included)) {
+  const prepared = new Set<number>();
+  function prepare(number: number) {
+    if (prepared.has(number)) return;
+    prepared.add(number);
     const page = input.getPage(number - 1),
       original = page.node.Annots();
-    if (!original) continue;
+    if (!original) return;
     const kept = PDFArray.withContext(input.context),
       pageLinks = new Map<number, Link>();
     for (const value of original.asArray()) {
@@ -104,7 +107,7 @@ export function prepareLinks(input: PDFDocument, included: number[]) {
     page.node.set(annotsKey, kept);
     if (pageLinks.size) links.set(number, pageLinks);
   }
-  return links;
+  return { prepare, links };
 }
 
 type Box = ReturnType<PDFPage['getCropBox']>;
@@ -180,7 +183,7 @@ export function bindLinks(
   output: PDFDocument,
   pages: PDFPage[],
   numbers: number[],
-  links: ReturnType<typeof prepareLinks>,
+  links: ReturnType<typeof sourceLinks>['links'],
   cropped: Map<PDFPage, Box>,
 ) {
   if (!links.size) return;

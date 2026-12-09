@@ -76,7 +76,7 @@ CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o bin/rmcsv-proxy ./cmd/rm
 go build -o bin/rmcsv-reader ./cmd/rmcsv-reader
 ```
 
-The React and TypeScript reader lives in `site/`. Browser rendering, export, page assembly and screen viewing live in `src/render/`, `src/export/`, `src/pdf-tools/` and `src/screen/`.
+The React and TypeScript reader lives in `site/`. Each screen owns its UI and state in `auth/`, `library/`, `viewer/`, `export/`, `pdf-tools/` or `screen/` under `src/`. Shared shadcn/ui controls live in `src/components/ui/`. Edit `src/styles/theme.css` for the Tailwind light and dark colors, fonts and corner radius.
 
 Run `pnpm install --frozen-lockfile` from `site/` before using these commands.
 

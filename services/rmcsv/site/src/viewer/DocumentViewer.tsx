@@ -8,12 +8,17 @@ import {
   type ReactNode,
 } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, PanelLeft, Maximize2 } from 'lucide-react';
+
+import { Button } from '@/components/ui/button';
+
 import type { Download, Library, LibraryDocument } from '../library/types';
-import { openDocument, type Page, type RenderedDocument } from '../render/pages';
+import type { Page } from '../render/pages';
+
+import { useReaderDocument } from './useReaderDocument';
 import ContinuousPages, { type PageNavigation } from './ContinuousPages';
 import { PageRail } from './PageRail';
-import type { ReadingAnchor, Zoom } from './pageLayout';
-import { isRecord } from '../protocol/types';
+import type { Zoom } from './pageLayout';
+import { preference, save } from './preferences';
 
 const scales = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 interface ViewerProps {
@@ -25,58 +30,15 @@ interface ViewerProps {
   onTools?: (page: number, files: File[]) => void;
   renderCollection?: (pages: readonly Page[], index: number) => ReactNode;
 }
-function preference(key: string) {
-  try {
-    return window.localStorage.getItem('rmcsv/reader/' + key) ?? '';
-  } catch {
-    return '';
-  }
-}
-function save(key: string, value: string) {
-  try {
-    window.localStorage.setItem('rmcsv/reader/' + key, value);
-  } catch {
-    /* Storage may be disabled. */
-  }
-}
-function position(key: string, book: RenderedDocument): { page: number; anchor?: ReadingAnchor } {
-  try {
-    const data: unknown = JSON.parse(preference(key));
-    if (
-      isRecord(data) &&
-      typeof data.page === 'number' &&
-      Number.isSafeInteger(data.page) &&
-      data.page >= 1
-    ) {
-      for (const id of [data.id, data.next, data.previous]) {
-        if (typeof id !== 'string') continue;
-        const i = book.pages.findIndex((p) => p.id === id);
-        if (i < 0) continue;
-        const page = i + 1;
-        if (
-          id === data.id &&
-          typeof data.x === 'number' &&
-          Number.isFinite(data.x) &&
-          typeof data.y === 'number' &&
-          Number.isFinite(data.y)
-        ) {
-          const gap = typeof data.gap === 'number' && Number.isFinite(data.gap) ? data.gap : undefined;
-          return { page, anchor: { page, x: data.x, y: data.y, gap } };
-        }
-        return { page };
-      }
-      return { page: Math.max(1, Math.min(book.pages.length, data.page)) };
-    }
-  } catch {
-    /* A new notebook has no reading position. */
-  }
-  return { page: book.initialPage + 1 };
-}
-function Button({ label, children, ...props }: ComponentPropsWithoutRef<'button'> & { label: string }) {
+function ReaderIconButton({
+  label,
+  children,
+  ...props
+}: ComponentPropsWithoutRef<'button'> & { label: string }) {
   return (
-    <button type='button' className='rd-icon' title={label} aria-label={label} {...props}>
+    <Button variant='ghost' size='icon' type='button' title={label} aria-label={label} {...props}>
       {children}
-    </button>
+    </Button>
   );
 }
 function Reader({
@@ -91,19 +53,17 @@ function Reader({
   const root = useRef<HTMLElement>(null),
     stage = useRef<HTMLElement>(null),
     navigation = useRef<PageNavigation>(null);
-  const [book, setBook] = useState<RenderedDocument | null>(null),
-    [attempt, retry] = useState(0),
-    [error, setError] = useState('');
-  const [restored, setRestored] = useState<ReadingAnchor>();
-  const [page, setPage] = useState(1),
-    [draft, setDraft] = useState<string | null>(null);
+  const { book, page, setPage, restored, savePosition, error, setError, reload } = useReaderDocument(
+    library,
+    doc,
+  );
+  const [draft, setDraft] = useState<string | null>(null);
   const [rail, showRail] = useState(() => preference('thumbnails') === 'true');
   const [zoom, setZoom] = useState<Zoom>(() => {
     const z = preference('zoom');
     return z === 'width' || z === 'fit' ? z : scales.includes(Number(z)) ? Number(z) : 'fit';
   });
   const [full, setFull] = useState(false);
-  const key = 'position/' + library.head.vault + '/' + doc.id;
   const count = book?.pages.length ?? 0;
   const go = (n: number) => {
     if (count && Number.isFinite(n)) {
@@ -111,54 +71,17 @@ function Reader({
       navigation.current?.jump(Math.max(1, Math.min(count, Math.floor(n))));
     }
   };
-  const active = useCallback((n: number) => {
-    setPage(n);
-    setDraft(null);
-  }, []);
-  const savePosition = useCallback(
-    (anchor: ReadingAnchor) => {
-      if (!book) return;
-      const i = anchor.page - 1;
-      save(
-        key,
-        JSON.stringify({
-          ...anchor,
-          id: book.pages[i]?.id,
-          previous: book.pages[i - 1]?.id,
-          next: book.pages[i + 1]?.id,
-        }),
-      );
+  const active = useCallback(
+    (n: number) => {
+      setPage(n);
+      setDraft(null);
     },
-    [book, key],
+    [setPage],
   );
   useEffect(() => {
     document.title = doc.title;
     stage.current?.focus({ preventScroll: true });
   }, [doc.title]);
-  useEffect(() => {
-    const stop = new AbortController();
-    let opened: RenderedDocument | undefined;
-    void openDocument(library, doc, stop.signal)
-      .then((value) => {
-        opened = value;
-        if (stop.signal.aborted) {
-          value.close();
-          return;
-        }
-        const saved = position(key, value);
-        setPage(saved.page);
-        setRestored(saved.anchor);
-        setError('');
-        setBook(value);
-      })
-      .catch((e) => {
-        if (!stop.signal.aborted) setError(e instanceof Error ? e.message : 'Could not open this document.');
-      });
-    return () => {
-      stop.abort();
-      opened?.close();
-    };
-  }, [library, doc, key, attempt]);
   useEffect(() => {
     const change = () => setFull(document.fullscreenElement === root.current);
     document.addEventListener('fullscreenchange', change);
@@ -236,9 +159,9 @@ function Reader({
   return (
     <section className='rd-reader' id='viewer' ref={root} onKeyDown={keys}>
       <header className='rd-header'>
-        <Button label='Back to files' className='rd-icon rd-back' onClick={back}>
+        <ReaderIconButton label='Back to files' className='rd-back' onClick={back}>
           <ArrowLeft />
-        </Button>
+        </ReaderIconButton>
         <h1 className='rd-heading' title={doc.title}>
           {doc.title}
         </h1>
@@ -246,7 +169,7 @@ function Reader({
           <fieldset className='rd-toolbar' aria-label='Reading controls'>
             {count > 1 && (
               <div className='rd-control-group'>
-                <Button
+                <ReaderIconButton
                   label='Page thumbnails'
                   aria-pressed={rail}
                   onClick={() => {
@@ -255,10 +178,10 @@ function Reader({
                   }}
                 >
                   <PanelLeft />
-                </Button>
-                <Button label='Previous page' disabled={page === 1} onClick={() => go(page - 1)}>
+                </ReaderIconButton>
+                <ReaderIconButton label='Previous page' disabled={page === 1} onClick={() => go(page - 1)}>
                   <ChevronLeft />
-                </Button>
+                </ReaderIconButton>
                 <form
                   className='rd-pager'
                   onSubmit={(e) => {
@@ -282,9 +205,9 @@ function Reader({
                   />
                   <span>of {count}</span>
                 </form>
-                <Button label='Next page' disabled={page === count} onClick={() => go(page + 1)}>
+                <ReaderIconButton label='Next page' disabled={page === count} onClick={() => go(page + 1)}>
                   <ChevronRight />
-                </Button>
+                </ReaderIconButton>
               </div>
             )}
             <div className='rd-control-group'>
@@ -306,22 +229,22 @@ function Reader({
                 ))}
               </select>
               {document.fullscreenEnabled && (
-                <Button label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen}>
+                <ReaderIconButton label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen}>
                   <Maximize2 />
-                </Button>
+                </ReaderIconButton>
               )}
             </div>
           </fieldset>
         )}
         <div className='rd-actions'>
           {onExport ? (
-            <button className='rd-button' onClick={() => onExport(page)}>
+            <Button variant='outline' onClick={() => onExport(page)}>
               Export
-            </button>
+            </Button>
           ) : (
-            <button className='rd-button' onClick={() => download(doc, false)}>
+            <Button variant='outline' onClick={() => download(doc, false)}>
               Export .rmdoc
-            </button>
+            </Button>
           )}
         </div>
       </header>
@@ -368,15 +291,9 @@ function Reader({
                         : 'No pages listed in this document.')}
                 </output>
                 {error && (
-                  <button
-                    className='rd-button'
-                    onClick={() => {
-                      setError('');
-                      retry((n) => n + 1);
-                    }}
-                  >
+                  <Button variant='outline' onClick={reload}>
                     Try again
-                  </button>
+                  </Button>
                 )}
               </div>
             )}

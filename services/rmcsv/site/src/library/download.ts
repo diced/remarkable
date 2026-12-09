@@ -1,3 +1,12 @@
+export function fileStem(title: string) {
+  return (
+    title
+      .replace(/[^\p{L}\p{N}\s_()-]/gu, '_')
+      .trim()
+      .slice(0, 100) || 'notebook'
+  );
+}
+
 export function saveDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

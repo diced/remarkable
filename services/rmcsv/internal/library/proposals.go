@@ -124,19 +124,22 @@ func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[str
 	// Traverse from the local pin; independent valid signatures do not prove
 	// membership in the tablet's accepted history. Bound work per approval.
 	parent := o.Checkpoint
-	for depth := 0; !bytes.Equal(signature, parent.Signature); depth++ {
-		if depth == 128 || parent.Sequence <= 1 {
+	if !bytes.Equal(signature, parent.Signature) {
+		oldest := parent.Sequence - min(parent.Sequence-1, uint64(128))
+		for prior, err := range ancestors(ctx, &o.Access, parent, oldest, 1) {
+			if err != nil {
+				return nil, err
+			}
+			parent = prior
+			if bytes.Equal(signature, parent.Signature) {
+				break
+			}
+		}
+		if !bytes.Equal(signature, parent.Signature) {
 			return nil, fmt.Errorf("%w: proposal base is outside the recent signed history; resubmit from the current backup", ErrInvalidProposal)
 		}
-		previous, err := getHead(ctx, &o.Access, parent.Sequence-1)
-		if err != nil {
-			return nil, err
-		}
-		if previous == nil || previous.ID() != parent.Parent {
-			return nil, errors.New("signed proposal history diverges from the writer checkpoint")
-		}
-		parent = previous
 	}
+
 	m, err := loadManifest(ctx, &o.Access, parent)
 	if err != nil {
 		return nil, err

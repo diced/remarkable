@@ -1,0 +1,125 @@
+@import 'tailwindcss' source(none);
+@source '../';
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-selection: var(--selection);
+  --font-mono: var(--reader-mono);
+  --font-sans: var(--reader-sans);
+  --radius-md: var(--radius);
+}
+@font-face {
+  font-family: 'JetBrains Mono Variable';
+  src: url('@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 800;
+  font-display: swap;
+}
+@font-face {
+  font-family: 'Inter Variable';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+}
+:root {
+  --color-black-200: #606060;
+  --color-black-800: #131313;
+  --color-blue-50: #dee4f2;
+  --color-blue-200: #acbbdd;
+  --color-blue-300: #889dce;
+  --color-blue-600: #3a538d;
+  --color-blue-800: #1e2a48;
+  --color-blue-950: #090d16;
+  --font-jetbrains-mono: 'JetBrains Mono Variable';
+  --font-inter: 'Inter Variable';
+  --reader-mono: var(--font-jetbrains-mono), monospace;
+  --reader-sans: var(--font-inter), sans-serif;
+}
+html {
+  color-scheme: light;
+  --radius: 4px;
+  --background: #fff;
+  --destructive: #a22c35;
+  --card: #fff;
+  --foreground: var(--color-black-800);
+  --muted-foreground: var(--color-black-200);
+  --border: #d7dae0;
+  --accent: #f0f2f5;
+  --primary: var(--color-blue-600);
+  --primary-foreground: #fff;
+  --selection: var(--color-blue-50);
+}
+html.dark {
+  color-scheme: dark;
+  --background: #101216;
+  --destructive: #ffb5bc;
+  --card: #181b21;
+  --foreground: #f1f3f8;
+  --muted-foreground: #a7aebc;
+  --border: #333945;
+  --accent: #20252d;
+  --primary: var(--color-blue-300);
+  --primary-foreground: var(--color-blue-950);
+  --selection: var(--color-blue-800);
+}
+html {
+  --card-foreground: var(--foreground);
+  --popover: var(--card);
+  --popover-foreground: var(--foreground);
+  --secondary: var(--accent);
+  --secondary-foreground: var(--foreground);
+  --muted: var(--accent);
+  --accent-foreground: var(--foreground);
+  --input: var(--border);
+  --ring: var(--primary);
+  --mast-height: 48px;
+  --page-gutter: clamp(1rem, 2vw, 1.5rem);
+}
+@layer base {
+  html {
+    font-family: var(--reader-mono);
+  }
+  body {
+    min-width: 280px;
+    background: var(--background);
+    color: var(--foreground);
+  }
+  button:enabled,
+  select,
+  summary {
+    cursor: pointer;
+  }
+  :focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  ::selection {
+    background: var(--color-blue-200);
+    color: var(--color-blue-950);
+  }
+  button,
+  a,
+  select,
+  summary {
+    -webkit-tap-highlight-color: transparent;
+  }
+}

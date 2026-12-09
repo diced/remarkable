@@ -45,12 +45,17 @@ func (s *Store) readBatch(w http.ResponseWriter, r *http.Request, vault, path st
 			respondError(w, err)
 			return
 		}
-		_, err = io.CopyN(&out, f, size)
+		// Each open file has a bounded, known size. Read directly into the
+		// response, avoiding a streaming buffer per object.
+		out.Grow(int(size))
+		chunk := out.AvailableBuffer()[:size]
+		_, err = io.ReadFull(f, chunk)
 		f.Close()
 		if err != nil {
 			respondError(w, err)
 			return
 		}
+		out.Write(chunk)
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.Itoa(out.Len()))

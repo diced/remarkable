@@ -15,7 +15,10 @@ const encoder = new TextEncoder();
 
 type FileEntry = { path: string; dir: false; size: number; hash: string; chunks: string[] };
 type Entry = FileEntry | { path: string; dir: true };
-type Metadata = Pick<LibraryDocument, 'title' | 'parent' | 'modified' | 'pinned' | 'trash'> & {
+type Metadata = Pick<
+  LibraryDocument,
+  'title' | 'parent' | 'modified' | 'pinned' | 'trash' | 'lastOpenedPage'
+> & {
   isFolder: boolean;
 };
 type CachedMetadata = { chunk: string | undefined; hash: string; size: number; value: Metadata };
@@ -271,6 +274,12 @@ async function readMetadata(
       ? Number(rawTime)
       : Date.parse(typeof rawTime === 'string' ? rawTime : '');
   return {
+    lastOpenedPage:
+      m.lastOpenedPage == null
+        ? undefined
+        : typeof m.lastOpenedPage === 'number' || typeof m.lastOpenedPage === 'string'
+          ? Number(m.lastOpenedPage)
+          : 0,
     isFolder: m.type === 'CollectionType',
     title: m.visibleName,
     parent: m.parent || '',

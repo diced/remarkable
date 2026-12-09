@@ -1,5 +1,6 @@
+import { earlierRevisions, get, metadataBatch, metadataBatchSize } from './relayReads';
 import { verifyHead, openObject, sha256Hex } from '../protocol/crypto';
-import { fetchRelay, parseJSON, readBytes, relayURL } from '../protocol/transport';
+import { parseJSON } from '../protocol/transport';
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
 import type { SignedLibrary, LibraryDocument } from './types';
@@ -88,50 +89,34 @@ function entriesFor(m: unknown, access: Access) {
   return entries;
 }
 
-async function get(access: Access, suffix: string, limit: number, signal?: AbortSignal) {
-  const base = relayURL(access.url) + '/v2/vaults/' + access.vault;
-  const r = await fetchRelay(base + suffix, access.readToken, {}, signal);
-  if (!r.ok)
-    throw Error('The storage server could not supply the library. Your last trusted revision is preserved.');
-  return readBytes(r, limit);
-}
-
 async function authenticatedHead(
   access: Access,
   signal?: AbortSignal,
   knownHead?: SignedHead,
 ): Promise<SignedHead> {
-  const readHead = async (path: string, sequence?: number) => {
-    const head = readSignedHead(parseJSON(await get(access, path, 8192, signal)));
-    const id = await verifyHead(head, access.vault);
-    if (sequence && head.sequence !== sequence) throw Error('Invalid revision number.');
-    return { head, id };
-  };
-  const tip = knownHead
-    ? { head: knownHead, id: await verifyHead(knownHead, access.vault) }
-    : await readHead('/head');
+  const head = knownHead ?? readSignedHead(parseJSON(await get(access, '/head', 8192, signal)));
+  const tip = { head, id: await verifyHead(head, access.vault) };
   const pin = access.checkpoint,
     pinID = await verifyHead(pin, access.vault);
   const floor = access.grantFloor,
     floorID = floor && (await verifyHead(floor, access.vault));
   if (tip.head.sequence < pin.sequence || (floor && tip.head.sequence < floor.sequence))
     throw Error('Storage returned an older library.');
-  let cursor = tip;
-  while (true) {
-    if (floor && cursor.head.sequence === floor.sequence && cursor.id !== floorID)
+  function checkFloor(sequence: number, id: string) {
+    if (floor?.sequence === sequence && id !== floorID)
       throw Error('Library disagrees with the tablet approval.');
-    if (cursor.head.sequence === pin.sequence) {
-      if (cursor.id !== pinID) throw Error('Library disagrees with your last trusted revision.');
-      return tip.head;
-    }
-    if (cursor.head.sequence === pin.sequence + 1) {
-      if (cursor.head.parent !== pinID) throw Error('Library revision history diverged.');
-      return tip.head;
-    }
-    const parent = await readHead('/revisions/' + (cursor.head.sequence - 1), cursor.head.sequence - 1);
+  }
+  checkFloor(pin.sequence, pinID);
+  checkFloor(tip.head.sequence, tip.id);
+  let cursor = tip;
+  for await (const parent of earlierRevisions(access, tip.head.sequence - 1, pin.sequence + 1, signal)) {
     if (parent.id !== cursor.head.parent) throw Error('Library revision history diverged.');
+    checkFloor(parent.head.sequence, parent.id);
     cursor = parent;
   }
+  if ((cursor.head.sequence === pin.sequence ? cursor.id : cursor.head.parent) !== pinID)
+    throw Error('Library disagrees with your last trusted revision.');
+  return tip.head;
 }
 
 // Link a verified tablet grant to the history already trusted by this browser.
@@ -187,10 +172,11 @@ async function object(
   kind: 'chunk' | 'manifest',
   epoch: number,
   signal?: AbortSignal,
+  cached?: Uint8Array<ArrayBuffer>,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (!idRE.test(id)) throw Error('Invalid encrypted object address.');
   const limit = kind === 'chunk' ? chunkSize + 8192 : 16 * chunkSize + 8192;
-  const b = await get(access, '/objects/' + id, limit, signal);
+  const b = cached ?? (await get(access, '/objects/' + id, limit, signal));
   if ((await sha256Hex(b)) !== id) throw Error('Encrypted object failed verification.');
   try {
     return await openObject(access, kind, b, epoch);
@@ -204,11 +190,24 @@ async function object(
   }
 }
 
-async function fileBytes(access: Access, epoch: number, e: FileEntry, signal?: AbortSignal) {
+async function fileBytes(
+  access: Access,
+  epoch: number,
+  e: FileEntry,
+  signal?: AbortSignal,
+  chunks?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
+) {
   signal?.throwIfAborted();
   if (e.size > maxExport) throw Error('Browser downloads support up to 256 MiB per document.');
   const readChunk = async (index: number) => {
-    const content = await object(access, e.chunks[index], 'chunk', epoch, signal);
+    const content = await object(
+      access,
+      e.chunks[index],
+      'chunk',
+      epoch,
+      signal,
+      chunks?.get(e.chunks[index]),
+    );
     if (content.length !== Math.min(chunkSize, e.size - index * chunkSize)) {
       content.fill(0);
       throw Error('Invalid document chunk length.');
@@ -250,8 +249,9 @@ async function readMetadata(
   epoch: number,
   entry: FileEntry,
   signal?: AbortSignal,
+  chunks?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
 ): Promise<Metadata> {
-  const bytes = await fileBytes(access, epoch, entry, signal);
+  const bytes = await fileBytes(access, epoch, entry, signal, chunks);
   let m: unknown;
   try {
     m = parseJSON(bytes);
@@ -296,34 +296,42 @@ async function loadDocuments(
   );
   const docs = new Map<string, LibraryDocument>();
   const verifiedMetadata = new Map<string, CachedMetadata>();
-  for (let i = 0; i < metadata.length; i += 4) {
-    await Promise.all(
-      metadata.slice(i, i + 4).map(async (e) => {
-        if (e.dir || e.size > chunkSize) throw Error('Invalid native metadata file.');
-        const id = e.path.slice(0, -9);
-        let record = previousMetadata?.get(id);
-        // Each metadata file fits in one chunk. Only reuse the exact verified
-        // object and digest under this login. Folder state is rebuilt every time.
-        if (!record || record.chunk !== e.chunks[0] || record.hash !== e.hash || record.size !== e.size) {
-          record = {
+  function add(id: string, record: CachedMetadata) {
+    verifiedMetadata.set(id, record);
+    const { isFolder, title, ...fields } = record.value;
+    const kind = isFolder
+      ? 'folder'
+      : entries.has(id + '.epub')
+        ? 'epub'
+        : entries.has(id + '.pdf')
+          ? 'pdf'
+          : 'notebook';
+    docs.set(id, { id, title: title || id, kind, ...fields, folder: '' });
+  }
+  const missing: FileEntry[] = [];
+  for (const e of metadata) {
+    if (e.dir || e.size > chunkSize) throw Error('Invalid native metadata file.');
+    const id = e.path.slice(0, -9);
+    const record = previousMetadata?.get(id);
+    if (record && record.chunk === e.chunks[0] && record.hash === e.hash && record.size === e.size)
+      add(id, record);
+    else missing.push(e);
+  }
+  for (let i = 0; i < missing.length; i += metadataBatchSize) {
+    const files = missing.slice(i, i + metadataBatchSize);
+    const chunks = await metadataBatch(access, files, signal);
+    for (let n = 0; n < files.length; n += 4) {
+      await Promise.all(
+        files.slice(n, n + 4).map(async (e) => {
+          add(e.path.slice(0, -9), {
             chunk: e.chunks[0],
             hash: e.hash,
             size: e.size,
-            value: await readMetadata(access, epoch, e, signal),
-          };
-        }
-        verifiedMetadata.set(id, record);
-        const { isFolder, title, ...fields } = record.value;
-        const kind = isFolder
-          ? 'folder'
-          : entries.has(id + '.epub')
-            ? 'epub'
-            : entries.has(id + '.pdf')
-              ? 'pdf'
-              : 'notebook';
-        docs.set(id, { id, title: title || id, kind, ...fields, folder: '' });
-      }),
-    );
+            value: await readMetadata(access, epoch, e, signal, chunks),
+          });
+        }),
+      );
+    }
   }
   for (const doc of docs.values()) {
     const names: string[] = [];

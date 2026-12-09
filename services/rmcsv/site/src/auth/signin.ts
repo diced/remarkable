@@ -1,7 +1,8 @@
 import type { Access, Grant, Identity } from '../protocol/types';
-import { readGrant, readSignedHead } from '../protocol/types';
+import { readGrant } from '../protocol/types';
 import type { PasskeyLogin } from './passkey';
 import { openGrant, decodeLoginKey, portableIdentity, verifyHead } from '../protocol/crypto';
+import { earlierRevisions } from '../library/relayReads';
 import { renewAccess } from '../library/library';
 import { fetchRelay, parseJSON, readBytes, relayURL } from '../protocol/transport';
 
@@ -32,15 +33,11 @@ export async function signIn(
     throw Error('Storage returned an approval older than your saved sign-in.');
   let cursor = fresh.checkpoint,
     id = await verifyHead(cursor, vault);
-  while (cursor.sequence > sequence) {
-    const next = cursor.sequence - 1;
-    const rev = await fetchRelay(base + '/revisions/' + next, fresh.readToken, {}, signal);
-    if (!rev.ok) throw Error('The saved library revision is unavailable.');
-    const parent = readSignedHead(parseJSON(await readBytes(rev, 8192)));
-    id = await verifyHead(parent, vault);
-    if (parent.sequence !== next || cursor.parent !== id)
+  for await (const parent of earlierRevisions(fresh, cursor.sequence - 1, sequence, signal)) {
+    if (cursor.parent !== parent.id)
       throw Error('The signed approval disagrees with the saved revision history.');
-    cursor = parent;
+    cursor = parent.head;
+    id = parent.id;
   }
   if (id !== headID) throw Error('The signed approval disagrees with your saved sign-in.');
   const access = await renewAccess(fresh, previous, signal);

@@ -9,6 +9,9 @@ const utf8 = new TextEncoder();
 const text = new TextDecoder('utf-8', { fatal: true });
 const maxPlaintext = 16 * 1024 * 1024;
 const padding = 4096;
+export function ciphertextSize(size: number) {
+  return 32 + 12 + 16 + Math.ceil((size + 4) / padding) * padding;
+}
 
 function check(ok: unknown, message: string): asserts ok {
   if (!ok) throw new Error(message);

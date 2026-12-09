@@ -109,11 +109,16 @@ func browserRoute(method string, u *url.URL) bool {
 		return method == http.MethodGet && (len(p) == 5 || len(p) == 6)
 	case len(p) == 5 && (p[4] == "head" || p[4] == "passphrase"):
 		return method == http.MethodGet
+	case len(p) == 6 && p[4] == "object-batch":
+		return method == http.MethodGet && batchObjectIDs(p[5]) != nil
 	case len(p) == 6 && (p[4] == "objects" || p[4] == "readers"):
 		return method == http.MethodGet && validHexID(p[5])
 	case len(p) == 6 && p[4] == "proposals":
 		return (method == http.MethodGet && p[5] == "index") || (validHexID(p[5]) && (method == http.MethodPut || method == http.MethodGet || method == http.MethodDelete))
 	case len(p) == 6 && p[4] == "revisions":
+		if _, _, ok := revisionRange(p[5]); ok {
+			return method == http.MethodGet
+		}
 		n, err := strconv.ParseUint(p[5], 10, 64)
 		return method == http.MethodGet && err == nil && n > 0 && p[5] == strconv.FormatUint(n, 10)
 	case len(p) == 7 && p[4] == "links" && validHexID(p[5]):

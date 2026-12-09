@@ -8,7 +8,6 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"syscall"
@@ -165,24 +164,25 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case len(parts) == 6 && parts[4] == "object-batch":
+		if write {
+			methodError(w, "GET")
+			return
+		}
+		s.readBatch(w, r, id, parts[5])
 	case len(parts) == 6 && parts[4] == "objects" && validHexID(parts[5]):
 		if write {
 			s.upload(w, r, id, parts[5])
 			return
 		}
-		f, err := os.Open(s.objectPath(id, parts[5]))
+		f, size, err := s.openObject(id, parts[5], MaxObject)
 		if err != nil {
 			respondError(w, err)
 			return
 		}
 		defer f.Close()
-		info, err := f.Stat()
-		if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxObject {
-			respondError(w, errDamaged)
-			return
-		}
 		w.Header().Set("Content-Type", "application/octet-stream")
-		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		w.Header().Set("Content-Length", strconv.FormatInt(size, 10))
 		_, _ = io.Copy(w, f)
 	case len(parts) == 5 && parts[4] == "head":
 		if write {
@@ -203,6 +203,10 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case len(parts) == 6 && parts[4] == "revisions":
 		if write {
 			methodError(w, "GET")
+			return
+		}
+		if first, last, ok := revisionRange(parts[5]); ok {
+			s.readRevisions(w, r, id, first, last)
 			return
 		}
 		n, err := strconv.ParseUint(parts[5], 10, 64)

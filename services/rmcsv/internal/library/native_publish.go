@@ -93,17 +93,28 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 	if err = next.validate(); err != nil {
 		return err
 	}
-	if err = checkNativeDescriptors(have, func(name string, dst any) error {
-		e := entries[name]
-		if e.Size <= 0 || e.Size > 32<<20 {
-			return errors.New("missing or oversized native descriptor")
+	batchSupported := true
+	if err = checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
+		var batch map[string][]byte
+		if batchSupported {
+			var err error
+			batch, batchSupported, err = descriptorBatch(ctx, &o.Access, entries, names)
+			if err != nil {
+				return nil, err
+			}
 		}
-		var raw bytes.Buffer
-		if err := streamFile(ctx, &o.Access, o.Key, e, &raw); err != nil {
-			return err
-		}
-		defer clear(raw.Bytes())
-		return json.Unmarshal(raw.Bytes(), dst)
+		return descriptorTypes(names, content, func(name string, dst any) error {
+			e := entries[name]
+			if e.Size <= 0 || e.Size > 32<<20 {
+				return errors.New("missing or oversized native descriptor")
+			}
+			var raw bytes.Buffer
+			if err := streamFileChunks(ctx, &o.Access, o.Key, e, &raw, batch); err != nil {
+				return err
+			}
+			defer clear(raw.Bytes())
+			return json.Unmarshal(raw.Bytes(), dst)
+		})
 	}); err != nil {
 		if !errors.Is(err, errNoNativeDocuments) {
 			return err

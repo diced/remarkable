@@ -16,6 +16,7 @@ import (
 	"strings"
 
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 type sourceItem struct {
@@ -103,46 +104,78 @@ func checkNative(root *os.Root, items []sourceItem) error {
 		}
 		return nil
 	}
-	return checkNativeDescriptors(have, readDescriptor)
+	return checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
+		return descriptorTypes(names, content, readDescriptor)
+	})
 }
 
 var errNoNativeDocuments = errors.New("source has no complete native document; publication is on hold")
 
-func checkNativeDescriptors(have map[string]int64, readDescriptor func(string, any) error) error {
-	documents := 0
-	for name := range have {
-		if strings.Contains(name, "/") || !strings.HasSuffix(name, ".metadata") {
-			continue
-		}
-		base := strings.TrimSuffix(name, ".metadata")
-		var meta struct {
-			Type string `json:"type"`
-		}
-		if err := readDescriptor(name, &meta); err != nil {
-			return err
-		}
-		if meta.Type == "CollectionType" {
-			continue
-		}
-		if meta.Type != "DocumentType" || have[base+".content"] <= 0 {
-			return errors.New("incomplete or unsupported native document")
-		}
-		var content struct {
-			FileType string `json:"fileType"`
-		}
-		if err := readDescriptor(base+".content", &content); err != nil {
-			return err
-		}
-		switch content.FileType {
-		case "pdf", "epub":
-			if have[base+"."+content.FileType] <= 0 {
-				return errors.New("source is missing an original PDF or EPUB")
+// Only these two fields are needed, even for large native page descriptors.
+func descriptorTypes(names []string, content bool, read func(string, any) error) ([]string, error) {
+	types := make([]string, len(names))
+	for i, name := range names {
+		if content {
+			var desc struct {
+				FileType string `json:"fileType"`
 			}
-		case "", "notebook":
-		default:
-			return errors.New("unrecognized native document format")
+			if err := read(name, &desc); err != nil {
+				return nil, err
+			}
+			types[i] = desc.FileType
+		} else {
+			var meta struct {
+				Type string `json:"type"`
+			}
+			if err := read(name, &meta); err != nil {
+				return nil, err
+			}
+			types[i] = meta.Type
 		}
-		documents++
+	}
+	return types, nil
+}
+
+func checkNativeDescriptors(have map[string]int64, readTypes func([]string, bool) ([]string, error)) error {
+	var metadata []string
+	for name := range have {
+		if !strings.Contains(name, "/") && strings.HasSuffix(name, ".metadata") {
+			metadata = append(metadata, name)
+		}
+	}
+	documents := 0
+	for batch := range slices.Chunk(metadata, wire.MaxBatchObjects) {
+		kinds, err := readTypes(batch, false)
+		if err != nil {
+			return err
+		}
+		var contents []string
+		for i, kind := range kinds {
+			if kind == "CollectionType" {
+				continue
+			}
+			name := strings.TrimSuffix(batch[i], ".metadata") + ".content"
+			if kind != "DocumentType" || have[name] <= 0 {
+				return errors.New("incomplete or unsupported native document")
+			}
+			contents = append(contents, name)
+		}
+		formats, err := readTypes(contents, true)
+		if err != nil {
+			return err
+		}
+		for i, format := range formats {
+			switch format {
+			case "pdf", "epub":
+				if have[strings.TrimSuffix(contents[i], ".content")+"."+format] <= 0 {
+					return errors.New("source is missing an original PDF or EPUB")
+				}
+			case "", "notebook":
+			default:
+				return errors.New("unrecognized native document format")
+			}
+		}
+		documents += len(contents)
 	}
 	if documents == 0 {
 		return errNoNativeDocuments

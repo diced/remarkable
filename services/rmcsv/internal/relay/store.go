@@ -306,6 +306,19 @@ func (s *Store) register(id string, c credentials) error {
 	return syncDir(base)
 }
 
+func (s *Store) openObject(id, hash string, limit int64) (*os.File, int64, error) {
+	f, err := os.Open(s.objectPath(id, hash))
+	if err != nil {
+		return nil, 0, err
+	}
+	st, err := f.Stat()
+	if err != nil || !st.Mode().IsRegular() || st.Size() <= 0 || st.Size() > limit {
+		f.Close()
+		return nil, 0, errDamaged
+	}
+	return f, st.Size(), nil
+}
+
 func (s *Store) objectPath(id, hash string) string {
 	return filepath.Join(s.vaultDir(id), "objects", hash[:2], hash[2:])
 }

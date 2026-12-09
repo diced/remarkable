@@ -139,13 +139,25 @@ func restoreFile(ctx context.Context, a *vault.Access, key []byte, r *os.Root, n
 }
 
 func streamFile(ctx context.Context, a *vault.Access, key []byte, e entry, out io.Writer) error {
+	return streamFileChunks(ctx, a, key, e, out, nil)
+}
+
+// Batch reads take the same checksum, decryption and length path as single GETs.
+func streamFileChunks(ctx context.Context, a *vault.Access, key []byte, e entry, out io.Writer, batch map[string][]byte) error {
 	sum := sha256.New()
 	remaining := e.Size
 	for _, id := range e.Chunks {
 		size := int(min(int64(chunkSize), remaining))
-		encrypted, err := getObject(ctx, a, id, vault.CiphertextSize(size))
-		if err != nil {
+		if err := ctx.Err(); err != nil {
 			return err
+		}
+		encrypted, ok := batch[id]
+		if !ok {
+			var err error
+			encrypted, err = getObject(ctx, a, id, vault.CiphertextSize(size))
+			if err != nil {
+				return err
+			}
 		}
 		plain, err := vault.Open(key, "chunk", encrypted)
 		if err != nil {

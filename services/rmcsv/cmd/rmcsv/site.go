@@ -9,9 +9,13 @@ import (
 	"net/url"
 	"os"
 	"path"
+	"regexp"
 	"strconv"
 	"strings"
 )
+
+// Vite changes these public asset URLs whenever their contents change.
+var versionedAsset = regexp.MustCompile(`^assets/[^/]+-[A-Za-z0-9_-]{8}\.(js|mjs|css|woff2)$`)
 
 func newSiteHandler(api http.Handler, root, target string) (http.Handler, error) {
 	connect := "'self'"
@@ -81,6 +85,9 @@ func newSiteHandler(api http.Handler, root, target string) (http.Handler, error)
 		if err != nil || !info.Mode().IsRegular() {
 			http.NotFound(w, r)
 			return
+		}
+		if versionedAsset.MatchString(name) {
+			h.Set("Cache-Control", "public, max-age=31536000, immutable")
 		}
 		h.Set("Content-Type", contentType)
 		http.ServeContent(w, r, name, info.ModTime(), f)

@@ -285,24 +285,6 @@
   height: calc(100dvh - var(--mast-height));
   --export-gutter: var(--page-gutter);
 }
-.tools-heading {
-  display: flex;
-  align-items: center;
-  gap: 1rem;
-  padding: 0.6rem var(--page-gutter);
-  border-bottom: 1px solid var(--line);
-}
-.tools-heading h1 {
-  font: 600 1.12rem var(--font-sans);
-  white-space: nowrap;
-}
-.tools-heading span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  color: var(--muted);
-  font-size: 0.85rem;
-}
 .tools-notice {
   padding: 1rem var(--page-gutter);
 }

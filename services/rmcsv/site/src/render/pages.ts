@@ -12,6 +12,8 @@ export interface Artwork {
   height: number;
   warnings: string[];
   documentVisible: boolean;
+  sourceX: number;
+  sourceY: number;
 }
 export interface PaintedPage {
   canvas: HTMLCanvasElement;
@@ -197,6 +199,7 @@ export async function openDocument(
       try {
         s.throwIfAborted();
         const drawing = await renderNativeScene(bytes, {
+          sourcePage: page.sourcePage !== null,
           width: w,
           height: h,
           signal: s,
@@ -243,8 +246,8 @@ export async function openDocument(
       const native = await readNative(page, w, h, s);
       s.throwIfAborted();
       const warnings = [...(native?.warnings ?? [])];
-      const width = Math.max(w, native?.width ?? 0),
-        height = Math.max(h, native?.height ?? 0);
+      const width = native?.width ?? w,
+        height = native?.height ?? h;
       let pattern = '';
       if (
         native?.backgroundVisible !== false &&
@@ -263,18 +266,16 @@ export async function openDocument(
       }
       const ink =
         native && !onlyBackground ? (await native.blob.text()).replace(/^\s*<\?xml[^>]*>\s*/, '') : '';
-      const centeredInk =
-        native && ink && native.width < width
-          ? `<g transform="translate(${(width - native.width) / 2} 0)">${ink}</g>`
-          : ink;
       s.throwIfAborted();
       return {
+        sourceX: (native?.offsetX ?? 0) * pointsPerUnit,
+        sourceY: (native?.offsetY ?? 0) * pointsPerUnit,
         documentVisible: native?.documentVisible ?? true,
         width: width * pointsPerUnit,
         height: height * pointsPerUnit,
         warnings,
         hasMarks: native?.hasMarks ?? false,
-        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width * pointsPerUnit}" height="${height * pointsPerUnit}" viewBox="0 0 ${width} ${height}">${source ? '' : '<rect width="100%" height="100%" fill="white"/>'}${pattern}${centeredInk}</svg>`,
+        svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${width * pointsPerUnit}" height="${height * pointsPerUnit}" viewBox="0 0 ${width} ${height}">${source ? '' : '<rect width="100%" height="100%" fill="white"/>'}${pattern}${ink}</svg>`,
       };
     }
     async function preview(page: Page, s: AbortSignal) {
@@ -340,27 +341,20 @@ export async function openDocument(
           const art = await artwork(index, s, source, options.backgroundOnly);
           canvas = surface(art.width, art.height, targetWidth);
           if (source && art.documentVisible && !options.overlayOnly) {
-            const natural = source.getViewport({ scale: 1 }),
-              scale = canvas.width / art.width;
-            const viewport = source.getViewport({ scale });
-            const ctx = canvas.getContext('2d')!;
-            ctx.fillStyle = 'white';
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
-            // PDF.js honors the source CropBox and Rotate. Keep the original horizontally centered on extended sheets.
-            const bg = surface(natural.width, natural.height, natural.width * scale);
+            const scale = canvas.width / art.width;
+            // PDF.js paints the original CropBox at the actual zoom and device pixel ratio.
             const task = source.render({
-              canvas: bg,
-              viewport: source.getViewport({ scale: bg.width / natural.width }),
+              canvas,
+              viewport: source.getViewport({ scale }),
+              transform: [1, 0, 0, 1, art.sourceX * scale, art.sourceY * scale],
             });
             const cancel = () => task.cancel();
             s.addEventListener('abort', cancel, { once: true });
             try {
               await task.promise;
               s.throwIfAborted();
-              ctx.drawImage(bg, (canvas.width - viewport.width) / 2, 0, viewport.width, viewport.height);
             } finally {
               s.removeEventListener('abort', cancel);
-              bg.width = 0;
             }
           }
           if (!options.overlayOnly && (!source || !art.documentVisible)) {
@@ -368,8 +362,28 @@ export async function openDocument(
             ctx.fillStyle = 'white';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
           }
-          if (!source || !options.backgroundOnly)
-            await drawBlob(canvas, new Blob([art.svg], { type: 'image/svg+xml' }), s);
+          if (!source || !options.backgroundOnly) {
+            // Set the intrinsic SVG raster size before decode. Its viewBox stays in pen coordinates.
+            let svg = art.svg;
+            // An SVG image blends within its own surface. Include the PDF backdrop when it participates in a highlight.
+            if (
+              source &&
+              art.documentVisible &&
+              !options.overlayOnly &&
+              svg.includes('style="mix-blend-mode:darken"')
+            ) {
+              const url = canvas.toDataURL('image/png');
+              svg = svg.replace(
+                /^(<svg[^>]*>)/,
+                '$1<image width="100%" height="100%" preserveAspectRatio="none" href="' + url + '"/>',
+              );
+            }
+            svg = svg.replace(
+              /^(<svg [^>]*?)width="[^"]+" height="[^"]+"/,
+              '$1width="' + canvas.width + '" height="' + canvas.height + '"',
+            );
+            await drawBlob(canvas, new Blob([svg], { type: 'image/svg+xml' }), s);
+          }
           return { canvas, width: art.width, height: art.height, warnings: art.warnings };
         } catch (error) {
           if (canvas) canvas.width = 0;

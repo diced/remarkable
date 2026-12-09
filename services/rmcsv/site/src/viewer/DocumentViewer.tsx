@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { Icon } from '../components/Icon';
+import { ArrowLeft, ChevronLeft, ChevronRight, PanelLeft, Maximize2 } from 'lucide-react';
 import type { Download, Library, LibraryDocument } from '../library/types';
 import { openDocument, type Page, type RenderedDocument } from '../render/pages';
 import ContinuousPages, { type PageNavigation } from './ContinuousPages';
@@ -237,7 +237,7 @@ function Reader({
     <section className='rd-reader' id='viewer' ref={root} onKeyDown={keys}>
       <header className='rd-header'>
         <Button label='Back to files' className='rd-icon rd-back' onClick={back}>
-          <Icon name='chevron-left' />
+          <ArrowLeft />
         </Button>
         <h1 className='rd-heading' title={doc.title}>
           {doc.title}
@@ -245,7 +245,7 @@ function Reader({
         {book && count > 0 && (
           <fieldset className='rd-toolbar' aria-label='Reading controls'>
             {count > 1 && (
-              <>
+              <div className='rd-control-group'>
                 <Button
                   label='Page thumbnails'
                   aria-pressed={rail}
@@ -254,13 +254,10 @@ function Reader({
                     showRail(!rail);
                   }}
                 >
-                  <svg viewBox='0 0 24 24' aria-hidden='true'>
-                    <rect x='3' y='3' width='18' height='18' rx='2' />
-                    <path d='M9 3v18' />
-                  </svg>
+                  <PanelLeft />
                 </Button>
                 <Button label='Previous page' disabled={page === 1} onClick={() => go(page - 1)}>
-                  <Icon name='chevron-left' />
+                  <ChevronLeft />
                 </Button>
                 <form
                   className='rd-pager'
@@ -286,34 +283,34 @@ function Reader({
                   <span>of {count}</span>
                 </form>
                 <Button label='Next page' disabled={page === count} onClick={() => go(page + 1)}>
-                  <Icon name='chevron-right' />
+                  <ChevronRight />
                 </Button>
-              </>
+              </div>
             )}
-            {renderCollection?.(book.pages, page - 1)}
-            <select
-              aria-label='Zoom'
-              value={zoom}
-              onChange={(e) => {
-                const v = e.currentTarget.value;
-                changeZoom(v === 'fit' || v === 'width' ? v : Number(v));
-              }}
-            >
-              <option value='fit'>Fit page</option>
-              <option value='width'>Fit width</option>
-              {scales.map((s) => (
-                <option key={s} value={s}>
-                  {s * 100}%
-                </option>
-              ))}
-            </select>
-            {document.fullscreenEnabled && (
-              <Button label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen}>
-                <svg viewBox='0 0 24 24' aria-hidden='true'>
-                  <path d='M8 3H3v5m13-5h5v5M3 16v5h5m13-5v5h-5' />
-                </svg>
-              </Button>
-            )}
+            <div className='rd-control-group'>
+              {renderCollection?.(book.pages, page - 1)}
+              <select
+                aria-label='Zoom'
+                value={zoom}
+                onChange={(e) => {
+                  const v = e.currentTarget.value;
+                  changeZoom(v === 'fit' || v === 'width' ? v : Number(v));
+                }}
+              >
+                <option value='fit'>Fit page</option>
+                <option value='width'>Fit width</option>
+                {scales.map((s) => (
+                  <option key={s} value={s}>
+                    {s * 100}%
+                  </option>
+                ))}
+              </select>
+              {document.fullscreenEnabled && (
+                <Button label={full ? 'Exit fullscreen' : 'Fullscreen'} onClick={fullscreen}>
+                  <Maximize2 />
+                </Button>
+              )}
+            </div>
           </fieldset>
         )}
         <div className='rd-actions'>

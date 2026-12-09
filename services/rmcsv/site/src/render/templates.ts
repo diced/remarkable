@@ -127,7 +127,7 @@ export function templateSVG(model: unknown, width: number, height: number): stri
         const d = item.data.map((v) => (typeof v === 'string' && /^[MLCZ]$/.test(v) ? v : get(v))).join(' ');
         const fill = color(item.fillColor, 'none');
         out.push(
-          `<path transform="translate(${ox} ${oy})" d="${d}" stroke="${color(item.strokeColor, fill === 'none' ? '#808080' : 'none')}" stroke-width="${get(item.strokeWidth, 2)}" fill="${fill}"/>`,
+          `<path transform="translate(${ox} ${oy})" d="${d}" stroke="${color(item.strokeColor, item.strokeWidth !== undefined ? 'black' : fill === 'none' ? '#c0c0c0' : 'none')}" stroke-width="${get(item.strokeWidth, 0.5)}" fill="${fill}"/>`,
         );
       } else if (item.type === 'text') {
         if (!isRecord(item.position) || typeof item.text !== 'string' || item.text.length > 256)

@@ -4,7 +4,7 @@ import { dirname, join } from 'node:path';
 import type { Plugin } from 'vite';
 
 // The package's default ESM entry imports Node's PNG/JPEG encoders. Its published
-// browser distribution contains exactly the scene parser and SVG renderer we use.
+// browser distribution contains exactly the scene parser we use.
 export function nativeRenderer(): Plugin {
   const require = createRequire(import.meta.url);
   const browser = join(dirname(require.resolve('remarkable-rm')), 'index.global.js');
@@ -18,7 +18,7 @@ export function nativeRenderer(): Plugin {
     load(source) {
       if (source !== id) return;
       const bundle = readFileSync(browser, 'utf8').replace(/^\/\/# sourceMappingURL=.*$/m, '');
-      return bundle + '\nexport const { parse, renderToSvg } = RemarkableRM;\n';
+      return bundle + '\nexport const { parse } = RemarkableRM;\n';
     },
   };
 }

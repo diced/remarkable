@@ -41,7 +41,7 @@ export default defineConfig(({ command, isPreview }) => {
       },
     ],
     // The HPKE package also supports Node. Its fallback must use browser WebCrypto here.
-    worker: { plugins: () => [nativeRenderer()] },
+    worker: { format: 'es', plugins: () => [nativeRenderer()] },
     optimizeDeps: { exclude: ['remarkable-rm'] },
     resolve: {
       alias: [

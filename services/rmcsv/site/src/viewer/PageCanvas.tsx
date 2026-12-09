@@ -94,11 +94,13 @@ export function PageThumbnail({
   number,
   queue,
   priority = 0,
+  detailWidth,
 }: {
   book: RenderedDocument;
   number: number;
   queue: PageRenderQueue;
   priority?: number;
+  detailWidth?: number;
 }) {
   const [src, setSrc] = useState('');
   useEffect(() => {
@@ -106,7 +108,17 @@ export function PageThumbnail({
     let url = '';
     const work = queue.request(priority, async () => {
       try {
-        const blob = await book.thumbnail(number - 1, stop.signal);
+        let blob: Blob;
+        if (detailWidth) {
+          const { canvas } = await book.render(number - 1, detailWidth, stop.signal);
+          try {
+            blob = await new Promise<Blob>((resolve, reject) =>
+              canvas.toBlob((b) => (b ? resolve(b) : reject(Error('Preview unavailable.')))),
+            );
+          } finally {
+            canvas.width = 0;
+          }
+        } else blob = await book.thumbnail(number - 1, stop.signal);
         if (stop.signal.aborted) return;
         url = URL.createObjectURL(blob);
         setSrc(url);
@@ -119,6 +131,6 @@ export function PageThumbnail({
       work.cancel();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [book, number, queue, priority]);
+  }, [book, number, queue, priority, detailWidth]);
   return <span className='rd-thumb-image'>{src && <img alt='' src={src} />}</span>;
 }

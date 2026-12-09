@@ -4,9 +4,12 @@ export interface NativeSceneOptions {
   signal?: AbortSignal;
   width?: number;
   height?: number;
+  sourcePage?: boolean;
   loadImage?: (filename: string, signal?: AbortSignal) => Promise<Blob | null>;
 }
 export interface NativeScene {
+  offsetX: number;
+  offsetY: number;
   blob: Blob;
   width: number;
   height: number;
@@ -17,7 +20,10 @@ export interface NativeScene {
 }
 const waiting = new Set<() => void>();
 let running = 0;
-async function decode(bytes: Uint8Array<ArrayBuffer>, { width, height, signal }: NativeSceneOptions) {
+async function decode(
+  bytes: Uint8Array<ArrayBuffer>,
+  { width, height, signal, sourcePage }: NativeSceneOptions,
+) {
   signal?.throwIfAborted();
   while (running >= 2) {
     if (waiting.size >= 16) throw Error('Too many pages are being rendered at once.');
@@ -59,7 +65,7 @@ async function decode(bytes: Uint8Array<ArrayBuffer>, { width, height, signal }:
         finish(() => reject(Error('The native page renderer could not start.')));
       };
       signal?.addEventListener('abort', abort, { once: true });
-      job.postMessage({ bytes, width, height });
+      job.postMessage({ bytes, width, height, sourcePage });
     });
   } finally {
     worker?.terminate();

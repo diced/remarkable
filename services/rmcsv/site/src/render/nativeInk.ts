@@ -1,7 +1,10 @@
-import { parse, renderToSvg, type RmItem, type RmPage, type RmStroke } from 'remarkable-rm';
+import { parse, type RmItem } from 'remarkable-rm';
 import { imageMarker, prepareNative, type Capture } from './nativeFormat';
+import { penWidth, strokeSVG } from './strokes';
 
 export interface NativeArtwork {
+  offsetX: number;
+  offsetY: number;
   drawing: string;
   width: number;
   height: number;
@@ -11,7 +14,6 @@ export interface NativeArtwork {
   backgroundVisible: boolean;
   documentVisible: boolean;
 }
-const pointScale = 72 / 226;
 const maxPoints = 240_000;
 const maxCharacters = 16_000_000;
 
@@ -37,40 +39,19 @@ function imageElement(image: Capture, index: number, asset: number) {
   return `<clipPath id="crop-${index}"><polygon points="${poly}"/></clipPath><g clip-path="url(#crop-${index})"><use href="#asset-${asset}" transform="matrix(${[a, b, c, d, tx, ty].join(' ')})"/></g>`;
 }
 
-// Screen coordinates in the toolkit's SVG are expressed in 72-dpi print points.
-// Keep native placement in tablet coordinates, including capture UV coordinates.
-function toolkitPage(page: RmPage) {
-  const svg = renderToSvg({ version: 6, pages: [page] });
-  const start = svg.indexOf('>', svg.indexOf('<svg ')) + 1;
-  const inner = svg.slice(start, svg.lastIndexOf('</svg>'));
-  // Convert generated, fixed-format inline styles into SVG presentation attributes.
-  // Blob images obey the same CSP as the reader. No document text is used as markup.
-  return (
-    '<g transform="scale(' +
-    1 / pointScale +
-    ')">' +
-    inner
-      .replace(
-        /<polyline style="fill:none; stroke:(rgb\([\d,]+\)); stroke-width:([\d.-]+); opacity:([\d.eE+-]+)(?:; mix-blend-mode:multiply)?"/g,
-        '<polyline fill="none" stroke="$1" stroke-width="$2" opacity="$3"',
-      )
-      .replace('class="root-text" style="display:inline"', 'class="root-text"') +
-    '</g>'
-  );
-}
-
-export function nativeArtwork(
+export async function nativeArtwork(
   bytes: Uint8Array,
   requestedWidth?: number,
   requestedHeight?: number,
-): NativeArtwork {
+  sourcePage = false,
+): Promise<NativeArtwork> {
   if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
   const format = prepareNative(bytes);
   const doc = parse(format.input);
   const page = doc.pages[0];
   if (doc.pages.length !== 1) throw Error('Unexpected native page count.');
-  const width = format.width ?? requestedWidth ?? 1404;
-  let height = format.height ?? requestedHeight ?? 1872;
+  const width = (sourcePage ? requestedWidth : format.width) ?? requestedWidth ?? 1404;
+  const height = (sourcePage ? requestedHeight : format.height) ?? requestedHeight ?? 1872;
   if (
     !Number.isFinite(width) ||
     !Number.isFinite(height) ||
@@ -80,8 +61,28 @@ export function nativeArtwork(
     height > 131_072
   )
     throw Error('Unsupported native page dimensions.');
-  const anchors =
-    '_anchorPositions' in page && page._anchorPositions instanceof Map ? page._anchorPositions : null;
+  const rawAnchors =
+    '_anchorPositions' in page && page._anchorPositions instanceof Map
+      ? page._anchorPositions
+      : new Map<string, number>();
+  const requested = new Set<string>();
+  const collect = (items: RmItem[], depth: number) => {
+    if (depth > 64) throw Error('The native page has too many nested groups.');
+    for (const item of items)
+      if (item.type === 'group') {
+        if (item.anchorId) requested.add(item.anchorId);
+        collect(item.items, depth + 1);
+      }
+  };
+  const hasText = page.rootText?.paragraphs.some(
+    (p) => p.spans.some((s) => s.text.trim()) || p.style.startsWith('checkbox'),
+  );
+  let text: Awaited<ReturnType<(typeof import('./notebookText'))['layoutText']>> | undefined;
+  if (page.rootText && (hasText || rawAnchors.size)) {
+    for (const layer of page.layers) if (layer.visible) collect(layer.items, 0);
+    const { layoutText } = await import('./notebookText');
+    text = await layoutText(page.rootText, rawAnchors, requested);
+  }
   const images: string[] = [],
     defs: string[] = [];
   let points = 0,
@@ -93,28 +94,27 @@ export function nativeArtwork(
     if (chars > maxCharacters) throw Error('The native artwork exceeds the rendering limit.');
     return s;
   };
-  const visible = (y: number) => {
-    if (!Number.isFinite(y) || Math.abs(y) > 131_072)
-      throw Error('The native page exceeds the page size limit.');
-    height = Math.max(height, Math.ceil(y));
-  };
-  function renderItems(items: RmItem[], anchorY: number, depth: number): string {
+  const center = doc.version === 6 ? width / 2 : 0;
+  let left = 0,
+    top = 0,
+    right = width,
+    bottom = height,
+    deepest = 0;
+  function visible(x: number, y: number, radius = 0) {
+    if (![x, y].every((v) => Number.isFinite(v) && Math.abs(v) <= 131072))
+      throw Error('Invalid artwork position.');
+    x += center;
+    const r = sourcePage ? 0 : radius;
+    if (x < 0) left = Math.min(left, x - r);
+    if (x > width) right = Math.max(right, x + r);
+    if (y < 0) top = Math.min(top, y - r);
+    bottom = Math.max(bottom, y + r);
+    deepest = Math.max(deepest, y);
+  }
+  function renderItems(items: RmItem[], anchorX: number, anchorY: number, depth: number): string {
     if (depth > 64) throw Error('The native page has too many nested groups.');
     const result: string[] = [];
-    let strokes: RmStroke[] = [];
     let enclosed = 0;
-    function flush() {
-      if (!strokes.length) return;
-      result.push(
-        content(
-          toolkitPage({ layers: [{ id: 'ink', visible: true, items: strokes }] }).replace(
-            '<g id="ink">',
-            '<g>',
-          ),
-        ),
-      );
-      strokes = [];
-    }
     for (const item of items) {
       if (++objects > 32_000) throw Error('The native page contains too many objects.');
       if (item.type === 'stroke') {
@@ -124,10 +124,10 @@ export function nativeArtwork(
         for (const p of item.points) {
           if (!Number.isFinite(p.x) || Math.abs(p.x) > 131_072 || !Number.isFinite(p.width))
             throw Error('Invalid native pen data.');
-          visible(p.y + anchorY);
+          if (item.pen !== 'eraser' && item.pen !== 'eraser-area')
+            visible(p.x + anchorX, p.y + anchorY, penWidth(item, p, doc.version === 6) / 2);
         }
         if (item.pen === 'eraser' || item.pen === 'eraser-area') {
-          flush();
           if (!result.length) continue;
           if (defs.length >= 180) throw Error('The native page contains too many erase regions.');
           const id = 'erase-' + defs.length;
@@ -147,25 +147,17 @@ export function nativeArtwork(
           enclosed++;
         } else {
           hasMarks = true;
-          if (item.points.length === 1) {
-            // A single SVG polyline vertex has no visible stroke.
-            const p = item.points[0],
-              colour = item.colour;
-            flush();
-            result.push(
-              `<circle cx="${p.x}" cy="${p.y}" r="${Math.max(0.45, p.width / (doc.version === 6 ? 8 : 2))}" fill="rgb(${colour.r},${colour.g},${colour.b})"/>`,
-            );
-          } else strokes.push(item);
+          result.push(content(strokeSVG(item, doc.version === 6)));
         }
         continue;
       }
-      flush();
       if (item.type === 'group') {
-        const x = item.anchorId ? (item.anchorOriginX ?? 0) : 0;
-        const y = Number(anchors?.get(item.anchorId) ?? 0);
+        const anchor = item.anchorId ? text?.anchors.get(item.anchorId) : undefined;
+        const x = item.anchorId ? (item.anchorOriginX ?? anchor?.x ?? 0) : 0;
+        const y = anchor?.y ?? 0;
         result.push(
           `<g transform="translate(${x} ${y})">`,
-          renderItems(item.items, anchorY + y, depth + 1),
+          renderItems(item.items, anchorX + x, anchorY + y, depth + 1),
           '</g>',
         );
       } else if (item.type === 'highlight') {
@@ -179,7 +171,7 @@ export function nativeArtwork(
           }
           let n = images.indexOf(name);
           if (n < 0) n = images.push(name) - 1;
-          for (const p of picture.vertices) visible(p.y + anchorY);
+          for (const p of picture.vertices) visible(p.x + anchorX, p.y + anchorY);
           result.push(content(imageElement(picture, index, n)));
           hasMarks = true;
           continue;
@@ -194,7 +186,8 @@ export function nativeArtwork(
             throw Error('Invalid highlight placement.');
           if (rect.width <= 0 || rect.height <= 0) continue;
           hasMarks = true;
-          visible(rect.y + rect.height + anchorY);
+          visible(rect.x + anchorX, rect.y + anchorY);
+          visible(rect.x + rect.width + anchorX, rect.y + rect.height + anchorY);
           result.push(
             content(
               `<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="rgb(${r},${g},${b})" fill-opacity=".4"/>`,
@@ -203,26 +196,45 @@ export function nativeArtwork(
         }
       }
     }
-    flush();
     if (enclosed > 128) throw Error('The native page contains too many nested masks.');
     return result.join('');
   }
-  const drawing = page.layers.filter((l) => l.visible).map((l) => renderItems(l.items, 0, 0));
-  if (
-    page.rootText?.paragraphs.some(
-      (p) => p.spans.some((s) => s.text.trim()) || p.style.startsWith('checkbox'),
-    )
-  ) {
+  const drawing = page.layers.filter((l) => l.visible).map((l) => renderItems(l.items, 0, 0, 0));
+  if (hasText && text) {
     hasMarks = true;
-    drawing.push(content(toolkitPage({ layers: [], rootText: page.rootText })));
-    // Read the actual drawn text baselines so scrolling text is retained.
-    for (const match of drawing[drawing.length - 1].matchAll(/<text x="[^"]*" y="([-\d.]+)"/g))
-      visible(Number(match[1]) / pointScale + 32);
+    drawing.unshift(content(text.drawing));
+    visible(0, text.bottom);
+  }
+  if (sourcePage) {
+    const margin = (5 * 72) / 25.4 / 0.317180616;
+    if (left < 0) left -= margin;
+    if (top < 0) top -= margin;
+    if (right > width) right += margin;
+    if (bottom > height) bottom += margin;
+  } else {
+    if (left < 0 || right > width) {
+      const side = Math.max(width, height);
+      // The tablet uses its landscape-width paper when a notebook item crosses a side edge.
+      left = (width - side) / 2;
+      right = (width + side) / 2;
+    }
+    bottom = deepest > height + 47 ? bottom + 47 : height;
   }
   return {
-    drawing: `<defs>${defs.join('')}</defs><g transform="translate(${doc.version === 6 ? width / 2 : 0} 0)">${drawing.join('')}</g>`,
-    width,
-    height,
+    drawing:
+      '<defs>' +
+      defs.join('') +
+      '</defs><g transform="translate(' +
+      (center - left) +
+      ' ' +
+      -top +
+      ')">' +
+      drawing.join('') +
+      '</g>',
+    width: right - left,
+    height: bottom - top,
+    offsetX: -left,
+    offsetY: -top,
     hasMarks,
     warnings: [...format.warnings],
     images,

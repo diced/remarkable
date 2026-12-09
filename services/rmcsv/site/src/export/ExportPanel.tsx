@@ -8,6 +8,8 @@ import {
   type ExportResult,
 } from './documentExport';
 import { PageSelection, selectedPages, withPageContext } from './selection';
+import { ArrowLeft, FileArchive } from 'lucide-react';
+import ExportPicker, { type PickerPosition } from './ExportPicker';
 import './export.css';
 
 type Props = {
@@ -124,75 +126,6 @@ function save(blob: Blob, filename: string) {
   }
 }
 
-function PageGrid({
-  book,
-  first,
-  selected,
-  toggle,
-  signal,
-  disabled,
-}: {
-  book: RenderedDocument;
-  first: number;
-  selected: PageSelection;
-  toggle: (n: number, shift: boolean) => void;
-  signal: AbortSignal;
-  disabled: boolean;
-}) {
-  const tiles = useRef<HTMLDivElement>(null);
-  const count = Math.min(12, book.pages.length - first);
-  useEffect(() => {
-    const cancel = new AbortController(),
-      active = AbortSignal.any([signal, cancel.signal]);
-    const container = tiles.current;
-    const urls: string[] = [];
-    void (async () => {
-      for (let i = 0; container && i < count; ++i) {
-        try {
-          const blob = await book.thumbnail(first + i, active);
-          if (active.aborted) return;
-          const img = container.querySelector<HTMLImageElement>('img[data-preview="' + (first + i) + '"]');
-          if (blob && img) {
-            const url = URL.createObjectURL(blob);
-            urls.push(url);
-            img.src = url;
-            img.hidden = false;
-          }
-        } catch {
-          if (active.aborted) return;
-        }
-      }
-    })();
-    return () => {
-      cancel.abort();
-      for (const u of urls) URL.revokeObjectURL(u);
-    };
-  }, [book, count, first, signal]);
-  return (
-    <div className='export-grid' ref={tiles}>
-      {Array.from({ length: Math.max(0, count) }, (_, offset) => {
-        const index = first + offset,
-          n = index + 1;
-        return (
-          <button
-            key={book.pages[index].id + '-' + index}
-            type='button'
-            aria-pressed={selected.has(n)}
-            disabled={disabled}
-            onClick={(e) => toggle(n, e.shiftKey)}
-            aria-label={'Page ' + n}
-          >
-            <span className='export-preview'>
-              <img alt='' hidden data-preview={index} />
-            </span>
-            <span>Page {n}</span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 export function ExportPanel(props: Props) {
   const revision = useRef<Revision | undefined>(undefined);
   const remember = useCallback((next: Revision) => {
@@ -223,17 +156,24 @@ function DocumentExport({
   onTools,
 }: Props & { remember: (value: Revision) => Revision | undefined; onRetry: () => void }) {
   const doc = library.docs.get(documentID);
+  const backButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    backButton.current?.focus({ preventScroll: true });
+  }, []);
   const [options, setOptions] = useState<Options>(initial);
   const [source, setSource] = useState<{ book: RenderedDocument; revision: Revision } | null>(null);
   const [loading, setLoading] = useState(true),
     [notice, setNotice] = useState(''),
     [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false),
-    [downloaded, setDownloaded] = useState(false),
-    [group, setGroup] = useState(0);
-  const anchor = useRef<number | undefined>(undefined),
+    [downloaded, setDownloaded] = useState(false);
+  const pickerPosition = useRef<PickerPosition | null>(null),
     running = useRef<AbortController | null>(null),
     cached = useRef<ExportResult | null>(null);
+  const restorePosition = useCallback(() => pickerPosition.current, []);
+  const savePosition = useCallback((pos: PickerPosition) => {
+    pickerPosition.current = pos;
+  }, []);
   const [marked, setMarked] = useState<{ source: RenderedDocument; pages: number[]; error: string } | null>(
     null,
   );
@@ -263,7 +203,6 @@ function DocumentExport({
           const previous = remember(fresh);
           setOptions(fromURL(fresh, stable ? previous : undefined));
           setSource({ book: opened, revision: fresh });
-          setGroup(Math.floor((displayPage(currentPage || opened.initialPage + 1, ids.length) - 1) / 12));
         } catch (error) {
           if (!signal.aborted) setLoadError(errorText(error));
         } finally {
@@ -376,169 +315,197 @@ function DocumentExport({
   }
   const available = doc ? library.files(doc.id) : [];
   return (
-    <section className='export-panel' aria-label='Export document'>
-      <header className='export-header'>
-        <button className='workspace-button' type='button' onClick={onClose}>
-          Back to reader
+    <section className='rd-export' aria-label='Export document'>
+      <header className='rd-export-header'>
+        <button
+          ref={backButton}
+          className='rd-export-back'
+          type='button'
+          aria-label='Back to reader'
+          onClick={onClose}
+        >
+          <ArrowLeft /> Reader
         </button>
         <h1>Export</h1>
-        <span>{doc?.title}</span>
+        <span className='rd-export-filename' title={doc?.title}>
+          {doc?.title}
+        </span>
         {onTools && (
-          <button className='workspace-button' type='button' disabled={busy} onClick={onTools}>
+          <button
+            className='workspace-button rd-export-switch'
+            type='button'
+            disabled={busy}
+            onClick={() => {
+              if (source) updateURL(options, source.revision, current, documentID);
+              onTools();
+            }}
+          >
             PDF tools
           </button>
         )}
       </header>
-      <div className='export-controls'>
-        <label>
-          Format
-          <select
-            value={options.format}
-            disabled={busy}
-            onChange={(e) => change({ format: e.target.value as ExportFormat })}
-          >
-            {Object.entries(formats)
-              .filter(([key]) =>
-                key === 'epub'
-                  ? available.includes(documentID + '.epub')
-                  : key === 'original-pdf'
-                    ? available.includes(documentID + '.pdf')
-                    : true,
-              )
-              .map(([key, label]) => (
-                <option key={key} value={key}>
-                  {label}
-                </option>
-              ))}
-          </select>
-        </label>
-        {!whole && (
-          <>
-            <label>
-              Pages
-              <select
-                disabled={busy}
-                value={options.mode}
-                onChange={(e) => change({ mode: e.target.value as Mode, text: selection?.toText() ?? '' })}
+      <form
+        className='rd-export-form'
+        onSubmit={(e) => {
+          e.preventDefault();
+          void start();
+        }}
+      >
+        {!whole && source && count > 0 ? (
+          <fieldset className='rd-picker' disabled={busy}>
+            <legend className='la-sr-only'>Pages</legend>
+            <div className='rd-picker-tools'>
+              <div className='rd-options'>
+                {(['all', 'current', 'range', 'annotated'] as const).map((mode) => (
+                  <label key={mode}>
+                    <input
+                      type='radio'
+                      name='rd-page-choice'
+                      checked={options.mode === mode}
+                      onChange={() => change({ mode, text: selection?.toText() ?? '' })}
+                    />
+                    {
+                      {
+                        all: 'All pages',
+                        current: 'Current page',
+                        range: 'Page range',
+                        annotated: 'Annotated pages',
+                      }[mode]
+                    }
+                  </label>
+                ))}
+              </div>
+              {options.mode === 'annotated' && count > 1 && (
+                <div className='rd-options'>
+                  {(['before', 'after'] as const).map((k) => (
+                    <label key={k}>
+                      <input
+                        type='checkbox'
+                        checked={options[k]}
+                        onChange={(e) => change({ [k]: e.target.checked })}
+                      />
+                      Page {k}
+                    </label>
+                  ))}
+                </div>
+              )}
+              {options.mode === 'range' && (
+                <label className='rd-range'>
+                  <span className='la-sr-only'>Pages to export</span>
+                  <input
+                    value={options.text}
+                    maxLength={120000}
+                    placeholder='1, 3-7, 9'
+                    aria-invalid={!!options.text && !selection}
+                    onChange={(e) => change({ text: e.target.value })}
+                  />
+                </label>
+              )}
+              <button
+                className='rd-picker-clear'
+                type='button'
+                disabled={!selection?.size}
+                aria-label='Clear selection'
+                onClick={() => change({ mode: options.mode === 'range' ? 'range' : 'picked', text: '' })}
               >
-                <option value='current'>Current page</option>
-                <option value='all'>All pages</option>
-                <option value='range'>Page range</option>
-                <option value='picked'>Picked pages</option>
-                <option value='annotated'>Annotated pages</option>
+                Clear
+              </button>
+            </div>
+            <ExportPicker
+              book={source.book}
+              current={current}
+              restore={restorePosition}
+              save={savePosition}
+              selected={selection}
+              onSelect={(n, anchor) =>
+                change({
+                  mode: 'picked',
+                  text: (selection ?? PageSelection.empty).toggle(n, anchor).toText(),
+                })
+              }
+            />
+          </fieldset>
+        ) : (
+          <div className='rd-export-source'>
+            {whole ? (
+              <>
+                <FileArchive />
+                <p>{formats[options.format]}</p>
+              </>
+            ) : loading ? (
+              <output>Opening document…</output>
+            ) : loadError ? (
+              <>
+                <p role='alert'>{loadError}</p>
+                <button type='button' className='workspace-button' onClick={onRetry}>
+                  Retry
+                </button>
+              </>
+            ) : (
+              <p>No pages to export.</p>
+            )}
+          </div>
+        )}
+        <footer className='rd-export-footer'>
+          <div className='rd-export-status'>
+            {!whole && (
+              <output>
+                {scan && !verified
+                  ? 'Finding annotated pages…'
+                  : scan && verified?.error
+                    ? verified.error
+                    : options.review
+                      ? 'The page order changed. Review your selection.'
+                      : options.mode === 'range' && options.text && !selection
+                        ? 'Use page numbers from 1 to ' + count
+                        : (selection?.size ?? 0) + ' selected'}
+              </output>
+            )}
+            {!whole && options.review && !!selection?.size && (
+              <button className='workspace-button' type='button' onClick={() => change({})}>
+                Use remaining pages
+              </button>
+            )}
+            <output aria-live='polite'>{notice}</output>
+          </div>
+          <div className='rd-export-submit'>
+            <label className='rd-format'>
+              <span className='la-sr-only'>File format</span>
+              <select
+                value={options.format}
+                disabled={busy || loading}
+                onChange={(e) => change({ format: e.target.value as ExportFormat })}
+              >
+                {Object.entries(formats)
+                  .filter(([key]) =>
+                    key === 'epub'
+                      ? available.includes(documentID + '.epub')
+                      : key === 'original-pdf'
+                        ? available.includes(documentID + '.pdf')
+                        : true,
+                  )
+                  .map(([key, label]) => (
+                    <option key={key} value={key}>
+                      {label}
+                    </option>
+                  ))}
               </select>
             </label>
-            {options.mode === 'range' && (
-              <label>
-                Page range
-                <input
-                  value={options.text}
-                  maxLength={120000}
-                  disabled={busy}
-                  placeholder='1, 3–7, 9'
-                  aria-invalid={!!options.text && !selection}
-                  onChange={(e) => change({ text: e.target.value })}
-                />
-              </label>
+            <button
+              className='rd-primary'
+              type='submit'
+              disabled={!doc || busy || (!whole && (!source || !selection?.size || options.review))}
+            >
+              {busy ? 'Preparing' : downloaded ? 'Download again' : 'Download'}
+            </button>
+            {busy && (
+              <button className='workspace-button' type='button' onClick={() => running.current?.abort()}>
+                Cancel
+              </button>
             )}
-            {options.mode === 'annotated' &&
-              (['before', 'after'] as const).map((k) => (
-                <label key={k} className='export-check'>
-                  <input
-                    type='checkbox'
-                    checked={options[k]}
-                    disabled={busy}
-                    onChange={(e) => change({ [k]: e.target.checked })}
-                  />
-                  Page {k}
-                </label>
-              ))}
-          </>
-        )}
-      </div>
-      {loading && !whole && <output>Opening document…</output>}
-      {loadError && !whole && (
-        <p role='alert'>
-          {loadError}{' '}
-          <button type='button' className='workspace-button' onClick={onRetry}>
-            Retry
-          </button>
-        </p>
-      )}
-      {!whole && source && (
-        <>
-          <PageGrid
-            key={group + '-' + source.revision.order}
-            book={source.book}
-            first={group * 12}
-            selected={selection ?? PageSelection.empty}
-            signal={sessionSignal}
-            disabled={busy}
-            toggle={(n, shift) => {
-              const next = (selection ?? PageSelection.empty).toggle(n, shift ? (anchor.current ?? n) : n);
-              anchor.current = n;
-              change({ mode: 'picked', text: next.toText() });
-            }}
-          />
-          {count > 12 && (
-            <nav className='export-paging' aria-label='Preview pages'>
-              <button
-                type='button'
-                className='workspace-button'
-                disabled={group === 0}
-                onClick={() => setGroup((n) => n - 1)}
-              >
-                Previous
-              </button>
-              <span>
-                {group * 12 + 1}–{Math.min(count, (group + 1) * 12)} of {count}
-              </span>
-              <button
-                type='button'
-                className='workspace-button'
-                disabled={(group + 1) * 12 >= count}
-                onClick={() => setGroup((n) => n + 1)}
-              >
-                Next
-              </button>
-            </nav>
-          )}
-        </>
-      )}
-      <footer className='export-footer'>
-        {!whole && (
-          <span>
-            {scan && !verified
-              ? 'Checking pages for annotations…'
-              : scan && verified?.error
-                ? verified.error
-                : options.review
-                  ? 'The page order changed. Review your selection.'
-                  : options.mode === 'range' && options.text && !selection
-                    ? 'Enter valid page numbers or ranges.'
-                    : (selection?.size ?? 0) + ' selected'}
-          </span>
-        )}
-        {!whole && options.review && !!selection?.size && (
-          <button className='workspace-button' type='button' onClick={() => change({})}>
-            Use remaining pages
-          </button>
-        )}
-        <button
-          className='workspace-button'
-          type='button'
-          disabled={!doc || busy || (!whole && (!source || !selection?.size || options.review))}
-          onClick={() => void start()}
-        >
-          {downloaded ? 'Download again' : 'Download'}
-        </button>
-        {busy && (
-          <button className='workspace-button' type='button' onClick={() => running.current?.abort()}>
-            Cancel
-          </button>
-        )}
-        <output aria-live='polite'>{notice}</output>
-      </footer>
+          </div>
+        </footer>
+      </form>
     </section>
   );
 }

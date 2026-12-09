@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { Library } from '../library/types';
 import PDFTools from './PDFTools';
+import { ArrowLeft } from 'lucide-react';
+import '../export/export.css';
 import { toolsSession, type ToolsSession, type Notebook } from './sources';
 
 type Props = {
@@ -12,6 +14,7 @@ type Props = {
   signal: AbortSignal;
   requireCurrent: () => Promise<void>;
   close: () => void;
+  standard: () => void;
 };
 
 export default function ToolsView({
@@ -23,6 +26,7 @@ export default function ToolsView({
   signal,
   requireCurrent,
   close,
+  standard,
 }: Props) {
   const [source, setSource] = useState<{ session: ToolsSession; doc: Notebook } | null>(null);
   const [error, setError] = useState('');
@@ -43,13 +47,16 @@ export default function ToolsView({
     return () => stop.abort();
   }, [snapshot, id, signal, requireCurrent]);
   return (
-    <section className='tools-view'>
-      <header className='tools-heading'>
-        <button className='workspace-button' onClick={close}>
-          Back to reader
+    <section className='tools-view rd-export' aria-label='PDF tools'>
+      <header className='rd-export-header'>
+        <button type='button' className='rd-export-back' aria-label='Back to reader' onClick={close}>
+          <ArrowLeft /> Reader
         </button>
         <h1>PDF tools</h1>
-        <span>{snapshot.docs.get(id)?.title}</span>
+        <span className='rd-export-filename'>{snapshot.docs.get(id)?.title}</span>
+        <button type='button' className='workspace-button rd-export-switch' onClick={standard}>
+          Standard export
+        </button>
       </header>
       {error ? (
         <p className='tools-notice' role='alert'>

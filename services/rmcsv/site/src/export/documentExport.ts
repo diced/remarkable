@@ -1,15 +1,25 @@
-import { degrees, PDFDocument, PDFName, PDFNumber, type PDFPage } from 'pdf-lib';
+import {
+  degrees,
+  PDFDocument,
+  PDFName,
+  PDFNumber,
+  clip,
+  endPath,
+  pushGraphicsState,
+  rectangle,
+  type PDFPage,
+} from 'pdf-lib';
 import { storedZip } from '../library/zip';
 import type { Library, LibraryDocument } from '../library/types';
 import { bindLinks, prepareLinks } from '../pdf-tools/pdfToolsLinks';
-import type { RenderedDocument } from '../render/pages';
-import { drawVectorPage, vectorArtwork } from './vectorPage';
+import type { Artwork, RenderedDocument } from '../render/pages';
+import { drawVectorPage, embedArtworkImages, vectorArtwork } from './vectorPage';
 
 export type { RenderedDocument } from '../render/pages';
 export type ExportFormat = 'pdf' | 'zip' | 'png' | 'svg' | 'rmdoc' | 'original-pdf' | 'epub';
 export type ExportResult = { blob: Blob; filename: string; warnings: string[] };
 const limit = 256 << 20;
-const rasterWidth = 1800;
+const rasterWidth = 2560;
 
 export function fileStem(title: string) {
   return (
@@ -49,14 +59,17 @@ async function dataURL(bytes: Uint8Array<ArrayBuffer>) {
 
 // Place a display-oriented transparent overlay in the PDF's unrotated user space.
 // PDF.js displays the intersection of CropBox and MediaBox, including box offsets.
-function overlayPlacement(page: PDFPage) {
+function visibleBox(page: PDFPage) {
   const crop = page.getCropBox(),
     media = page.getMediaBox();
   const x = Math.max(crop.x, media.x),
     y = Math.max(crop.y, media.y);
   const w = Math.min(crop.x + crop.width, media.x + media.width) - x;
   const h = Math.min(crop.y + crop.height, media.y + media.height) - y;
-  const box = w > 0 && h > 0 ? { x, y, width: w, height: h } : media;
+  return w > 0 && h > 0 ? { x, y, width: w, height: h } : media;
+}
+function overlayPlacement(page: PDFPage) {
+  const box = visibleBox(page);
   const { width, height } = box;
   switch (((page.getRotation().angle % 360) + 360) % 360) {
     case 0:
@@ -70,6 +83,37 @@ function overlayPlacement(page: PDFPage) {
     default:
       throw Error('This PDF page has an unsupported rotation.');
   }
+}
+
+// Keep the original PDF text, images and links when handwriting extends a sheet.
+function extendSheet(page: PDFPage, art: Artwork) {
+  const box = visibleBox(page),
+    display = overlayPlacement(page);
+  const unit = page.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber() ?? 1;
+  const left = art.sourceX / unit,
+    top = art.sourceY / unit;
+  const right = Math.max(0, art.width / unit - display.width - left);
+  const bottom = Math.max(0, art.height / unit - display.height - top);
+  if (Math.max(left, top, right, bottom) < 0.01) return;
+  // In unrotated page user space these are the margins at left, bottom, right, top.
+  const margins = [left, bottom, right, top];
+  const turn = ('rotate' in display ? display.rotate.angle : 0) / 90;
+  const [l, b, r, t] = margins.map((_, i) => margins[(i + 4 - turn) % 4]);
+  const ctx = page.doc.context;
+  page.node.normalize();
+  page.node.wrapContentStreams(
+    ctx.register(
+      ctx.contentStream([
+        pushGraphicsState(),
+        rectangle(box.x, box.y, box.width, box.height),
+        clip(),
+        endPath(),
+      ]),
+    ),
+    ctx.getPopGraphicsStateContentStream(),
+  );
+  page.setMediaBox(box.x - l, box.y - b, box.width + l + r, box.height + b + t);
+  page.setCropBox(box.x - l, box.y - b, box.width + l + r, box.height + b + t);
 }
 
 async function readArtwork(book: RenderedDocument, index: number, signal: AbortSignal) {
@@ -111,18 +155,6 @@ async function openSource(
         warn(artwork.warnings);
         // Hidden PDF content must also disappear from text extraction and links.
         if (!artwork.documentVisible) continue;
-        const page = input.getPage(index),
-          placement = overlayPlacement(page);
-        const unit = page.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber() ?? 1;
-        if (
-          Math.abs(artwork.width - placement.width * unit) > 0.1 ||
-          Math.abs(artwork.height - placement.height * unit) > 0.1
-        ) {
-          // The tablet can extend a PDF sheet. Keep the full sheet at its native
-          // proportions rather than squeezing the ink into the original CropBox.
-          warn(['Extended PDF sheets are exported as page images.']);
-          continue;
-        }
       }
       originalPages.set(n, index + 1);
     }
@@ -170,17 +202,22 @@ async function pdfBytes(
     if (page) output.addPage(page);
     if (!page || sheet.annotated) {
       const art = await readArtwork(book, index, signal);
-      if (art) warn(art.warnings);
+      if (art) {
+        warn(art.warnings);
+        if (page) extendSheet(page, art);
+      }
       if (art && (page || sheet.sourcePage === null || !art.documentVisible)) {
         const form = vectorArtwork(art.svg);
-        if (form) {
-          embeddedSize += form.stream.length;
+        const images = form ? await embedArtworkImages(output, form.images, signal) : null;
+        if (form && images) {
+          embeddedSize += form.size;
           if (embeddedSize > limit) throw Error('This PDF exceeds the 256 MiB browser export limit.');
           const target = page ?? output.addPage([art.width, art.height]);
           drawVectorPage(
             target,
             form,
             page ? overlayPlacement(page) : { x: 0, y: 0, width: art.width, height: art.height },
+            images,
           );
           progress(position + 1, pages.length);
           continue;

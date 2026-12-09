@@ -5,6 +5,8 @@ import {
   popGraphicsState,
   pushGraphicsState,
   type PDFPage,
+  type PDFDocument,
+  type PDFRef,
 } from 'pdf-lib';
 
 interface Placement {
@@ -18,7 +20,9 @@ type Form = {
   width: number;
   height: number;
   stream: string;
-  opacity: Map<string, { CA: number; ca: number }>;
+  images: Map<string, string>;
+  size: number;
+  opacity: Map<string, { CA: number; ca: number; BM?: string }>;
 };
 const unsupported = new Error('Requires compositing');
 function number(raw: string | null, fallback?: number) {
@@ -89,7 +93,9 @@ function circle(x: number, y: number, r: number) {
 
 const shapes: Record<string, string> = {
   svg: 'xmlns width height viewBox',
-  g: '',
+  g: 'clip-path',
+  use: 'href',
+  clipPath: '',
   defs: '',
   path: 'd',
   rect: 'x y width height',
@@ -97,19 +103,27 @@ const shapes: Record<string, string> = {
   polyline: 'points',
   polygon: 'points',
 };
-const common = 'fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap';
+const common =
+  'style fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap';
 // Only convert the finite, generated drawing vocabulary we understand. Masks,
-// images, text and unfamiliar SVG features use the composited canvas as a whole.
+// text and unfamiliar SVG features use the composited canvas as a whole.
 export function vectorArtwork(svg: string): Form | null {
-  if (svg.length > 4_000_000) return null;
+  if (
+    svg.length > 32_000_000 ||
+    (svg.length > 4_000_000 &&
+      svg.replace(/data:image\/(?:jpeg|png);base64,[\w+/=]+/g, '').length > 4_000_000)
+  )
+    return null;
   try {
     const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
     if (root.localName !== 'svg') return null;
     const [x, y, width, height] = args(root.getAttribute('viewBox') ?? '');
     if (x !== 0 || y !== 0 || !(width > 0 && height > 0)) return null;
     const lines = ['1 0 0 -1 0 ' + numberToString(height) + ' cm'];
-    const opacity = new Map<string, { CA: number; ca: number }>(),
+    const opacity = new Map<string, { CA: number; ca: number; BM?: string }>(),
       states = new Map<string, string>();
+    const images = new Map<string, string>(),
+      clips = new Map<string, string>();
     let count = 0;
     function visit(el: Element, depth: number) {
       const kind = el.localName;
@@ -123,8 +137,45 @@ export function vectorArtwork(svg: string): Form | null {
         num = (key: string, defaultValue?: number) => number(attr(key), defaultValue);
       lines.push('q');
       if (attr('transform')) lines.push(transform(attr('transform')!));
-      if (group) {
-        if (kind === 'defs' && el.children.length) throw unsupported;
+      if (kind === 'clipPath') {
+        const id = attr('id'),
+          poly = el.firstElementChild;
+        if (!id || !/^crop-\d+$/.test(id) || el.childElementCount !== 1 || poly?.localName !== 'polygon')
+          throw unsupported;
+        const points = args(poly.getAttribute('points') ?? '');
+        if (points.length !== 8) throw unsupported;
+        const path = [0, 2, 4, 6].map((i) => operands(points.slice(i, i + 2)) + (i ? ' l' : ' m')).join(' ');
+        clips.set(id, path + ' h W n');
+      } else if (kind === 'use') {
+        const id = attr('href')?.slice(1);
+        if (!id || !images.has(id)) throw unsupported;
+        // PDF images have their first row at the top of a y-up unit square.
+        lines.push('1 0 0 -1 0 1 cm /' + id + ' Do');
+      } else if (group) {
+        if (kind === 'g' && attr('clip-path')) {
+          const id = /^url\(#(crop-\d+)\)$/.exec(attr('clip-path')!)?.[1];
+          if (!id || !clips.has(id)) throw unsupported;
+          lines.push(clips.get(id)!);
+        }
+        if (kind === 'defs') {
+          for (const image of el.children) {
+            const id = image.getAttribute('id'),
+              url = image.getAttribute('href');
+            if (
+              image.localName !== 'image' ||
+              !id ||
+              !/^asset-\d+$/.test(id) ||
+              images.has(id) ||
+              !url ||
+              !/^data:image\/(?:png|jpeg);base64,/.test(url) ||
+              image.getAttribute('width') !== '1' ||
+              image.getAttribute('height') !== '1' ||
+              image.getAttribute('preserveAspectRatio') !== 'none'
+            )
+              throw unsupported;
+            images.set(id, url);
+          }
+        }
         if (kind === 'svg' && el !== root) {
           const view = args(attr('viewBox') ?? '');
           if (
@@ -137,21 +188,23 @@ export function vectorArtwork(svg: string): Form | null {
             throw unsupported;
           lines.push('0 0 ' + operands(view.slice(2)) + ' re W n');
         }
-        for (const child of el.children) visit(child, depth + 1);
+        if (kind !== 'defs') for (const child of el.children) visit(child, depth + 1);
       } else {
         const fill = paint(attr('fill') ?? 'black'),
           stroke = paint(attr('stroke') ?? 'none');
         const fillOpacity = num('fill-opacity', 1) * num('opacity', 1),
           strokeOpacity = num('stroke-opacity', 1) * num('opacity', 1);
         if (fillOpacity < 0 || fillOpacity > 1 || strokeOpacity < 0 || strokeOpacity > 1) throw unsupported;
-        if (fillOpacity !== 1 || strokeOpacity !== 1) {
-          const key = fillOpacity + '/' + strokeOpacity;
+        const style = attr('style');
+        if (style && style !== 'mix-blend-mode:darken') throw unsupported;
+        if (style || fillOpacity !== 1 || strokeOpacity !== 1) {
+          const key = fillOpacity + '/' + strokeOpacity + '/' + (style ?? '');
           let name = states.get(key);
           if (!name) {
             if (states.size >= 512) throw unsupported;
             name = 'G' + states.size;
             states.set(key, name);
-            opacity.set(name, { CA: strokeOpacity, ca: fillOpacity });
+            opacity.set(name, { CA: strokeOpacity, ca: fillOpacity, ...(style ? { BM: 'Darken' } : {}) });
           }
           lines.push('/' + name + ' gs');
         }
@@ -182,21 +235,42 @@ export function vectorArtwork(svg: string): Form | null {
       lines.push('Q');
     }
     visit(root, 0);
-    return { width, height, stream: lines.join('\n'), opacity };
+    const stream = lines.join('\n');
+    const size = stream.length + [...images.values()].reduce((n, v) => n + v.length, 0);
+    return { width, height, stream, opacity, images, size };
   } catch (error) {
     if (error === unsupported) return null;
     throw error;
   }
 }
 
-export function drawVectorPage(page: PDFPage, form: Form, placement: Placement) {
+export async function embedArtworkImages(doc: PDFDocument, images: Form['images'], signal: AbortSignal) {
+  const resources: Record<string, PDFRef> = {};
+  for (const [name, url] of images) {
+    signal.throwIfAborted();
+    try {
+      const image = url.startsWith('data:image/jpeg;') ? await doc.embedJpg(url) : await doc.embedPng(url);
+      resources[name] = image.ref;
+    } catch {
+      return null;
+    }
+  }
+  return resources;
+}
+
+export function drawVectorPage(
+  page: PDFPage,
+  form: Form,
+  placement: Placement,
+  images: Record<string, PDFRef>,
+) {
   const { context } = page.doc;
   const graphics = Object.fromEntries([...form.opacity].map(([key, value]) => [key, context.obj(value)]));
   const obj = context.flateStream(form.stream, {
     Type: 'XObject',
     Subtype: 'Form',
     BBox: [0, 0, form.width, form.height],
-    Resources: { ExtGState: graphics },
+    Resources: { ExtGState: graphics, XObject: images },
   });
   const name = page.node.newXObject('Artwork', context.register(obj));
   const angle = ((placement.rotate?.angle ?? 0) * Math.PI) / 180,

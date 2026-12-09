@@ -95,6 +95,7 @@
   background: var(--tint, #dee4f2);
   color: var(--accent, #3a538d);
 }
+#viewer .rd-control-group,
 #viewer .rd-toolbar,
 #viewer .rd-actions,
 #viewer .rd-pager {
@@ -103,6 +104,8 @@
   gap: 0.2rem;
 }
 #viewer .rd-toolbar {
+  justify-content: space-between;
+  gap: 0.6rem;
   margin: 0;
   padding: 0;
   border: 0;
@@ -287,7 +290,7 @@
   background: transparent;
   border: 0;
 }
-@media (max-width: 720px) {
+@media (max-width: 520px) {
   #viewer .rd-header {
     display: grid;
     grid-template-columns: 2rem minmax(0, 1fr) auto;
@@ -307,7 +310,7 @@
   }
   #viewer .rd-toolbar {
     grid-column: 1 / -1;
-    justify-content: center;
+    justify-content: space-between;
   }
   #viewer .rd-rail {
     flex-basis: 4.8rem;

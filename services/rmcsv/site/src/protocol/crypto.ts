@@ -3,6 +3,7 @@
 
 import type { Access, Grant, Identity, SignedHead } from './types';
 import { isRecord, readSignedHead } from './types';
+import { relayURL } from './transport';
 
 const utf8 = new TextEncoder();
 const text = new TextDecoder('utf-8', { fatal: true });
@@ -85,17 +86,6 @@ export async function verifyHead(head: SignedHead, pinnedVault: string): Promise
   const signature = fromBase64(head.signature, 64);
   await verifySignature(pinnedVault, signature, message);
   return sha256Hex(join(message, signature));
-}
-
-function relayURL(raw: unknown): string {
-  check(typeof raw === 'string' && !/[?#]/.test(raw), 'Invalid relay URL');
-  const url = new URL(raw);
-  const loopback = url.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(url.hostname);
-  check(
-    !url.username && !url.password && (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)),
-    'The relay requires a secure connection.',
-  );
-  return url.href.replace(/\/+$/, '');
 }
 
 // The caller pins the tablet independently. Keep state in IndexedDB using

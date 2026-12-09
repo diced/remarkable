@@ -13,18 +13,12 @@ export function parseJSON(bytes: AllowSharedBufferSource): unknown {
 }
 
 export function relayURL(input: unknown): string {
-  if (typeof input !== 'string' || /[?#]/.test(input)) throw Error('Invalid storage address.');
+  if (typeof input !== 'string' || /[?#\\]/.test(input)) throw Error('Invalid storage address.');
   const u = new URL(input);
-  const local = u.protocol === 'http:' && ['127.0.0.1', '[::1]'].includes(u.hostname);
-  if (
-    (!local && u.protocol !== 'https:') ||
-    u.username ||
-    u.password ||
-    u.search ||
-    u.hash ||
-    u.origin === location.origin
-  ) {
-    throw Error('Use a trusted reader site hosted separately from the storage server.');
+  const loopback =
+    u.hostname === 'localhost' || u.hostname === '[::1]' || /^127\.\d+\.\d+\.\d+$/.test(u.hostname);
+  if (u.username || u.password || (u.protocol !== 'https:' && !(u.protocol === 'http:' && loopback))) {
+    throw Error('Use an HTTPS storage address or a local loopback address.');
   }
   return u.href.replace(/\/+$/, '');
 }

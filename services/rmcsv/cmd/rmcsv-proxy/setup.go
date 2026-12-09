@@ -169,11 +169,7 @@ func (in setupInput) bindUsername(ctx context.Context, owner *vault.Owner, state
 }
 
 func printWebsiteLogin(owner *vault.Owner) {
-	if owner.ReaderSite != "" {
-		fmt.Printf("Sign in at %s with username %s and your website password.\n", owner.ReaderSite, owner.Username)
-	} else {
-		fmt.Printf("Sign in to your reader website with username %s and your website password.\n", owner.Username)
-	}
+	fmt.Printf("Sign in at %s with username %s and your website password.\n", owner.ReaderSite, owner.Username)
 }
 
 func (in setupInput) passphrase() (string, error) {
@@ -227,26 +223,9 @@ func setup(parent context.Context, state string, o options) error {
 		return errors.New("the saved tablet profile belongs to a different relay")
 	}
 
-	site := o.site
-	if site == "" {
-		site = owner.ReaderSite
-	}
-	if site != "" {
-		reader, err := library.ReaderSite(site, owner.URL)
-		if err != nil {
-			return err
-		}
-		if saved := owner.ReaderSite; saved != "" {
-			if site != saved {
-				root := reader.EscapedPath() == "" || reader.EscapedPath() == "/"
-				if !root || strings.TrimSuffix(site, "/") != strings.TrimSuffix(saved, "/") {
-					return errors.New("the saved tablet profile uses a different reader website")
-				}
-			}
-			site = saved
-		} else {
-			site = reader.String()
-		}
+	site, err := readerAddress(&owner, o.site)
+	if err != nil {
+		return err
 	}
 	if fresh {
 		owner.ReaderSite = site

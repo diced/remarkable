@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -13,14 +12,22 @@ import (
 	"rmcsv/internal/vault"
 )
 
+func readerAddress(owner *vault.Owner, override string) (string, error) {
+	if override == "" {
+		override = owner.ReaderSite
+	}
+	reader, err := library.ReaderSite(override, owner.URL)
+	if err != nil {
+		return "", err
+	}
+	return reader.String(), nil
+}
+
 // In panel mode stdout is a private pipe to the tablet UI. The invitation is
 // intentionally shown only on a user's request and expires after five minutes.
 func linkBrowser(ctx context.Context, owner *vault.Owner, site string, panel bool) error {
 	if site == "" {
 		site = owner.ReaderSite
-	}
-	if site == "" {
-		return errors.New("set --site to the independent reader website, or configure --reader-site during init")
 	}
 	emit := func(event, value string) error {
 		return json.NewEncoder(os.Stdout).Encode(map[string]string{"event": event, "value": value})
@@ -69,6 +76,6 @@ func linkBrowser(ctx context.Context, owner *vault.Owner, site string, panel boo
 	if panel {
 		return emit("done", "")
 	}
-	fmt.Println("Browser approved. Open your reader bookmark on future visits.")
+	fmt.Println("Browser approved. Return to your reader website on future visits.")
 	return nil
 }

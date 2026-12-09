@@ -28,12 +28,13 @@ function settings(relay: string) {
   );
   const url = relayURL(relay);
   const rpId = location.hostname.toLowerCase().replace(/\.$/, '');
-  const storage = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
-  // A storage host could request a credential for its parent RP domain;
-  // changing ports alone does not isolate WebAuthn credentials.
+  const storage = new URL(url);
+  const host = storage.hostname.toLowerCase().replace(/\.$/, '');
+  // A combined service uses the reader’s origin. In a split deployment, a
+  // storage host under the reader RP could also request the reader’s passkey.
   requireValue(
-    storage !== rpId && !storage.endsWith('.' + rpId),
-    'Passkey sign-in needs a reader hostname separate from storage. You can use the saved sign-in key here.',
+    storage.origin === location.origin || (host !== rpId && !host.endsWith('.' + rpId)),
+    'For a separately hosted reader, use a storage hostname outside the reader’s domain or sign in with your password.',
   );
   return { url, rpId };
 }

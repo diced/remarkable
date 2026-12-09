@@ -83,7 +83,11 @@ async function defaultRelay(signal: AbortSignal): Promise<string> {
     });
     if (response.ok) {
       const config = parseJSON(await readBytes(response, 2048));
-      if (isRecord(config)) return relayURL(config.relay);
+      if (isRecord(config)) {
+        // The combined server declares its own directory, including reverse-proxy prefixes.
+        const address = config.relay === '.' ? new URL('.', response.url).href : config.relay;
+        return relayURL(address);
+      }
     }
   } catch {
     signal.throwIfAborted();

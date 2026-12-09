@@ -44,21 +44,30 @@ func NewOwner(relayURL string) (*Owner, error) {
 	return o, o.Validate()
 }
 
+// ParseServiceURL validates the saved reader or storage address without changing the URL bound into grants.
+func ParseServiceURL(raw string) (*url.URL, error) {
+	u, err := url.Parse(raw)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(raw, `?#\`) {
+		return nil, errors.New("invalid service URL")
+	}
+	host := u.Hostname()
+	if u.Scheme != "https" && !(u.Scheme == "http" && (strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback())) {
+		return nil, errors.New("use HTTPS outside localhost or numeric loopback")
+	}
+	return u, nil
+}
+
 func (a *Access) Validate() error {
 	if a == nil || len(a.Key) != 32 || a.Epoch == 0 {
 		return errors.New("invalid vault access")
 	}
-	u, err := url.Parse(a.URL)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
-		return errors.New("invalid storage URL")
+	if _, err := ParseServiceURL(a.URL); err != nil {
+		return err
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
-		return errors.New("storage requires HTTPS outside loopback")
-	}
-	if _, err = wire.DecodeID(a.Vault); err != nil {
+	if _, err := wire.DecodeID(a.Vault); err != nil {
 		return errors.New("invalid vault identity")
 	}
-	if _, err = wire.DecodeID(a.ReadToken); err != nil {
+	if _, err := wire.DecodeID(a.ReadToken); err != nil {
 		return errors.New("invalid read credential")
 	}
 	for epoch, key := range a.PreviousKeys {

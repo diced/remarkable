@@ -1,3 +1,10 @@
+FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS web
+WORKDIR /src
+COPY site/package.json site/pnpm-lock.yaml ./
+RUN corepack pnpm install --frozen-lockfile
+COPY site/ ./
+RUN corepack pnpm build
+
 FROM --platform=$BUILDPLATFORM golang:1.26.10-alpine AS compiler
 WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
@@ -12,6 +19,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p -m 0700 /layout/data && cp /usr/local/go/LICENSE /out/GO-LICENSE
 
 FROM scratch
+COPY --from=web /src/dist/ /www/
 COPY --from=compiler --chown=10001:10001 /layout/ /
 COPY --from=compiler /out/rmcsv /usr/local/bin/rmcsv
 COPY --from=compiler /out/GO-LICENSE /usr/share/licenses/go/LICENSE

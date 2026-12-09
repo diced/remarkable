@@ -10,7 +10,7 @@ Tablet extensions for **reMarkable 2 · firmware 3.29.2.1 · XOVI + qt-resource-
 
 ## Self-hosted service
 
-**rmcsv** backs up My files to an end-to-end encrypted relay. Set a username and password on the tablet, then open the reader website on any computer to browse or export your latest backup, even while the tablet sleeps. [Setup and recovery](services/rmcsv/README.md)
+**rmcsv** serves encrypted backups and the reader website from a single container. Set a username and password on the tablet, then open the same URL on any computer to browse or export your latest backup, even while the tablet sleeps. [Setup and recovery](services/rmcsv/README.md)
 
 ## Tablet setup
 

@@ -6,7 +6,7 @@
 
 1. From a successful **Build rmcsv clients** run under GitHub Actions, download the `rmcsv-proxy-rm2-armv7.tar.gz` artifact. Extract `rmcsv-proxy`, copy it into the tablet’s home directory and run `chmod 700 ~/rmcsv-proxy`. Close the current notebook, allow space for one full copy and run `~/rmcsv-proxy setup` in the tablet terminal. [Build workflow](../../.github/workflows/rmcsv-clients.yml)
 2. Enter the relay URL and the administrator’s provisioning token. Setup verifies a copy of My files and asks before publishing it. The count includes native page files, thumbnails, folders and Trash.
-3. Choose a username and a strong password of at least 16 characters. Enter them at the reader’s ordinary website address. A new browser can sign in without the tablet present. On a shared computer, use **Sign out** when finished.
+3. Choose a username and a strong password of at least 16 characters. Enter them at the same URL in your browser. A new browser can sign in without the tablet present. On a shared computer, use **Sign out** when finished.
 
 If you set a website password before usernames were introduced, run `rmcsv-proxy account --username YOUR_NAME` once on that tablet. It keeps the current password.
 
@@ -21,24 +21,23 @@ If you set a website password before usernames were introduced, run `rmcsv-proxy
 
 Web access is read-only, with a 256 MiB download limit per document. For a full restore, use the native reader below.
 
-## Host the relay and website
+## Host rmcsv
 
-The Compose project runs from `services/rmcsv/`. For a new deployment, create a provisioning token once and share it privately with the tablet owner.
+One service serves the reader at `/` and the storage API at `/v2/` on port **8081**. Forward your HTTPS hostname to that port and use the same public URL on the tablet and in your browser. The image is `ghcr.io/diced/rmcsv:latest` for Linux AMD64 and ARM64.
+
+From `services/rmcsv/`, create a provisioning token once for a new installation, then start the published image.
 
 ```sh
 install -d -m 700 secrets
 (umask 077 && set -C && openssl rand -hex 32 > secrets/provision.token) && chmod 0444 secrets/provision.token
-docker compose up -d --build
+docker compose up -d --pull always --no-build
 ```
 
-| Service | Configuration |
-| --- | --- |
-| Storage relay | Forward HTTPS requests through a reverse proxy to the relay’s loopback port (default 8081). Set `RMCSV_READER_ORIGIN` to the exact reader origin. The storage image is `ghcr.io/diced/rmcsv:latest` for Linux AMD64 and ARM64. |
-| Reader website | Serve the contents of the `rmcsv-reader-site.zip` build artifact or your local `site/dist/` from a separately administered HTTPS origin. Point it to the public relay using `RMCSV_PUBLIC_RELAY` in the reader container or a static `config.json` containing `{"relay":"https://notes.example.com"}`. The code served from this origin handles passwords and decrypted documents. |
+For a local source build, use `docker compose up -d --build`. Compose binds to loopback by default. You can open `http://127.0.0.1:8081/` on the host. The tablet needs a reachable HTTPS address. [Configuration example](.env.example)
 
-See the [configuration example](.env.example) and [reader build](../../.github/workflows/rmcsv-clients.yml). On the tablet, `rmcsv-proxy setup --reader-site https://reader.example.net` saves the reader address for future use. Stock reMarkable cloud sync runs independently. Check its destination if migrating from another service.
+**Upgrading from the two-service deployment.** Keep the existing relay URL, provisioning token, and `vault-v2` volume. Route the whole hostname to port 8081 and run `docker compose up -d --pull always --no-build --remove-orphans` to retire the old reader container. Open the relay URL and sign in with your existing username and password. A change of website hostname can require enrolling a new passkey.
 
-To update an existing installation, run `docker compose up -d --build` with the same volumes. Deploy the matching reader assets at the existing website origin. On the tablet, finish any active backup and stop the watcher before replacing `~/rmcsv-proxy`. Restart the watcher if you use it.
+The tablet encrypts files before upload and the browser decrypts them locally. The host also delivers the code that handles your password, so anyone who can replace that code is trusted when you sign in.
 
 ## Back up and recover
 
@@ -74,4 +73,6 @@ Run `pnpm install --frozen-lockfile` from `site/` before using these commands.
 | `pnpm lint` / `pnpm fmt` | Lint with Oxlint or format with Oxfmt. CI checks formatting with `pnpm fmt:check`. |
 | `pnpm build` / `pnpm preview` | Type-check and build `dist/`, or serve the built site locally. |
 
-For a standalone deployment, place the public `config.json` alongside the built `index.html`. Use the same reader origin when upgrading to preserve browser sign-ins.
+To run the combined service outside Docker, build the site first, then set `RMCSV_SITE_DIR` to the built `site/dist` directory, `RMCSV_DATA` to your data directory, and `RMCSV_PROVISION_FILE` to your token file when running `go run ./cmd/rmcsv`.
+
+If you already serve the reader as a separate static site, set its `config.json` to `{"relay":"https://notes.example.com"}` and set `RMCSV_READER_ORIGIN` on the service to that website’s exact origin.

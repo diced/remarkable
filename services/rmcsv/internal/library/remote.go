@@ -10,9 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -70,12 +68,12 @@ func request(ctx context.Context, a *vault.Access, token, method, suffix string,
 
 // The caller owns the response body on success and enforces the streaming limit.
 func relayResponse(ctx context.Context, a *vault.Access, token, method, suffix string, data []byte, limit int64) (*http.Response, int, error) {
-	u, err := url.Parse(a.URL)
-	if err != nil || u.Host == "" || u.User != nil || u.ForceQuery || u.RawQuery != "" || u.Fragment != "" || !validID(a.Vault) {
-		return nil, 0, errors.New("invalid relay URL or vault ID")
+	if !validID(a.Vault) {
+		return nil, 0, errors.New("invalid vault ID")
 	}
-	if u.Scheme != "https" && !(u.Scheme == "http" && net.ParseIP(u.Hostname()).IsLoopback()) {
-		return nil, 0, errors.New("use an HTTPS relay or a numeric HTTP loopback address")
+	u, err := vault.ParseServiceURL(a.URL)
+	if err != nil {
+		return nil, 0, err
 	}
 	endpoint := strings.TrimRight(u.String(), "/") + "/v2/vaults/" + a.Vault + suffix
 	req, err := http.NewRequestWithContext(ctx, method, endpoint, bytes.NewReader(data))

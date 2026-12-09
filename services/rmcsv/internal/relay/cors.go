@@ -9,26 +9,38 @@ import (
 	"strings"
 )
 
-// ReaderHandler allows the independently hosted client to read a vault and
-// answer an invitation. Native tablet clients authenticate on their usual routes.
+// ReaderHandler admits the bundled reader and optionally one separately hosted reader.
+// Native clients present their bearer credentials without browser request headers.
 func (s *Store) ReaderHandler(origin string) (http.Handler, error) {
-	if origin != "" {
-		u, err := url.Parse(origin)
-		if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" || u.RawQuery != "" ||
-			u.ForceQuery || u.Fragment != "" || strings.ContainsAny(origin, "*#%") ||
-			origin != u.Scheme+"://"+u.Host || (u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
-			return nil, errors.New("RMCSV_READER_ORIGIN must be one exact HTTPS origin (HTTP is supported on localhost and numeric loopback)")
-		}
+	if origin != "" && !validReaderOrigin(origin) {
+		return nil, errors.New("RMCSV_READER_ORIGIN must be one exact HTTPS origin (HTTP is supported on localhost and numeric loopback)")
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Add("Vary", "Origin")
+		w.Header().Add("Vary", "Sec-Fetch-Site")
 		origins := r.Header.Values("Origin")
-		if len(origins) == 0 && r.Method != http.MethodOptions {
+		sites := r.Header.Values("Sec-Fetch-Site")
+		if len(origins) == 0 && len(sites) == 0 && r.Method != http.MethodOptions {
 			s.ServeHTTP(w, r)
 			return
 		}
-		if origin == "" || len(origins) != 1 || origins[0] != origin {
+		if len(origins) > 1 || len(sites) > 1 || (len(origins) == 1 && !validReaderOrigin(origins[0])) {
+			http.Error(w, "Forbidden", http.StatusForbidden)
+			return
+		}
+		external := len(origins) == 1 && origins[0] == origin
+		// This header is set by the browser and remains accurate when a proxy terminates TLS.
+		// Without Fetch Metadata, use only the origin of the direct connection.
+		same := len(sites) == 1 && sites[0] == "same-origin"
+		if len(sites) == 0 && len(origins) == 1 {
+			scheme := "http"
+			if r.TLS != nil {
+				scheme = "https"
+			}
+			same = origins[0] == scheme+"://"+r.Host
+		}
+		if !same && !external {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
@@ -47,7 +59,9 @@ func (s *Store) ReaderHandler(origin string) (http.Handler, error) {
 			http.Error(w, "Forbidden", http.StatusForbidden)
 			return
 		}
-		w.Header().Set("Access-Control-Allow-Origin", origin)
+		if external {
+			w.Header().Set("Access-Control-Allow-Origin", origin)
+		}
 		if r.Method == http.MethodOptions {
 			w.Header().Set("Access-Control-Allow-Methods", method)
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type")
@@ -56,6 +70,13 @@ func (s *Store) ReaderHandler(origin string) (http.Handler, error) {
 		}
 		s.ServeHTTP(w, r)
 	}), nil
+}
+
+func validReaderOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	return err == nil && u.Hostname() != "" && u.User == nil && origin == u.Scheme+"://"+u.Host &&
+		!strings.ContainsAny(origin, `*#%,;'"\`) &&
+		(u.Scheme == "https" || (u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())))
 }
 
 func allowedPreflightHeaders(values []string) bool {

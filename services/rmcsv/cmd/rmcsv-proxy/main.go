@@ -72,13 +72,13 @@ func run(ctx context.Context, name string, args []string) error {
 			fs.DurationVar(&o.interval, "interval", 5*time.Minute, "time between local metadata checks")
 		}
 	case "link":
-		fs.StringVar(&o.site, "site", "", "trusted reader website (defaults to saved site)")
+		fs.StringVar(&o.site, "site", "", "reader website (defaults to the saved site or relay URL)")
 		fs.BoolVar(&o.panel, "panel", false, "communicate with the local tablet settings panel")
 	case "account":
 		fs.StringVar(&o.username, "username", "", "website username for this vault")
 	case "init", "setup":
-		fs.StringVar(&o.site, "reader-site", "", "save the independently hosted reader website for on-tablet linking")
-		fs.StringVar(&o.url, "url", "", "relay HTTPS URL (HTTP accepts a numeric loopback address)")
+		fs.StringVar(&o.site, "reader-site", "", "reader website for on-tablet linking (defaults to the relay URL)")
+		fs.StringVar(&o.url, "url", "", "relay HTTPS URL (HTTP accepts localhost or numeric loopback)")
 		fs.StringVar(&o.provision, "provision-file", "", "private file containing the relay provisioning credential")
 	case "publish":
 		fs.StringVar(&o.source, "source", "", "immutable local export of the tablet's native library")
@@ -229,11 +229,6 @@ func initialize(ctx context.Context, state string, o options) error {
 	if o.url == "" || o.provision == "" {
 		return errors.New("init requires --url and --provision-file")
 	}
-	if o.site != "" {
-		if _, err := library.ReaderSite(o.site, o.url); err != nil {
-			return err
-		}
-	}
 	token, err := endpoint.ReadFile(o.provision, 8192, true)
 	if err != nil {
 		return err
@@ -244,15 +239,13 @@ func initialize(ctx context.Context, state string, o options) error {
 	}
 	var owner vault.Owner
 	err = vault.Load(state, &owner)
-	if errors.Is(err, os.ErrNotExist) {
+	fresh := errors.Is(err, os.ErrNotExist)
+	if fresh {
 		if err := endpoint.Missing(state + ".pending"); err != nil {
 			return errors.New("writer state is missing beside a publication journal; recover the original writer identity first")
 		}
 		created, err := vault.NewOwner(o.url)
 		if err != nil {
-			return err
-		}
-		if err := vault.Create(state, created); err != nil {
 			return err
 		}
 		owner = *created
@@ -265,11 +258,21 @@ func initialize(ctx context.Context, state string, o options) error {
 	if owner.URL != strings.TrimRight(o.url, "/") {
 		return errors.New("existing state belongs to a different relay")
 	}
+	site, err := readerAddress(&owner, o.site)
+	if err != nil {
+		return err
+	}
+	if fresh {
+		owner.ReaderSite = site
+		if err := vault.Create(state, &owner); err != nil {
+			return err
+		}
+	}
 	if err := library.Register(ctx, &owner, credential); err != nil {
 		return fmt.Errorf("tablet identity saved; retry init with the same state and relay: %w", err)
 	}
-	if o.site != "" && owner.ReaderSite != o.site {
-		owner.ReaderSite = o.site
+	if owner.ReaderSite != site {
+		owner.ReaderSite = site
 		if err := vault.Save(state, &owner); err != nil {
 			return err
 		}

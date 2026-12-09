@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -18,30 +17,23 @@ import (
 	"rmcsv/internal/vault"
 )
 
-// ReaderSite validates a URL supplied by the owner, independently of the relay.
-func ReaderSite(value, relay string) (*url.URL, error) {
-	u, err := url.Parse(value)
-	if err != nil || u.Hostname() == "" || u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery ||
-		(u.Scheme != "https" && !(u.Scheme == "http" && (u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback()))) {
-		return nil, errors.New("reader site must be a trusted HTTPS address (numeric loopback HTTP is supported locally)")
+// ReaderSite uses the configured relay for a combined deployment unless the owner supplies a reader address.
+func ReaderSite(site, relay string) (*url.URL, error) {
+	if site != "" {
+		return vault.ParseServiceURL(site)
 	}
-	store, err := url.Parse(relay)
+	base, err := vault.ParseServiceURL(relay)
 	if err != nil {
-		return nil, errors.New("invalid relay URL")
+		return nil, err
 	}
-	port := func(v *url.URL) string {
-		if v.Port() != "" {
-			return v.Port()
+	// Relative assets and config.json must resolve inside a reverse proxy's mount directory.
+	if base.Path != "" && !strings.HasSuffix(base.EscapedPath(), "/") {
+		base.Path += "/"
+		if base.RawPath != "" {
+			base.RawPath += "/"
 		}
-		if v.Scheme == "https" {
-			return "443"
-		}
-		return "80"
 	}
-	if strings.EqualFold(u.Hostname(), store.Hostname()) && u.Scheme == store.Scheme && port(u) == port(store) {
-		return nil, errors.New("serve the reader from an origin independently controlled from the storage relay")
-	}
-	return u, nil
+	return base, nil
 }
 
 // LinkBrowser uses a one-time invitation as a secret shared directly by the owner

@@ -1,4 +1,4 @@
-// Command rmcsv runs the ciphertext storage relay.
+// Command rmcsv serves the encrypted storage API and its browser reader.
 package main
 
 import (
@@ -50,7 +50,11 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
-	handler, err := st.ReaderHandler(os.Getenv("RMCSV_READER_ORIGIN"))
+	api, err := st.ReaderHandler(os.Getenv("RMCSV_READER_ORIGIN"))
+	if err != nil {
+		return err
+	}
+	handler, err := newSiteHandler(api, env("RMCSV_SITE_DIR", "/www"), os.Getenv("RMCSV_PUBLIC_RELAY"))
 	if err != nil {
 		return err
 	}

@@ -1,91 +1,120 @@
 # rmcsv
 
-**reMarkable Cloud Sync Viewer** connects the tablet’s built-in notebook sync to your own encrypted server. The website lets you read, export, upload and edit your library. The tablet proxy encrypts outgoing objects, decrypts downloads and signs library revisions. The server stores the ciphertext.
+**reMarkable Cloud Sync Viewer** lets you keep writing in the stock notebook app and read, export or organize your files from a browser. Once synced, your notebooks are available even when the tablet is asleep.
 
-## Set up your tablet
+Your tablet encrypts the files and your browser decrypts them. The server stores encrypted data and delivers the sign-in page, so use a host you trust.
 
-1. From a successful **Build rmcsv clients** run under GitHub Actions, download the `rmcsv-proxy-rm2-armv7.tar.gz` artifact. Extract `rmcsv-proxy`, copy it into the tablet’s home directory and run `chmod 700 ~/rmcsv-proxy`. Close the current notebook, allow space for one full copy and run `~/rmcsv-proxy setup` in the tablet terminal. [Build workflow](../../.github/workflows/rmcsv-clients.yml)
-2. Enter the relay URL and the administrator’s provisioning token. Setup verifies a copy of My files and asks before publishing it. The count includes native page files, thumbnails, folders and Trash.
-3. Choose a username and a strong password of at least 16 characters. Enter them at the same URL in your browser. A new browser can sign in without the tablet present. On a shared computer, use **Sign out** when finished.
+## 1. Run rmcsv with Docker
 
-If you set a website password before usernames were introduced, run `rmcsv-proxy account --username YOUR_NAME` once on that tablet. It keeps the current password.
+Use the included [Docker Compose file](compose.yaml) to run the website and sync API together.
 
-### Connect native sync
+1. Save a new token from `openssl rand -hex 32` in `secrets/provision.token`. The container must be able to read it.
+2. Run `docker compose up -d --no-build` from this directory.
+3. Point your HTTPS reverse proxy at `127.0.0.1:8081`.
 
-**Already set up with the standard rmfakecloud proxy?** Keep your existing vault, website username and password. Update the server and copy the new `rmcsv-proxy` binary to the tablet. Stop any old `rmcsv-proxy watch` process for this vault. With the server reachable and the tablet’s My files up to date, run this once:
+## 2. Set up the tablet
+
+1. Download `rmcsv-proxy-rm2-armv7.tar.gz` from a successful [Build rmcsv clients run](https://github.com/diced/remarkable/actions/workflows/rmcsv-clients.yml). Extract `rmcsv-proxy` and copy it to your reMarkable 2’s home directory.
+2. Close your notebook and leave room for one copy of **My files**. Run these commands in the tablet terminal.
+
+   ```sh
+   chmod 700 ~/rmcsv-proxy
+   ~/rmcsv-proxy setup
+   ```
+
+3. Enter the HTTPS address and the token from the server’s `secrets/provision.token`. Review the verified copy of **My files**, then confirm the upload. The count includes pages and attachments.
+4. Choose a username and a password of at least 16 characters. **Open the same HTTPS address in your browser** and sign in with those credentials.
+
+## 3. Enable ongoing sync
+
+`setup` uploads the first backup. For two-way sync, choose the option that matches your tablet.
+
+<details>
+<summary>I already use the standard rmfakecloud proxy</summary>
+
+Bring any cloud-only documents onto the tablet and stop any `rmcsv-proxy watch` process. Then activate rmcsv on the tablet.
 
 ```sh
 ~/rmcsv-proxy activate
 ```
 
-Activation takes a verified baseline from the tablet and checks the native root. It reuses the existing loopback hostname routing, trusted certificate and paired account. It switches the proxy service’s executable under `/home/root/rmfakecloud` and keeps the original alongside it. Subsequent syncs run automatically, including after a reboot. Run `~/rmcsv-proxy deactivate` to restore the previous cloud route. The encrypted vault keeps its native history. Reactivation checks the tablet’s cached generation and holds if the two cloud histories have diverged. Bring any documents that exist only in the previous cloud onto the tablet before cutover.
+This reuses your routing, trusted certificate and paired account. Sync starts automatically after reboot. To restore the previous proxy, run `~/rmcsv-proxy deactivate`.
 
-**Custom routing.** Point native cloud discovery at loopback and run `rmcsv-proxy serve --listen 127.0.0.1:443 --native-host HOST --tls-cert CHAIN --tls-key KEY` in your service manager. The tablet must trust the certificate for discovery and the returned hostname. The relay URL comes from `setup`. For a tablet with no paired native account, run `rmcsv-proxy native-code` and enter the code under Settings → Account. [Native host and certificate setup](https://github.com/ddvk/rmfakecloud/blob/962a73be4f7ad54aa0818987be34010c252a4753/docs/remarkable/setup.md)
+</details>
 
-## Use the website
+<details>
+<summary>I have a fresh tablet or manage my own proxy service</summary>
 
-| Open | What you can do |
-| --- | --- |
-| Library | Browse and search My files, Favorites and Trash. Upload a PDF, EPUB or native `.rmdoc`, create folders, rename, move, favorite, trash or restore items. |
-| Reader | Scroll through native ink, captured images and original PDF pages. Use the thumbnail rail to jump, zoom for detail, or collect sheets from several notebooks. A paginated EPUB needs the tablet’s converted PDF. |
-| Export | Select sheets, enter page ranges, or find annotated pages and their neighbors. Download a combined PDF, individual PDFs in a ZIP, PNGs, SVGs, or the original file. |
-| PDF tools | Arrange or merge sheets, crop margins, split spreads, interleave scans, or insert note paper. Download the result or submit it to your tablet as a new PDF. Cropping changes the visible page bounds and retains the underlying content. |
-| Screen Share | Open the viewer and run `~/rmcsv-proxy screen` on the tablet. Stop with Ctrl-C. This uses the XOVI message broker and rm-shot to send encrypted screen captures. |
-
-Signed-in changes appear in the website immediately, including while the tablet is asleep. Uploads support files up to 64 MiB. When connected, the proxy picks up encrypted changes and notifies xochitl. New documents arrive through the normal My files sync while the tablet stays open. If concurrent edits conflict, the website lets you inspect the conflict and recover the uploaded file.
-
-## Host rmcsv
-
-One service serves the reader at `/` and the storage API at `/v2/` on port **8081**. Forward your HTTPS hostname to that port and use the same public URL on the tablet and in your browser. The image is `ghcr.io/diced/rmcsv:latest` for Linux AMD64 and ARM64.
-
-From `services/rmcsv/`, create a provisioning token once for a new installation, then start the published image.
+Route the native cloud hostnames to loopback and install a trusted certificate covering them. Run the following command through the tablet’s service manager using your hostname and certificate paths. [Routing and certificate reference](https://github.com/ddvk/rmfakecloud/blob/962a73be4f7ad54aa0818987be34010c252a4753/docs/remarkable/setup.md#manual)
 
 ```sh
-install -d -m 700 secrets
-(umask 077 && set -C && openssl rand -hex 32 > secrets/provision.token) && chmod 0444 secrets/provision.token
-docker compose up -d --pull always --no-build
+~/rmcsv-proxy serve --listen 127.0.0.1:443 --native-host HOST --tls-cert CHAIN --tls-key KEY
 ```
 
-For a local source build, use `docker compose up -d --build`. Compose binds to loopback by default. You can open `http://127.0.0.1:8081/` on the host. The tablet needs a reachable HTTPS address. [Configuration example](.env.example)
+For an unpaired tablet, run `~/rmcsv-proxy native-code` and enter the code under **Settings → Account**.
 
-**Upgrading from the two-service deployment.** Keep the existing relay URL, provisioning token, and `vault-v2` volume. Route the whole hostname to port 8081 and run `docker compose up -d --pull always --no-build --remove-orphans` to retire the old reader container. Open the relay URL and sign in with your existing username and password. A change of website hostname can require enrolling a new passkey.
+</details>
 
-The tablet encrypts files before upload and the browser decrypts them locally. The host also delivers the code that handles your password, so anyone who can replace that code is trusted when you sign in.
+To check two-way sync, make a small edit with the tablet on Wi-Fi. After it syncs, refresh the website and open the notebook to see the edit.
 
-## Back up and recover
+**Only want backups?** Run `~/rmcsv-proxy sync` for one snapshot, or `~/rmcsv-proxy watch` to check every five minutes while it runs.
 
-| Task | Command on the tablet |
+## In the browser
+
+| Task | Where to go |
 | --- | --- |
-| Take periodic backups on a backup-only install | `rmcsv-proxy sync` for one backup, or `rmcsv-proxy watch` to check every five minutes while running. |
-| Record intentional removals on a backup-only install | `rmcsv-proxy capture --dest DIR`. Review this new directory, then run `rmcsv-proxy publish --source DIR --remove-list FILE`. The JSON list must name every missing relative path exactly. |
-| Replace a forgotten password | `rmcsv-proxy setup`. Previously issued readers can still decrypt revisions from the same encryption period. |
-| Revoke future access | `rmcsv-proxy rotate`, then `rmcsv-proxy setup`. Allow native sync to publish under the new key (or publish a snapshot on a backup-only install), then choose a new password. Retained web readers can sign in again at the same address. Renew native readers with a fresh grant. Confirming reuse of the old password grants its holders access again. |
-| Create a writer recovery kit | `rmcsv-proxy recovery-export --secret-file KEY --bundle-file BUNDLE`. Store the secret separately from the encrypted bundle and back up the relay volume. Export a fresh kit after the first published backup and after each key rotation. A kit made before the first backup contains only the writer identity. |
-| Recover a lost writer | Take the old writer permanently offline. Use `rmcsv-proxy recovery-import --old-tablet-fenced --secret-file KEY --bundle-file BUNDLE` in a fresh identity directory, then `rmcsv-proxy recovery-verify --old-tablet-fenced` there. Both commands accept `--state-dir DIR`. |
+| Upload or organize files | **Library** supports search, folders, favorites and Trash. Upload a PDF, EPUB or `.rmdoc` up to 64 MiB. Changes reach an offline tablet when it reconnects. |
+| Read or export a notebook | **Reader** shows handwriting, captures and original PDFs. Export selected pages as PDF, PNG or SVG, or download the original or a `.rmdoc`. |
+| Create a new PDF | **PDF tools** can merge, reorder, crop and split pages. Download the result or send it to the tablet. Cropping retains the underlying content. |
+| Share your tablet screen | Open **Screen Share** and run `~/rmcsv-proxy screen` on the tablet. Press Ctrl-C to stop. Requires XOVI’s message broker and rm-shot. |
 
-**Restore a full snapshot.** On a trusted computer run `rmcsv-reader init`. Verify its public key on the tablet and run `rmcsv-proxy enroll --reader-key PUBLIC_KEY --grant-file reader.grant`. Transfer the grant to the computer, independently verify the tablet’s vault ID, then run `rmcsv-reader accept --grant-file reader.grant --vault VAULT_ID` and `rmcsv-reader restore --dest NEW_DIR`. Add `--revision N` for a snapshot whose key the reader holds. The destination appears after verification. A forced stop can leave a private `.rmcsv-restore-incomplete-*` directory beside it. Retry the restore into a new destination before discarding leftover files.
+## Backups and recovery
 
-**Moving from v1.** Preserve the old volume and key offline, keep an independent native backup, and reconcile cloud-only documents before creating the new vault on a fresh volume.
+Back up the server’s `vault-v2` volume. On the tablet, create a recovery kit after your first backup and each key rotation. Store the secret separately from the encrypted bundle.
+
+```sh
+~/rmcsv-proxy recovery-export --secret-file KEY --bundle-file BUNDLE
+```
+
+<details>
+<summary>Restore My files to a computer</summary>
+
+1. Get the `rmcsv-reader` artifact for your computer from the [client builds](https://github.com/diced/remarkable/actions/workflows/rmcsv-clients.yml). Extract it, run `rmcsv-reader init`, and verify its public key on the tablet.
+2. On the tablet, run `~/rmcsv-proxy enroll --reader-key PUBLIC_KEY --grant-file reader.grant`. Transfer the grant to the computer and independently confirm the tablet’s vault ID.
+3. On the computer, accept the grant and restore into a new directory.
+
+   ```sh
+   rmcsv-reader accept --grant-file reader.grant --vault VAULT_ID
+   rmcsv-reader restore --dest NEW_DIR
+   ```
+
+Add `--revision N` to restore an older snapshot whose key the reader holds.
+
+</details>
+
+<details>
+<summary>Recover a lost tablet or replace a password</summary>
+
+**Lost tablet.** Take the old writer permanently offline. On its replacement, import and verify the recovery kit in a fresh identity directory.
+
+```sh
+~/rmcsv-proxy recovery-import --state-dir NEW_DIR --old-tablet-fenced --secret-file KEY --bundle-file BUNDLE
+~/rmcsv-proxy recovery-verify --state-dir NEW_DIR --old-tablet-fenced
+```
+
+**Forgotten password.** Run `~/rmcsv-proxy setup` on the original tablet. Previously enrolled readers keep their existing keys. To revoke access to future backups, run `~/rmcsv-proxy rotate`, then `~/rmcsv-proxy setup` and choose a new password. Renew grants for trusted native readers.
+
+</details>
+
+<details>
+<summary>Upgrade an older installation</summary>
+
+- **Two containers.** Keep the URL, token and `vault-v2` volume. Route the entire hostname to port 8081 and run `docker compose up -d --pull always --no-build --remove-orphans`.
+- **Password without a username.** Run `~/rmcsv-proxy account --username YOUR_NAME` on the tablet to keep your password.
+- **v1 storage.** Keep the old volume and key offline. Make a separate backup and bring cloud-only documents onto the tablet before creating a new vault on a fresh volume.
+
+</details>
 
 ## Development
 
-Build the publisher and native reader from this directory with Go 1.26.10+.
-
-```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o bin/rmcsv-proxy ./cmd/rmcsv-proxy
-go build -o bin/rmcsv-reader ./cmd/rmcsv-reader
-```
-
-The React and TypeScript reader lives in `site/`. Each screen owns its UI and state in `auth/`, `library/`, `viewer/`, `export/`, `pdf-tools/` or `screen/` under `src/`. Shared shadcn/ui controls live in `src/components/ui/`. Edit `src/styles/theme.css` for the Tailwind light and dark colors, fonts and corner radius.
-
-Run `pnpm install --frozen-lockfile` from `site/` before using these commands.
-
-| Command | Purpose |
-| --- | --- |
-| `pnpm dev` | Start Vite with Fast Refresh. |
-| `pnpm lint` / `pnpm fmt` | Lint with Oxlint or format with Oxfmt. CI checks formatting with `pnpm fmt:check`. |
-| `pnpm build` / `pnpm preview` | Type-check and build `dist/`, or serve the built site locally. |
-
-To run the combined service outside Docker, build the site first, then set `RMCSV_SITE_DIR` to the built `site/dist` directory, `RMCSV_DATA` to your data directory, and `RMCSV_PROVISION_FILE` to your token file when running `go run ./cmd/rmcsv`.
-
-If you already serve the reader as a separate static site, set its `config.json` to `{"relay":"https://notes.example.com"}` and set `RMCSV_READER_ORIGIN` on the service to that website’s exact origin.
+Run `docker compose up -d --build` here to build the combined service. For the web UI, run `pnpm install --frozen-lockfile` and `pnpm dev` in `site/`. The [client build workflow](../../.github/workflows/rmcsv-clients.yml) shows how to build the Go binaries. See [tablet commands](cmd/rmcsv-proxy/main.go) for manual snapshots and removal lists.

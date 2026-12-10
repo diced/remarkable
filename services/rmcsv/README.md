@@ -14,7 +14,14 @@ Use the included [Docker Compose file](compose.yaml) to run the website and sync
 
 ## 2. Set up the tablet
 
-1. Download `rmcsv-proxy-rm2-armv7.tar.gz` from a successful [Build rmcsv clients run](https://github.com/diced/remarkable/actions/workflows/rmcsv-clients.yml). Extract `rmcsv-proxy` and copy it to your reMarkable 2’s home directory.
+| Tablet | Proxy archive | Verified on hardware |
+| --- | --- | --- |
+| reMarkable 1 and 2 | `rmcsv-proxy-rm2-armv7.tar.gz` | reMarkable 2 on firmware 3.29.2.1 only |
+| Paper Pro, Paper Pro Move and Paper Pure | `rmcsv-proxy-paper-arm64.tar.gz` | Awaiting device verification |
+
+On the Paper models, SSH requires Developer Mode. Enabling it factory-resets the tablet, so back up local files first. [reMarkable’s Developer Mode guide](https://support.remarkable.com/s/article/Developer-mode)
+
+1. Download the archive for your model, extract `rmcsv-proxy` and copy it to the tablet’s home directory. [GitHub Actions downloads](https://github.com/diced/remarkable/actions/workflows/rmcsv-clients.yml)
 2. Close your notebook and leave room for one copy of **My files**. Run these commands in the tablet terminal.
 
    ```sh

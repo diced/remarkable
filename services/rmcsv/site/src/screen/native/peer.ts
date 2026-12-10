@@ -1,0 +1,134 @@
+import { maxFrame } from './screenProtocol';
+
+export type NativeSignal = {
+  type: string;
+  peer?: string;
+  iceServers?: RTCIceServer[];
+  description?: string;
+  sdp?: string;
+  candidate?: string;
+  mid?: string;
+};
+
+export class ScreenConnectionError extends Error {}
+
+// xochitl creates the channel and sends native framebuffer and pen updates.
+export class NativePeer {
+  private deadline: ReturnType<typeof setTimeout>;
+  private pc: RTCPeerConnection;
+  private channel?: RTCDataChannel;
+  private stopped = false;
+  private candidates: RTCIceCandidateInit[] = [];
+  private answered = false;
+
+  constructor(
+    iceServers: RTCIceServer[],
+    private receive: (data: Uint8Array<ArrayBuffer>) => Promise<void>,
+    private end: (reason: Error) => void,
+  ) {
+    this.pc = new RTCPeerConnection({ iceServers });
+    const connectionFailed = () =>
+      this.end(
+        new ScreenConnectionError('WebRTC could not reach the tablet. Check the network or TURN settings.'),
+      );
+    this.deadline = setTimeout(connectionFailed, 25_000);
+    this.pc.ondatachannel = ({ channel }) => this.attach(channel);
+    this.pc.onconnectionstatechange = () => {
+      if (this.pc.connectionState === 'failed') connectionFailed();
+    };
+  }
+  private attach(channel: RTCDataChannel) {
+    if (this.stopped || this.channel) {
+      channel.close();
+      return;
+    }
+    this.channel = channel;
+    channel.binaryType = 'arraybuffer';
+    let greeted = false;
+    const greet = () => {
+      if (!greeted) {
+        greeted = true;
+        clearTimeout(this.deadline);
+        channel.send(new TextEncoder().encode('reMarkable\0\0'));
+      }
+    };
+    channel.onopen = greet;
+    if (channel.readyState === 'open') greet();
+    channel.onclose = () => {
+      if (!this.stopped) this.end(new Error('The tablet ended Screen Share.'));
+    };
+    channel.onerror = () => this.end(new Error('The screen data channel closed.'));
+    let queue = Promise.resolve(),
+      bytes = 0,
+      messages = 0;
+    channel.onmessage = ({ data }) => {
+      if (this.stopped || !(data instanceof ArrayBuffer)) return;
+      bytes += data.byteLength;
+      messages++;
+      if (bytes > 2 * maxFrame || messages > 1024) {
+        this.end(new Error('The browser fell behind the live screen.'));
+        return;
+      }
+      queue = queue
+        .then(async () => {
+          try {
+            if (!this.stopped) await this.receive(new Uint8Array(data));
+          } finally {
+            bytes -= data.byteLength;
+            messages--;
+          }
+        })
+        .catch(this.end);
+    };
+  }
+
+  async signal(msg: NativeSignal, stop: AbortSignal): Promise<string | undefined> {
+    const pc = this.pc;
+    if (msg.type === 'candidate' && msg.candidate) {
+      const candidate = { candidate: msg.candidate, sdpMid: msg.mid || '0' };
+      if (pc.remoteDescription) await pc.addIceCandidate(candidate).catch(() => {});
+      else if (this.candidates.length < 128) this.candidates.push(candidate);
+      return;
+    }
+    if (msg.type !== 'offer' || this.answered) return;
+    await pc.setRemoteDescription({ type: 'offer', sdp: msg.description || msg.sdp });
+    for (const candidate of this.candidates) await pc.addIceCandidate(candidate).catch(() => {});
+    this.candidates = [];
+    await pc.setLocalDescription(await pc.createAnswer());
+    // Some firmware cannot handle trickled browser mDNS candidates. Gather the
+    // complete answer, including TURN candidates, before forwarding it to xochitl.
+    if (pc.iceGatheringState !== 'complete' && !stop.aborted) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer);
+          pc.removeEventListener('icegatheringstatechange', change);
+          stop.removeEventListener('abort', finish);
+          resolve();
+        };
+        const change = () => {
+          if (pc.iceGatheringState === 'complete') finish();
+        };
+        const timer = setTimeout(finish, 5000);
+        stop.addEventListener('abort', finish, { once: true });
+        pc.addEventListener('icegatheringstatechange', change);
+        change();
+      });
+    }
+    stop.throwIfAborted();
+    this.answered = true;
+    return pc.localDescription?.sdp;
+  }
+
+  close() {
+    this.stopped = true;
+    clearTimeout(this.deadline);
+    if (this.channel?.readyState === 'open') {
+      try {
+        this.channel.send(new Uint8Array([0, 0, 0, 101]));
+      } catch {
+        /* Already closed. */
+      }
+    }
+    this.pc.close();
+  }
+}

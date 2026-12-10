@@ -11,6 +11,31 @@ export async function screenFrame(access: Access, after: number, signal?: AbortS
   if (response.status === 204) return { kind: 'unchanged' };
   if (!response.ok) throw Error('Screen share is unavailable.');
   const data = await readBytes(response, (8 << 20) + 8192);
+  const { plaintext: png, stamp } = await openScreenPacket(access, data, 'screen', after);
+  try {
+    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
+    if (
+      png.length < 33 ||
+      view.getUint32(0) !== 0x89504e47 ||
+      view.getUint32(4) !== 0x0d0a1a0a ||
+      view.getUint32(12) !== 0x49484452
+    )
+      throw Error('Invalid screen image.');
+    const w = view.getUint32(16),
+      h = view.getUint32(20);
+    if (!w || !h || w > 16384 || h > 16384 || w * h > 16_000_000) throw Error('Invalid screen dimensions.');
+    return { kind: 'frame', stamp, png: new Blob([png], { type: 'image/png' }) };
+  } finally {
+    png.fill(0);
+  }
+}
+
+export async function openScreenPacket(
+  access: Access,
+  data: Uint8Array<ArrayBuffer>,
+  kind: 'screen' | 'screen-signal',
+  after = 0,
+) {
   if (data.length <= 140) throw Error('Invalid screen frame.');
   const header = new DataView(data.buffer, data.byteOffset, 16);
   const stamp = Number(header.getBigUint64(0)),
@@ -31,21 +56,5 @@ export async function screenFrame(access: Access, after: number, signal?: AbortS
   message.set(data.subarray(0, 16), domain.length);
   message.set(new Uint8Array(digest), domain.length + 16);
   await verifySignature(access.vault, data.subarray(16, 80), message);
-  const png = await openObject(access, 'screen', ciphertext, epoch);
-  try {
-    const view = new DataView(png.buffer, png.byteOffset, png.byteLength);
-    if (
-      png.length < 33 ||
-      view.getUint32(0) !== 0x89504e47 ||
-      view.getUint32(4) !== 0x0d0a1a0a ||
-      view.getUint32(12) !== 0x49484452
-    )
-      throw Error('Invalid screen image.');
-    const w = view.getUint32(16),
-      h = view.getUint32(20);
-    if (!w || !h || w > 16384 || h > 16384 || w * h > 16_000_000) throw Error('Invalid screen dimensions.');
-    return { kind: 'frame', stamp, png: new Blob([png], { type: 'image/png' }) };
-  } finally {
-    png.fill(0);
-  }
+  return { stamp, plaintext: await openObject(access, kind, ciphertext, epoch) };
 }

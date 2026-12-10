@@ -12,6 +12,7 @@ services:
       RMCSV_LISTEN: ":8081"
       RMCSV_BEHIND_PROXY: "true"
       RMCSV_READER_ORIGIN: ${RMCSV_READER_ORIGIN:-}
+      ICE_SERVERS: "${ICE_SERVERS:-[]}"
       RMCSV_DATA: /data
       RMCSV_PROVISION_FILE: /run/secrets/rmcsv_provision
     secrets:

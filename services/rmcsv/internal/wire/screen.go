@@ -12,6 +12,10 @@ import (
 // receiver's wall clock bound replay even if the relay withholds a stop notification.
 const ScreenHeader = 16 + ed25519.SignatureSize
 const MaxScreenPacket = (8 << 20) + 8192
+
+// Signaling records encrypt a viewer challenge, sequence number and SDP or ICE message.
+const MaxSignalData = 128 << 10
+const MaxSignalPacket = MaxSignalData + 8192
 const ScreenLifetime = 20 * time.Second
 
 func ScreenSigningBytes(packet []byte) []byte {

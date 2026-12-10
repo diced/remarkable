@@ -43,6 +43,11 @@ export interface SyncIssue {
 export interface Library {
   issues: readonly SyncIssue[];
   dismissIssue(id: string, signal: AbortSignal, authorize?: () => Promise<void>): Promise<void>;
+  liveScreen(
+    signal: AbortSignal,
+    receive: (message: Uint8Array<ArrayBuffer>) => Promise<void>,
+    active: () => void,
+  ): Promise<'idle' | 'snapshots' | 'unsupported' | 'ended'>;
   screen(after: number, signal?: AbortSignal): Promise<import('../screen/frames').FrameResult>;
   head: SignedHead;
   submitChange: SubmitChange;

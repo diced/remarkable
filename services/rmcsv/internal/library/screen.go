@@ -29,7 +29,7 @@ func (p ScreenPublisher) Publish(ctx context.Context, png []byte) error {
 	}
 	key := ed25519.NewKeyFromSeed(o.SigningSeed)
 	defer clear(key)
-	packet, err := screenPacket(o, key, png)
+	packet, err := screenPacket(o, key, "screen", png)
 	if err != nil {
 		return err
 	}
@@ -85,8 +85,8 @@ func ShareScreen(ctx context.Context, o *vault.Owner, capture func(context.Conte
 	return nil
 }
 
-func screenPacket(o *vault.Owner, key ed25519.PrivateKey, png []byte) ([]byte, error) {
-	sealed, err := vault.Seal(o.Key, "screen", png)
+func screenPacket(o *vault.Owner, key ed25519.PrivateKey, kind string, content []byte) ([]byte, error) {
+	sealed, err := vault.Seal(o.Key, kind, content)
 	if err != nil {
 		return nil, err
 	}

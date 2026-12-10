@@ -68,6 +68,29 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	id := parts[3]
 	token := bearer(r)
 	if len(parts) >= 5 && parts[4] == "screen" {
+		if len(parts) == 6 && parts[5] == "ice" && r.Method == http.MethodGet {
+			s.screenICE(w, id, token)
+			return
+		}
+		if len(parts) == 7 && parts[5] == "live" && wire.ValidID(parts[6]) && r.Method == http.MethodPost {
+			s.answerScreen(w, r, viewerKey{id, parts[6]}, token)
+			return
+		}
+		if len(parts) == 6 && parts[5] == "receivers" && r.Method == http.MethodGet {
+			s.screenReceivers(w, r, id, token)
+			return
+		}
+		if len(parts) == 7 && wire.ValidID(parts[6]) && r.Method == http.MethodGet {
+			key := viewerKey{id, parts[6]}
+			switch parts[5] {
+			case "live":
+				s.watchScreen(w, r, key, token)
+				return
+			case "publish":
+				s.publishScreen(w, r, key, token)
+				return
+			}
+		}
 		var after int64
 		if len(parts) == 6 && r.Method == http.MethodGet {
 			var err error

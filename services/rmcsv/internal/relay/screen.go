@@ -14,9 +14,9 @@ import (
 // Only the latest signed, encrypted frame is kept. Both reader interest and
 // unattended frames expire without relying on either side to disconnect cleanly.
 type screenSlot struct {
-	demand, expires time.Time
-	data            []byte
-	timer           *time.Timer
+	demand, expires, nativeUntil, snapshotUntil time.Time
+	data                                        []byte
+	timer                                       *time.Timer
 }
 type screenStreams struct {
 	mu    sync.Mutex
@@ -34,6 +34,12 @@ func (ss *screenStreams) expiry(id string, s *screenSlot) {
 		s.data = nil
 	}
 	next := s.demand
+	if s.nativeUntil.After(next) {
+		next = s.nativeUntil
+	}
+	if s.snapshotUntil.After(next) {
+		next = s.snapshotUntil
+	}
 	if s.data != nil && (next.Before(now) || s.expires.Before(next)) {
 		next = s.expires
 	}
@@ -42,6 +48,23 @@ func (ss *screenStreams) expiry(id string, s *screenSlot) {
 		return
 	}
 	s.timer.Reset(next.Sub(now))
+}
+
+// Caller holds ss.mu. Slots expire when both the viewer and tablet leases lapse.
+func (ss *screenStreams) slot(id string) *screenSlot {
+	if entry := ss.slots[id]; entry != nil {
+		return entry
+	}
+	if len(ss.slots) >= 32 {
+		return nil
+	}
+	if ss.slots == nil {
+		ss.slots = make(map[string]*screenSlot)
+	}
+	entry := &screenSlot{}
+	ss.slots[id] = entry
+	entry.timer = time.AfterFunc(8*time.Second, func() { ss.expiry(id, entry) })
+	return entry
 }
 
 func (s *Store) serveScreen(w http.ResponseWriter, r *http.Request, id, token string, after int64) {
@@ -85,18 +108,11 @@ func (s *Store) serveScreen(w http.ResponseWriter, r *http.Request, id, token st
 	now := time.Now()
 	switch r.Method {
 	case http.MethodGet:
+		entry = ss.slot(id)
 		if entry == nil {
-			if len(ss.slots) >= 32 {
-				ss.mu.Unlock()
-				w.WriteHeader(http.StatusTooManyRequests)
-				return
-			}
-			if ss.slots == nil {
-				ss.slots = make(map[string]*screenSlot)
-			}
-			entry = &screenSlot{}
-			ss.slots[id] = entry
-			entry.timer = time.AfterFunc(8*time.Second, func() { ss.expiry(id, entry) })
+			ss.mu.Unlock()
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
 		}
 		entry.demand = now.Add(8 * time.Second)
 		if now.Before(entry.expires) {
@@ -115,7 +131,16 @@ func (s *Store) serveScreen(w http.ResponseWriter, r *http.Request, id, token st
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		_, _ = w.Write(data)
 	case http.MethodHead:
-		wanted := entry != nil && now.Before(entry.demand)
+		// A snapshot-only publisher announces itself even before a reader arrives.
+		// This keeps an idle modern viewer from requesting an expensive PNG.
+		entry = ss.slot(id)
+		if entry == nil {
+			ss.mu.Unlock()
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		entry.snapshotUntil = now.Add(12 * time.Second)
+		wanted := now.Before(entry.demand)
 		ss.mu.Unlock()
 		if !wanted {
 			w.WriteHeader(http.StatusNoContent)

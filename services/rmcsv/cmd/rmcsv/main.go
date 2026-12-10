@@ -50,6 +50,9 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer st.Close()
+	if err := st.SetScreenICE(os.Getenv("ICE_SERVERS")); err != nil {
+		return err
+	}
 	api, err := st.ReaderHandler(os.Getenv("RMCSV_READER_ORIGIN"))
 	if err != nil {
 		return err

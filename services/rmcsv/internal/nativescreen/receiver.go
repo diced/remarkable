@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log"
 	"net"
+	"strconv"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -51,11 +54,34 @@ func localPeer() (*webrtc.PeerConnection, error) {
 	return webrtc.NewAPI(webrtc.WithSettingEngine(settings)).NewPeerConnection(webrtc.Configuration{})
 }
 
+// Report fixed stages only. Library errors can embed SDP, ICE credentials or addresses.
+func (v *receiver) failed(stage string) {
+	if v.ctx.Err() == nil {
+		log.Printf("Screen Share: %s", stage)
+		v.cancel()
+	}
+}
+
+func offerFailure(err error) string {
+	switch {
+	case errors.Is(err, webrtc.ErrSessionDescriptionNoFingerprint):
+		return "offer missing DTLS fingerprint"
+	case errors.Is(err, webrtc.ErrSessionDescriptionMissingIceUfrag), errors.Is(err, webrtc.ErrSessionDescriptionMissingIcePwd):
+		return "offer missing ICE credentials"
+	case errors.Is(err, strconv.ErrRange):
+		return "offer numeric field out of range"
+	case strings.HasPrefix(err.Error(), "sdp:"):
+		return "offer SDP syntax rejected"
+	default:
+		return "offer rejected"
+	}
+}
 func (v *receiver) connect(notify func(map[string]any) bool) {
 	defer close(v.done)
 	defer v.cancel()
 	pc, err := localPeer()
 	if err != nil {
+		v.failed("could not create local WebRTC peer")
 		return
 	}
 	defer pc.Close()
@@ -68,7 +94,7 @@ func (v *receiver) connect(notify func(map[string]any) bool) {
 		}
 		dc.OnOpen(func() {
 			if dc.Send([]byte("reMarkable\x00\x00")) != nil {
-				v.cancel()
+				v.failed("data channel greeting failed")
 				return
 			}
 			select {
@@ -77,16 +103,27 @@ func (v *receiver) connect(notify func(map[string]any) bool) {
 			}
 		})
 		dc.OnMessage(func(m webrtc.DataChannelMessage) {
-			if v.ctx.Err() == nil && (m.IsString || v.display.receive(m.Data) != nil) {
-				v.cancel()
+			if v.ctx.Err() != nil {
+				return
+			}
+			if m.IsString {
+				v.failed("unexpected text message on screen channel")
+				return
+			}
+			if err := v.display.receive(m.Data); err != nil {
+				if errors.Is(err, io.EOF) {
+					v.cancel()
+					return
+				}
+				v.failed("native screen update rejected: " + screenError(err))
 			}
 		})
-		dc.OnClose(v.cancel)
-		dc.OnError(func(error) { v.cancel() })
+		dc.OnClose(func() { v.failed("native screen channel closed") })
+		dc.OnError(func(error) { v.failed("native screen channel error") })
 	})
 	pc.OnConnectionStateChange(func(state webrtc.PeerConnectionState) {
 		if state == webrtc.PeerConnectionStateFailed {
-			v.cancel()
+			v.failed("local WebRTC transport failed")
 		}
 	})
 	request := func() { notify(map[string]any{"type": "request-offer", "clientId": v.id}) }
@@ -102,8 +139,10 @@ func (v *receiver) connect(notify func(map[string]any) bool) {
 		case <-v.ctx.Done():
 			return
 		case <-deadline.C:
+			v.failed("timed out waiting for screen channel")
 			return
 		case <-ready:
+			log.Print("Screen Share: native data channel open")
 			deadline.Stop()
 			retry.Stop()
 		case <-retry.C:
@@ -124,9 +163,7 @@ func (v *receiver) connect(notify func(map[string]any) bool) {
 				}
 				ice := webrtc.ICECandidateInit{Candidate: msg.Candidate, SDPMid: &mid}
 				if pc.RemoteDescription() != nil {
-					if pc.AddICECandidate(ice) != nil {
-						return
-					}
+					_ = pc.AddICECandidate(ice) // A single unusable network path does not invalidate the offer.
 				} else if len(pending) < 64 {
 					pending = append(pending, ice)
 				} else {
@@ -157,25 +194,27 @@ func sendAnswer(notify func(map[string]any) bool, sdp string) {
 }
 func (v *receiver) answer(pc *webrtc.PeerConnection, sdp string, pending []webrtc.ICECandidateInit) (string, error) {
 	if err := pc.SetRemoteDescription(webrtc.SessionDescription{Type: webrtc.SDPTypeOffer, SDP: sdp}); err != nil {
+		v.failed(offerFailure(err))
 		return "", err
 	}
 	for _, ice := range pending {
-		if err := pc.AddICECandidate(ice); err != nil {
-			return "", err
-		}
+		_ = pc.AddICECandidate(ice)
 	}
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
+		v.failed("could not generate SDP answer")
 		return "", err
 	}
 	gathered := webrtc.GatheringCompletePromise(pc)
 	if err := pc.SetLocalDescription(answer); err != nil {
+		v.failed("could not apply SDP answer")
 		return "", err
 	}
 	select {
 	case <-v.ctx.Done():
 		return "", v.ctx.Err()
 	case <-time.After(5 * time.Second):
+		v.failed("local ICE gathering timed out")
 		return "", errors.New("local ICE gathering timed out")
 	case <-gathered:
 		return pc.LocalDescription().SDP, nil

@@ -18,6 +18,19 @@ const maxFrame = 2*maxPixels + (256 << 10)
 
 var errFrame = errors.New("invalid native screen update")
 var be = binary.BigEndian
+var errDimensions = errors.New("display dimensions")
+var errBeforeSize = errors.New("update before display dimensions")
+var errRect = errors.New("rectangle layout")
+var errFragment = errors.New("fragment length")
+
+func screenError(err error) string {
+	for _, known := range []error{errDimensions, errBeforeSize, errRect, errFragment, zlib.ErrHeader, zlib.ErrChecksum, io.ErrUnexpectedEOF} {
+		if errors.Is(err, known) {
+			return known.Error()
+		}
+	}
+	return "invalid frame"
+}
 
 type display struct {
 	mu                      sync.Mutex
@@ -57,7 +70,7 @@ func (d *display) receive(chunk []byte) error {
 		}
 		w, h := int(be.Uint16(chunk[3:])), int(be.Uint16(chunk[5:]))
 		if !validSize(w, h) {
-			return errFrame
+			return errDimensions
 		}
 		d.resize(w, h)
 	case 100:
@@ -101,7 +114,7 @@ func (d *display) receiveFrame(chunk []byte) error {
 		d.frame = frame
 	}
 	if len(chunk) > d.expected-len(d.frame) {
-		return errFrame
+		return errFragment
 	}
 	d.frame = append(d.frame, chunk...)
 	if len(d.frame) != d.expected {
@@ -117,7 +130,10 @@ func (d *display) receiveFrame(chunk []byte) error {
 }
 func (d *display) update(frame []byte) error {
 	count := int(be.Uint16(frame[1:]))
-	if count > 8192 || d.pixels == nil {
+	if d.pixels == nil {
+		return errBeforeSize
+	}
+	if count > 8192 {
 		return errFrame
 	}
 	compressed := bytes.NewReader(frame[7:])
@@ -136,7 +152,7 @@ func (d *display) update(frame []byte) error {
 		x, y := int(be.Uint16(rect[:])), int(be.Uint16(rect[2:]))
 		w, h := int(be.Uint16(rect[4:])), int(be.Uint16(rect[6:]))
 		if !validSize(w, h) || be.Uint32(rect[8:]) != uint32(w*h*2) {
-			return errFrame
+			return errRect
 		}
 		total += 12 + w*h*2
 		if total > maxFrame {

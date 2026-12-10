@@ -40,6 +40,9 @@ importers:
       lucide-react:
         specifier: 0.577.0
         version: 0.577.0(react@19.3.1)
+      pako:
+        specifier: 3.0.3
+        version: 3.0.3
       pdf-lib:
         specifier: 1.17.1
         version: 1.17.1
@@ -1900,6 +1903,9 @@ packages:
   pako@1.0.11:
     resolution: {integrity: sha512-4hLB8Py4zZce5s4yd9XzopqwVv/yGNhV1Bl8NTmCq1763HeK2+EwVTv+leGeL13Dnh2wfbqowVPXCIO0z4taYw==}
 
+  pako@3.0.3:
+    resolution: {integrity: sha512-tmrebBBYI5FOw8QICGwJNqE8fotC8R+gwcxOvoFNv+GKehOI6Lc6YBolNcQNnC4v96l1wt7rh102ifD4kVeZAQ==}
+
   pdf-lib@1.17.1:
     resolution: {integrity: sha512-V/mpyJAoTsN4cnP31vc0wfNA1+p20evqqnap0KLoRUN0Yk/p3wN52DOEsL4oBFcLdb76hlpKPtzJIgo67j/XLw==}
 
@@ -3661,6 +3667,8 @@ snapshots:
       '@oxlint/binding-win32-x64-msvc': 1.87.0
 
   pako@1.0.11: {}
+
+  pako@3.0.3: {}
 
   pdf-lib@1.17.1:
     dependencies:

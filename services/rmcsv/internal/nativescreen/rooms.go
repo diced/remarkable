@@ -1,5 +1,5 @@
 // Package nativescreen receives the local tablet's Quick Settings Screen Share.
-// Only encrypted screen packets leave the tablet, through the existing publisher.
+// Browsers join xochitl directly over WebRTC using authenticated relay signaling.
 package nativescreen
 
 import (
@@ -14,6 +14,9 @@ import (
 
 type publisher interface {
 	Wanted(context.Context) (bool, error)
+	Viewers(context.Context) (bool, []string, bool, error)
+	Signal(context.Context, string, string, <-chan []byte, func(string)) error
+	ICEServers(context.Context) json.RawMessage
 	Publish(context.Context, []byte) error
 	Clear()
 }
@@ -37,6 +40,8 @@ type room struct {
 	cancel              context.CancelFunc
 	timer               *time.Timer
 	viewer              *receiver
+	live                map[string]*browserPeer
+	ice                 json.RawMessage
 }
 
 const lifetime = 90 * time.Second
@@ -72,11 +77,11 @@ func (s *Server) Close() {
 	s.mu.Unlock()
 	s.workers.Wait()
 }
-func (s *Server) newRoom(account, device string) *room {
+func (s *Server) newRoom(account, device string, ice json.RawMessage) *room {
 	s.stopLocked()
 	ctx, cancel := context.WithCancel(s.ctx)
 	now := time.Now().UTC()
-	room := &room{id: uuid.NewString(), account: account, device: device, created: now, expires: now.Add(lifetime), ctx: ctx, cancel: cancel}
+	room := &room{ice: ice, live: make(map[string]*browserPeer), id: uuid.NewString(), account: account, device: device, created: now, expires: now.Add(lifetime), ctx: ctx, cancel: cancel}
 	s.room = room
 	room.timer = time.AfterFunc(lifetime, func() {
 		s.mu.Lock()
@@ -149,6 +154,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	creating := r.URL.Path == "/screenshare/v1/rooms"
+	var ice json.RawMessage
+	if creating {
+		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+		ice = s.publisher.ICEServers(ctx)
+		cancel()
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.ctx.Err() != nil {
@@ -157,8 +169,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	room := s.room
 	status := http.StatusOK
-	if r.URL.Path == "/screenshare/v1/rooms" {
-		room = s.newRoom(account, device)
+	if creating {
+		room = s.newRoom(account, device, ice)
 		status = http.StatusCreated
 	} else {
 		if room == nil || time.Now().After(room.expires) || room.account != account || room.device != device || (r.PathValue("room") != "" && r.PathValue("room") != room.id) {
@@ -171,14 +183,23 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusNoContent)
 			return
 		case method != "":
-			v := room.viewer
-			if target != "" && (v == nil || target != v.id) {
+			var signals chan<- signal
+			if v := room.viewer; v != nil && (target == v.id || target == "" && len(room.live) == 0) {
+				signals = v.signals
+			}
+			for _, p := range room.live {
+				if target == p.id || target == "" && room.viewer == nil && len(room.live) == 1 {
+					signals = p.signals
+					break
+				}
+			}
+			if target != "" && signals == nil {
 				http.NotFound(w, r)
 				return
 			}
-			if v != nil && (msg.Type == "offer" || msg.Type == "candidate") {
+			if signals != nil && (msg.Type == "offer" || msg.Type == "candidate") {
 				select {
-				case v.signals <- msg:
+				case signals <- msg:
 				default:
 					http.Error(w, "receiver busy", 429)
 					return
@@ -200,7 +221,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	if room.viewer != nil {
 		clients = append(clients, client{room.viewer.id, room.account, false})
 	}
+	for _, p := range room.live {
+		clients = append(clients, client{p.id, room.account, false})
+	}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
-	json.NewEncoder(w).Encode(map[string]any{"roomId": room.id, "createdAt": room.created, "iceServers": []any{}, "clients": clients})
+	json.NewEncoder(w).Encode(map[string]any{"roomId": room.id, "createdAt": room.created, "iceServers": room.ice, "clients": clients})
 }

@@ -11,22 +11,46 @@
   overflow: hidden;
   container-type: size;
 }
-.screen-stage img {
+.screen-stage :is(img, canvas) {
   max-width: 100cqw;
   max-height: 100cqh;
   object-fit: contain;
 }
-.screen-stage.turn-1 img,
-.screen-stage.turn-3 img {
+.screen-stage.turn-1 :is(img, canvas),
+.screen-stage.turn-3 :is(img, canvas) {
   max-width: 100cqh;
   max-height: 100cqw;
 }
-.screen-stage.turn-1 img {
+.screen-stage.turn-1 :is(img, .screen-paper) {
   transform: rotate(90deg);
 }
-.screen-stage.turn-2 img {
+.screen-stage.turn-2 :is(img, .screen-paper) {
   transform: rotate(180deg);
 }
-.screen-stage.turn-3 img {
+.screen-stage.turn-3 :is(img, .screen-paper) {
   transform: rotate(270deg);
+}
+
+.screen-stage[hidden],
+.screen-paper[hidden],
+.screen-pen[hidden] {
+  display: none;
+}
+.screen-paper {
+  position: relative;
+  width: fit-content;
+  height: fit-content;
+}
+.screen-paper canvas {
+  display: block;
+}
+.screen-pen {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 1px solid white;
+  background: black;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
 }

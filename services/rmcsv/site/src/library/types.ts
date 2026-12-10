@@ -48,6 +48,7 @@ export interface Library {
   submitChange: SubmitChange;
   docs: ReadonlyMap<string, LibraryDocument>;
   files(id: string): string[];
+  /** Each read owns its backing buffer. Callers may clear it or transfer it to a worker. */
   readFile(
     id: string,
     path: string,

@@ -1,3 +1,4 @@
+import { base64 } from '../lib/base64';
 import type { Access } from '../protocol/types';
 import { isRecord } from '../protocol/types';
 import { fetchRelay, hex, parseJSON, readBytes, relayURL } from '../protocol/transport';
@@ -227,7 +228,7 @@ export async function sendChange(
     seal(access, id, label, header, file),
     seal(access, id, label + '-preview', header),
   ]);
-  const preview = btoa(String.fromCharCode(...new Uint8Array(await encryptedPreview.arrayBuffer())));
+  const preview = base64(new Uint8Array(await encryptedPreview.arrayBuffer()));
   const put = () =>
     fetch(endpoint(access, id), {
       method: 'PUT',

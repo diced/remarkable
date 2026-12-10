@@ -43,6 +43,9 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 		}
 		entries[e.Path] = e
 	}
+	uploads := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
+		return streamFileChunks(ctx, &o.Access, o.Key, e, io.Discard, chunks)
+	})
 	for name, ref := range graph {
 		if !shared(name) || !wire.ValidID(ref.Hash) || ref.Size < 0 {
 			return errors.New("invalid native object mapping")
@@ -55,8 +58,14 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			if err != nil {
 				return err
 			}
-		} else if err = FetchNativeObject(ctx, o, ref, io.Discard); err != nil {
-			return err
+		} else {
+			file, err := ref.file(&o.Access)
+			if err != nil {
+				return err
+			}
+			if err := uploads.add(ctx, file); err != nil {
+				return err
+			}
 		}
 		entries[name] = entry{Path: name, Hash: ref.Hash, Size: ref.Size, Chunks: ref.Chunks}
 		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
@@ -65,6 +74,9 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			}
 			entries[dir] = entry{Path: dir, Dir: true}
 		}
+	}
+	if err := uploads.flush(ctx); err != nil {
+		return err
 	}
 	if previous.Epoch != o.Epoch {
 		for _, e := range previous.Entries {
@@ -94,15 +106,15 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 	if err = next.validate(); err != nil {
 		return err
 	}
-	batchSupported := true
+	batches := objectBatches{access: &o.Access}
 	if err = checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
-		var batch map[string][]byte
-		if batchSupported {
-			var err error
-			batch, batchSupported, err = descriptorBatch(ctx, &o.Access, entries, names)
-			if err != nil {
-				return nil, err
-			}
+		files := make([]entry, len(names))
+		for i, name := range names {
+			files[i] = entries[name]
+		}
+		batch, err := batches.fetch(ctx, files)
+		if err != nil {
+			return nil, err
 		}
 		return descriptorTypes(names, content, func(name string, dst any) error {
 			e := entries[name]
@@ -127,7 +139,7 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			if !ok || !nativeID.MatchString(id) || purged[id] {
 				continue
 			}
-			m, raw, readErr := readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), e)
+			m, raw, readErr := readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), e, nil)
 			clear(raw)
 			if readErr != nil {
 				return readErr
@@ -188,7 +200,7 @@ func nativePurges(ctx context.Context, o *vault.Owner, previous *manifest, graph
 				}
 				var err error
 				var raw []byte
-				meta, raw, err = readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), *src)
+				meta, raw, err = readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), *src, nil)
 				clear(raw)
 				if err != nil {
 					return nil, err

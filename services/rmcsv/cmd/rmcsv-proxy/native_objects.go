@@ -381,41 +381,6 @@ func (b *nativeBackend) Open(ctx context.Context, id string) (nativesync.Blob, e
 	return nativesync.Blob{File: f, CRC: nativesync.CRCText(crc.Sum32()), SHA: ref.Hash}, nil
 }
 
-func (b *nativeBackend) index(ctx context.Context, id string) ([]nativeEntry, error) {
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	ref, err := b.reference(id)
-	if err != nil {
-		return nil, err
-	}
-	if entries, ok := b.indexes.get(id, ref.Hash); ok {
-		return entries, nil
-	}
-	return b.fetchIndex(ctx, id)
-}
-
-func (b *nativeBackend) fetchIndex(ctx context.Context, id string) ([]nativeEntry, error) {
-	blob, err := b.Open(ctx, id)
-	if err != nil {
-		return nil, err
-	}
-	defer blob.File.Close()
-	info, err := blob.File.Stat()
-	if err != nil {
-		return nil, err
-	}
-	entries, err := parseNativeIndex(blob.File, info.Size())
-	if err != nil {
-		return nil, err
-	}
-	if blob.SHA != id && nativeLogical(entries) != id {
-		return nil, nativesync.ErrInvalid
-	}
-	b.indexes.save(id, blob.SHA, entries)
-	return entries, nil
-}
-
 func (b *nativeBackend) writeIndex(ctx context.Context, entries []nativeEntry, root bool) (nativeEntry, error) {
 	var out nativeEntry
 	if len(entries) > 50000 {

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
@@ -15,6 +15,25 @@ const title = {
   restore: 'Restore from Trash',
   trash: 'Move to Trash',
 };
+function destinationFolders(docs: ReadonlyMap<string, LibraryDocument>, excluded?: string) {
+  function validFolder(folder: LibraryDocument) {
+    if (folder.kind !== 'folder' || folder.trash) return false;
+    let current: LibraryDocument | undefined = folder;
+    const seen = new Set<string>();
+    while (current) {
+      if (current.id === excluded || seen.has(current.id)) return false;
+      seen.add(current.id);
+      current = docs.get(current.parent);
+    }
+    return true;
+  }
+  const folders = Array.from(docs.values())
+    .filter(validFolder)
+    .map((d) => ({ id: d.id, path: [d.folder, d.title].filter(Boolean).join(' / ') }))
+    .sort((a, b) => a.path.localeCompare(b.path));
+  return [{ id: '', path: 'Library' }, ...folders];
+}
+
 export function ChangeDialog({
   edit,
   docs,
@@ -50,25 +69,11 @@ export function ChangeDialog({
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
-  function validFolder(folder: LibraryDocument) {
-    if (folder.kind !== 'folder' || folder.trash) return false;
-    let current: LibraryDocument | undefined = folder;
-    const seen = new Set<string>();
-    while (current) {
-      if (current.id === entry?.id || seen.has(current.id)) return false;
-      seen.add(current.id);
-      current = docs.get(current.parent);
-    }
-    return true;
-  }
-  const folders = moving
-    ? [...docs.values()]
-        .filter(validFolder)
-        .map((d) => ({ id: d.id, path: [d.folder, d.title].filter(Boolean).join(' / ') }))
-        .sort((a, b) => a.path.localeCompare(b.path))
-    : [];
-  const choices = [{ id: '', path: 'Library' }, ...folders].filter(
-    (f) => !search || f.path.toLocaleLowerCase().includes(search.toLocaleLowerCase()) || f.id === destination,
+  const excluded = entry?.id;
+  const folders = useMemo(() => (moving ? destinationFolders(docs, excluded) : []), [docs, excluded, moving]);
+  const query = search.toLocaleLowerCase();
+  const choices = folders.filter(
+    (f) => !query || f.path.toLocaleLowerCase().includes(query) || f.id === destination,
   );
   function submit() {
     if (busy) return;

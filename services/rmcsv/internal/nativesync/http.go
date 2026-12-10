@@ -59,10 +59,11 @@ type Service struct {
 	mux       *http.ServeMux
 	mu        sync.Mutex
 	changed   chan struct{}
+	recheck   chan struct{}
 }
 
 func New(backend Backend, authorize func(*http.Request) bool, account string) *Service {
-	s := &Service{backend: backend, authorize: authorize, account: account, mux: http.NewServeMux(), changed: make(chan struct{})}
+	s := &Service{backend: backend, authorize: authorize, account: account, mux: http.NewServeMux(), changed: make(chan struct{}), recheck: make(chan struct{}, 1)}
 	s.mux.HandleFunc("GET /sync/v3/root", s.getRoot)
 	s.mux.HandleFunc("GET /sync/v4/root", s.getRoot)
 	s.mux.HandleFunc("PUT /sync/v3/root", s.putRoot)
@@ -135,6 +136,17 @@ func failure(w http.ResponseWriter, err error) {
 	http.Error(w, http.StatusText(status), status)
 }
 
+func (s *Service) backendFailure(w http.ResponseWriter, err error) {
+	var op *net.OpError
+	var timeout net.Error
+	if errors.As(err, &op) || (errors.As(err, &timeout) && timeout.Timeout()) {
+		s.requestRecheck()
+		failure(w, ErrNotReady)
+		return
+	}
+	failure(w, err)
+}
+
 func readJSON(w http.ResponseWriter, r *http.Request, limit int64, out any) error {
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, limit))
 	if err != nil {
@@ -166,7 +178,7 @@ func (s *Service) getRoot(w http.ResponseWriter, r *http.Request) {
 		err = ErrNotReady
 	}
 	if err != nil {
-		failure(w, err)
+		s.backendFailure(w, err)
 		return
 	}
 	if r.URL.Path == "/sync/v4/root" {
@@ -194,7 +206,7 @@ func (s *Service) putRoot(w http.ResponseWriter, r *http.Request) {
 	}
 	root, err := s.backend.Commit(r.Context(), in.Hash, *in.Generation)
 	if err != nil {
-		failure(w, err)
+		s.backendFailure(w, err)
 		return
 	}
 	writeJSON(w, root, false)
@@ -214,7 +226,7 @@ func (s *Service) file(w http.ResponseWriter, r *http.Request) {
 		body := http.MaxBytesReader(w, r.Body, MaxObjectSize)
 		crc, err := s.backend.Put(r.Context(), id, body, strings.Join(r.Header.Values("x-goog-hash"), ","))
 		if err != nil {
-			failure(w, err)
+			s.backendFailure(w, err)
 			return
 		}
 		w.Header().Set("x-goog-hash", crc)
@@ -223,7 +235,7 @@ func (s *Service) file(w http.ResponseWriter, r *http.Request) {
 	}
 	obj, err := s.backend.Open(r.Context(), id)
 	if err != nil {
-		failure(w, err)
+		s.backendFailure(w, err)
 		return
 	}
 	defer obj.File.Close()
@@ -261,7 +273,7 @@ func (s *Service) missing(w http.ResponseWriter, r *http.Request) {
 	}
 	missing, err := s.backend.Missing(r.Context(), files)
 	if err != nil {
-		failure(w, err)
+		s.backendFailure(w, err)
 		return
 	}
 	if missing == nil {
@@ -273,7 +285,7 @@ func (s *Service) missing(w http.ResponseWriter, r *http.Request) {
 func (s *Service) complete(w http.ResponseWriter, r *http.Request) {
 	root, err := s.backend.Head(r.Context())
 	if err != nil {
-		failure(w, err)
+		s.backendFailure(w, err)
 		return
 	}
 	writeJSON(w, map[string]any{"id": messageID(), "generation": root.Generation}, false)

@@ -1,5 +1,5 @@
-// PDF.js can leave a load pending when its transport is destroyed during startup.
-export function waitForPDF<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
+// Stop waiting without canceling work that another consumer still needs.
+export function waitForSignal<T>(pending: Promise<T>, signal: AbortSignal): Promise<T> {
   let cancel: () => void;
   const canceled = new Promise<never>((_, reject) => {
     cancel = () => reject(signal.reason);

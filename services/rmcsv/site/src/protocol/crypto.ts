@@ -1,3 +1,4 @@
+import { base64url } from '../lib/base64';
 // Browser equivalents of internal/vault and internal/wire. The Go publisher
 // produces all grants, objects and revisions. No endpoint private key is exported.
 
@@ -288,13 +289,6 @@ async function loginChecksum(url: string, body: Uint8Array) {
   } finally {
     input.fill(0);
   }
-}
-
-function base64url(bytes: Uint8Array): string {
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '');
 }
 
 interface LoginKey {

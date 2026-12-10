@@ -55,6 +55,7 @@ type Store struct {
 	shards       [256]objectShard
 	heads        sync.Map // vault ID -> latest signed head
 	uploads      chan struct{}
+	batchBuffers chan *bytes.Buffer
 	screens      screenStreams
 	proposalWake sync.Map // vault ID -> channel for the single waiting tablet, protected by stripe
 	links        mailboxes
@@ -83,7 +84,10 @@ func Open(dir, token string) (*Store, error) {
 		lock.Close()
 		return nil, err
 	}
-	st := &Store{dir: dir, lock: lock, provision: sha256.Sum256([]byte(token)), uploads: make(chan struct{}, 8)}
+	st := &Store{
+		dir: dir, lock: lock, provision: sha256.Sum256([]byte(token)),
+		uploads: make(chan struct{}, 8), batchBuffers: make(chan *bytes.Buffer, 2),
+	}
 	if err = st.initialize(); err != nil {
 		lock.Close()
 		return nil, err

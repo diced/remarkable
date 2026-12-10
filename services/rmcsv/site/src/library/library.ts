@@ -1,20 +1,24 @@
-import { earlierRevisions, get, metadataBatch, metadataBatchSize } from './relayReads';
-import { verifyHead, openObject, sha256Hex } from '../protocol/crypto';
+import { earlierRevisions, get, objectBatchReader, objectBatchSize } from './relayReads';
+import { verifyHead } from '../protocol/crypto';
 import { parseJSON } from '../protocol/transport';
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
 import type { SignedLibrary, LibraryDocument } from './types';
 import { withWebChanges } from './pending';
 import { storedZip } from './zip';
+import {
+  chunkSize,
+  fileBytes,
+  maxExport,
+  readManifest,
+  archiveFileReader,
+  type FileEntry,
+  type Entry,
+} from './snapshotFiles';
 
-const chunkSize = 1 << 20;
-const maxExport = 256 * chunkSize;
-const idRE = /^[0-9a-f]{64}$/;
+export { LibraryKeyError } from './snapshotFiles';
+
 const uuidRE = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
-const encoder = new TextEncoder();
-
-type FileEntry = { path: string; dir: false; size: number; hash: string; chunks: string[] };
-type Entry = FileEntry | { path: string; dir: true };
 type Metadata = Pick<
   LibraryDocument,
   'title' | 'parent' | 'modified' | 'pinned' | 'trash' | 'lastOpenedPage'
@@ -30,67 +34,6 @@ type CachedCatalog = {
 
 // Reuse verified catalogs only within the access session that opened them.
 const catalogs = new WeakMap<Access, CachedCatalog>();
-
-function byteOrder(a: Uint8Array, b: Uint8Array) {
-  for (let i = 0; i < Math.min(a.length, b.length); ++i) if (a[i] !== b[i]) return a[i] - b[i];
-  return a.length - b.length;
-}
-
-function entriesFor(m: unknown, access: Access) {
-  if (
-    !isRecord(m) ||
-    m.version !== 2 ||
-    m.epoch !== access.epoch ||
-    !Array.isArray(m.entries) ||
-    m.entries.length > 200000
-  ) {
-    throw Error('Unsupported library manifest or key period.');
-  }
-  const entries = new Map<string, Entry>();
-  const rows: unknown[] = m.entries;
-  let previous = new Uint8Array();
-  for (const e of rows) {
-    if (!isRecord(e) || typeof e.path !== 'string' || e.path.includes('\\') || e.path.includes('\0'))
-      throw Error('Invalid library path.');
-    const path = encoder.encode(e.path),
-      parts = e.path.split('/');
-    if (
-      path.length > 4096 ||
-      byteOrder(previous, path) >= 0 ||
-      parts.some((s) => !s || s === '.' || s === '..')
-    )
-      throw Error('Invalid library path.');
-    if (parts.length > 1 && !entries.get(e.path.slice(0, e.path.lastIndexOf('/')))?.dir)
-      throw Error('Missing library folder.');
-    previous = path;
-    const size = e.size ?? 0;
-    const chunks = e.chunks ?? [];
-    if (
-      typeof size !== 'number' ||
-      !Number.isSafeInteger(size) ||
-      size < 0 ||
-      size > 2 ** 40 ||
-      !Array.isArray(chunks) ||
-      (e.dir !== undefined && typeof e.dir !== 'boolean')
-    )
-      throw Error('Invalid library entry.');
-    if (e.dir) {
-      if (size || e.hash || chunks.length) throw Error('Invalid folder entry.');
-      entries.set(e.path, { path: e.path, dir: true });
-      continue;
-    }
-    if (
-      typeof e.hash !== 'string' ||
-      !idRE.test(e.hash) ||
-      chunks.length !== Math.ceil(size / chunkSize) ||
-      !chunks.every((v: unknown): v is string => typeof v === 'string' && idRE.test(v))
-    ) {
-      throw Error('Invalid document entry.');
-    }
-    entries.set(e.path, { path: e.path, dir: false, size, hash: e.hash, chunks });
-  }
-  return entries;
-}
 
 async function authenticatedHead(
   access: Access,
@@ -167,86 +110,6 @@ export async function renewAccess(
   };
 }
 
-export class LibraryKeyError extends Error {}
-
-async function object(
-  access: Access,
-  id: string,
-  kind: 'chunk' | 'manifest',
-  epoch: number,
-  signal?: AbortSignal,
-  cached?: Uint8Array<ArrayBuffer>,
-): Promise<Uint8Array<ArrayBuffer>> {
-  if (!idRE.test(id)) throw Error('Invalid encrypted object address.');
-  const limit = kind === 'chunk' ? chunkSize + 8192 : 16 * chunkSize + 8192;
-  const b = cached ?? (await get(access, '/objects/' + id, limit, signal));
-  if ((await sha256Hex(b)) !== id) throw Error('Encrypted object failed verification.');
-  try {
-    return await openObject(access, kind, b, epoch);
-  } catch (error) {
-    // The signed head and ciphertext digest have already been checked. A new
-    // encryption period can make this manifest unreadable to a remembered key.
-    if (kind === 'manifest' && isRecord(error) && error.name === 'OperationError') {
-      throw new LibraryKeyError('The saved key could not open the latest backup.');
-    }
-    throw error;
-  }
-}
-
-async function fileBytes(
-  access: Access,
-  epoch: number,
-  e: FileEntry,
-  signal?: AbortSignal,
-  chunks?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
-) {
-  signal?.throwIfAborted();
-  if (e.size > maxExport) throw Error('Browser downloads support up to 256 MiB per document.');
-  const readChunk = async (index: number) => {
-    const content = await object(
-      access,
-      e.chunks[index],
-      'chunk',
-      epoch,
-      signal,
-      chunks?.get(e.chunks[index]),
-    );
-    if (content.length !== Math.min(chunkSize, e.size - index * chunkSize)) {
-      content.fill(0);
-      throw Error('Invalid document chunk length.');
-    }
-    return content;
-  };
-
-  // Small metadata files and most previews already fit in one decrypted buffer.
-  const result = e.chunks.length === 1 ? await readChunk(0) : new Uint8Array(e.size);
-  if (e.chunks.length > 1) {
-    for (let first = 0; first < e.chunks.length; first += 4) {
-      const reads = e.chunks.slice(first, first + 4).map(async (_, offset) => {
-        const index = first + offset;
-        const content = await readChunk(index);
-        result.set(content, index * chunkSize);
-        content.fill(0);
-      });
-      const failed = (await Promise.allSettled(reads)).find((r) => r.status === 'rejected');
-      if (failed) {
-        result.fill(0);
-        throw failed.reason;
-      }
-    }
-  }
-  const digest = await sha256Hex(result);
-  if (signal?.aborted) {
-    result.fill(0);
-    signal.throwIfAborted();
-  }
-  if (digest !== e.hash) {
-    result.fill(0);
-    throw Error('Document checksum failed.');
-  }
-  return result;
-}
-
 async function readMetadata(
   access: Access,
   epoch: number,
@@ -293,6 +156,27 @@ function belongsTo(id: string, name: string) {
   return typeof name === 'string' && (name === id || name.startsWith(id + '/') || name.startsWith(id + '.'));
 }
 
+function assignFolders(docs: Map<string, LibraryDocument>) {
+  const locations = new Map<string, { folder: string; trash: boolean }>();
+  for (const doc of docs.values()) {
+    let location = locations.get(doc.parent);
+    if (!location) {
+      const names: string[] = [];
+      let trash = false;
+      for (let parent = docs.get(doc.parent); parent; parent = docs.get(parent.parent)) {
+        // The depth limit also rejects cycles before publishing a catalog.
+        if (names.length >= 128 || parent.kind !== 'folder') throw Error('Invalid folder hierarchy.');
+        names.push(parent.title);
+        trash ||= parent.trash;
+      }
+      location = { folder: names.reverse().join('/'), trash };
+      locations.set(doc.parent, location);
+    }
+    doc.folder = location.folder;
+    doc.trash ||= location.trash;
+  }
+}
+
 async function loadDocuments(
   access: Access,
   epoch: number,
@@ -300,14 +184,56 @@ async function loadDocuments(
   previousMetadata: ReadonlyMap<string, CachedMetadata> | undefined,
   signal?: AbortSignal,
 ) {
-  const metadata = [...entries.values()].filter(
-    (e) => e.path.endsWith('.metadata') && uuidRE.test(e.path.slice(0, -9)),
-  );
-  const docs = new Map<string, LibraryDocument>();
+  const metadata: FileEntry[] = [];
   const verifiedMetadata = new Map<string, CachedMetadata>();
-  function add(id: string, record: CachedMetadata) {
-    verifiedMetadata.set(id, record);
-    const { isFolder, title, ...fields } = record.value;
+  const missing: FileEntry[] = [];
+  for (const e of entries.values()) {
+    if (!e.path.endsWith('.metadata') || !uuidRE.test(e.path.slice(0, -9))) continue;
+    if (e.dir || e.size > chunkSize) throw Error('Invalid native metadata file.');
+    metadata.push(e);
+    const id = e.path.slice(0, -9);
+    const record = previousMetadata?.get(id);
+    if (record && record.chunk === e.chunks[0] && record.hash === e.hash && record.size === e.size)
+      verifiedMetadata.set(id, record);
+    else missing.push(e);
+  }
+
+  // Two overlapping batches hide relay latency. Each lane opens at most two
+  // files at a time, including on older relays that only support single reads.
+  const stop = new AbortController();
+  const life = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
+  const readBatch = objectBatchReader(access, life);
+  async function loadBatches(start: number) {
+    for (let i = start; i < missing.length; i += 2 * objectBatchSize) {
+      life.throwIfAborted();
+      const files = missing.slice(i, i + objectBatchSize);
+      const chunks = await readBatch(files);
+      for (let n = 0; n < files.length; n += 2) {
+        await Promise.all(
+          files.slice(n, n + 2).map(async (e) => {
+            const value = await readMetadata(access, epoch, e, life, chunks);
+            verifiedMetadata.set(e.path.slice(0, -9), {
+              chunk: e.chunks[0],
+              hash: e.hash,
+              size: e.size,
+              value,
+            });
+          }),
+        );
+      }
+    }
+  }
+  try {
+    await Promise.all([loadBatches(0), loadBatches(objectBatchSize)]);
+  } catch (error) {
+    stop.abort(error);
+    throw error;
+  }
+
+  const docs = new Map<string, LibraryDocument>();
+  for (const e of metadata) {
+    const id = e.path.slice(0, -9);
+    const { isFolder, title, ...fields } = verifiedMetadata.get(id)!.value;
     const kind = isFolder
       ? 'folder'
       : entries.has(id + '.epub')
@@ -317,45 +243,7 @@ async function loadDocuments(
           : 'notebook';
     docs.set(id, { id, title: title || id, kind, ...fields, folder: '' });
   }
-  const missing: FileEntry[] = [];
-  for (const e of metadata) {
-    if (e.dir || e.size > chunkSize) throw Error('Invalid native metadata file.');
-    const id = e.path.slice(0, -9);
-    const record = previousMetadata?.get(id);
-    if (record && record.chunk === e.chunks[0] && record.hash === e.hash && record.size === e.size)
-      add(id, record);
-    else missing.push(e);
-  }
-  for (let i = 0; i < missing.length; i += metadataBatchSize) {
-    const files = missing.slice(i, i + metadataBatchSize);
-    const chunks = await metadataBatch(access, files, signal);
-    for (let n = 0; n < files.length; n += 4) {
-      await Promise.all(
-        files.slice(n, n + 4).map(async (e) => {
-          add(e.path.slice(0, -9), {
-            chunk: e.chunks[0],
-            hash: e.hash,
-            size: e.size,
-            value: await readMetadata(access, epoch, e, signal, chunks),
-          });
-        }),
-      );
-    }
-  }
-  for (const doc of docs.values()) {
-    const names: string[] = [];
-    const seen = new Set<string>();
-    let parent = docs.get(doc.parent);
-    while (parent) {
-      if (seen.size >= 128 || seen.has(parent.id) || parent.kind !== 'folder')
-        throw Error('Invalid folder hierarchy.');
-      seen.add(parent.id);
-      names.unshift(parent.title);
-      doc.trash ||= parent.trash;
-      parent = docs.get(parent.parent);
-    }
-    doc.folder = names.join('/');
-  }
+  assignFolders(docs);
 
   return { docs, verifiedMetadata };
 }
@@ -365,13 +253,7 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
   signal?.throwIfAborted();
   const previous = catalogs.get(access);
   if (previous?.catalog.head.signature === head.signature) return previous;
-  const plaintext = await object(access, head.manifest, 'manifest', access.epoch, signal);
-  let entries: Map<string, Entry>;
-  try {
-    entries = entriesFor(parseJSON(plaintext), access);
-  } finally {
-    plaintext.fill(0);
-  }
+  const entries = await readManifest(access, head, signal);
   const epoch = access.epoch;
   const { docs, verifiedMetadata } = await loadDocuments(access, epoch, entries, previous?.metadata, signal);
   signal?.throwIfAborted();
@@ -430,7 +312,7 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
           throw Error('This document is too large for an in-browser export.');
         members.push(e);
       }
-      return storedZip<FileEntry>(members, (e) => fileBytes(access, epoch, e, signal));
+      return storedZip<FileEntry>(members, archiveFileReader(access, epoch, members, signal));
     },
   };
   const ownTrash = new Set<string>();

@@ -1,4 +1,4 @@
-import { useRef } from 'react';
+import { memo, useRef } from 'react';
 
 import { TableRow, TableCell } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
@@ -21,7 +21,7 @@ export type RowActions = {
   onChange: (change: LibraryChange) => void;
   onExport: (doc: LibraryDocument) => void;
 };
-export function FileRow({
+export const FileRow = memo(function FileRow({
   doc,
   showLocation,
   download,
@@ -125,4 +125,4 @@ export function FileRow({
       </TableCell>
     </TableRow>
   );
-}
+});

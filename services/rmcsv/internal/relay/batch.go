@@ -35,7 +35,23 @@ func (s *Store) readBatch(w http.ResponseWriter, r *http.Request, vault, path st
 		http.NotFound(w, r)
 		return
 	}
-	var out bytes.Buffer
+	// Reuse at most two full batch buffers. Concurrent requests can still
+	// proceed independently when both are in use.
+	var out *bytes.Buffer
+	select {
+	case out = <-s.batchBuffers:
+	default:
+		out = new(bytes.Buffer)
+	}
+	defer func() {
+		if out.Cap() <= wire.MaxBatchObjects*wire.MaxBatchObjectBytes {
+			out.Reset()
+			select {
+			case s.batchBuffers <- out:
+			default:
+			}
+		}
+	}()
 	for _, id := range ids {
 		if r.Context().Err() != nil {
 			return

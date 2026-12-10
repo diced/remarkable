@@ -240,31 +240,20 @@ func readSource(ctx context.Context, root *os.Root, item sourceItem, buf []byte,
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
-func snapshotEntry(ctx context.Context, o *vault.Owner, root *os.Root, item sourceItem, buf []byte, prior entry, chunkVerified func(int64)) (entry, error) {
+func sourceMatches(ctx context.Context, root *os.Root, item sourceItem, buf []byte, prior entry) (bool, error) {
+	if prior.Path != item.name || prior.Dir || prior.Size != item.info.Size() {
+		return false, nil
+	}
+	sum, err := readSource(ctx, root, item, buf, nil)
+	return sum == prior.Hash, err
+}
+
+func uploadEntry(ctx context.Context, o *vault.Owner, root *os.Root, item sourceItem, buf []byte, chunkVerified func(int64)) (entry, error) {
 	e := entry{Path: item.name, Dir: item.info.IsDir()}
 	if e.Dir {
 		return e, nil
 	}
 	e.Size = item.info.Size()
-	if prior.Path == item.name && !prior.Dir && e.Size == prior.Size {
-		sum, err := readSource(ctx, root, item, buf, nil)
-		if err != nil {
-			return e, err
-		}
-		if sum == prior.Hash {
-			// A lost or partially restored relay must not get a new signature
-			// over missing data. Download and hash every reused object.
-			for i, id := range prior.Chunks {
-				if err = verifyObject(ctx, &o.Access, id); err != nil {
-					return e, err
-				}
-				if chunkVerified != nil {
-					chunkVerified(min(int64(chunkSize), prior.Size-int64(i)*chunkSize))
-				}
-			}
-			return prior, nil
-		}
-	}
 	sum, err := readSource(ctx, root, item, buf, func(b []byte) error {
 		id, err := putVerified(ctx, o, "chunk", b)
 		if err == nil {
@@ -442,6 +431,28 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 			report(progress)
 		}
 	}
+	fileVerified := func() {
+		if report != nil {
+			progress.Files++
+			report(progress)
+		}
+	}
+	// Unchanged plaintext still needs a complete ciphertext read-back before
+	// signing. Verify small objects together; stream large chunks as usual.
+	reused := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
+		for i, id := range e.Chunks {
+			if _, verified := chunks[id]; !verified {
+				if err := verifyObject(ctx, &o.Access, id); err != nil {
+					return err
+				}
+			}
+			if chunkVerified != nil {
+				chunkVerified(min(int64(chunkSize), e.Size-int64(i)*chunkSize))
+			}
+		}
+		fileVerified()
+		return nil
+	})
 	for _, item := range items {
 		old := known[item.name]
 		if old.Path != "" && old.Dir != item.info.IsDir() {
@@ -450,15 +461,28 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 		if previous != nil && previous.Epoch != o.Epoch {
 			old = entry{}
 		}
-		e, err := snapshotEntry(ctx, o, root, item, buf, old, chunkVerified)
+		same, err := sourceMatches(ctx, root, item, buf, old)
+		if err != nil {
+			return err
+		}
+		if same {
+			if err := reused.add(ctx, old); err != nil {
+				return err
+			}
+			next.Entries = append(next.Entries, old)
+			continue
+		}
+		e, err := uploadEntry(ctx, o, root, item, buf, chunkVerified)
 		if err != nil {
 			return err
 		}
 		next.Entries = append(next.Entries, e)
-		if report != nil && !e.Dir {
-			progress.Files++
-			report(progress)
+		if !e.Dir {
+			fileVerified()
 		}
+	}
+	if err := reused.flush(ctx); err != nil {
+		return err
 	}
 	end, err := inventory(ctx, root)
 	if err != nil {

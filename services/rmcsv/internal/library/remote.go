@@ -21,6 +21,7 @@ import (
 )
 
 var httpClient = &http.Client{
+	Transport:     newRelayTransport(),
 	Timeout:       2 * time.Minute,
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
@@ -214,52 +215,6 @@ func getObject(ctx context.Context, a *vault.Access, id string, limit int) ([]by
 		err = errors.New("encrypted object checksum mismatch")
 	}
 	return b, err
-}
-
-// An older relay can serve the same signed manifest through individual GETs.
-func descriptorBatch(ctx context.Context, a *vault.Access, entries map[string]entry, names []string) (map[string][]byte, bool, error) {
-	sizes := make(map[string]int)
-	var ids []string
-	total := 0
-	for _, name := range names {
-		e := entries[name]
-		if len(e.Chunks) != 1 || e.Size <= 0 || e.Size > wire.MaxBatchObjectBytes {
-			continue
-		}
-		id, size := e.Chunks[0], vault.CiphertextSize(int(e.Size))
-		if size > wire.MaxBatchObjectBytes || sizes[id] != 0 {
-			continue
-		}
-		ids = append(ids, id)
-		sizes[id] = size
-		total += size
-	}
-	if len(ids) < 2 {
-		return nil, true, nil
-	}
-	if len(ids) > wire.MaxBatchObjects {
-		return nil, false, errors.New("too many descriptors in batch")
-	}
-	raw, status, err := request(ctx, a, a.ReadToken, "GET", "/object-batch/"+strings.Join(ids, ","), nil, int64(total))
-	if status == http.StatusNotFound || status == http.StatusMethodNotAllowed {
-		return nil, false, nil
-	}
-	if err != nil {
-		return nil, false, err
-	}
-	if len(raw) != total {
-		return nil, false, errors.New("incorrect ciphertext batch length")
-	}
-	result := make(map[string][]byte, len(ids))
-	for _, id := range ids {
-		n := sizes[id]
-		b := raw[:n:n]
-		if digest(b) != id {
-			return nil, false, errors.New("encrypted object checksum mismatch")
-		}
-		result[id], raw = b, raw[n:]
-	}
-	return result, true, nil
 }
 
 // Publication only needs proof of the stored ciphertext digest. Hash the read-back

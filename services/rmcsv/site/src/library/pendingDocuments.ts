@@ -1,0 +1,153 @@
+import type { PendingChange } from './changes';
+import type { Library, LibraryChange, LibraryDocument, SyncIssue } from './types';
+
+export interface PendingItem {
+  id: string;
+  entry?: PendingChange;
+  conflict: boolean;
+}
+
+function documentID(entry: PendingChange): string {
+  if ('document' in entry.change) return entry.change.document;
+  const id = entry.id;
+  return [
+    id.slice(0, 8),
+    id.slice(8, 12),
+    '4' + id.slice(13, 16),
+    '8' + id.slice(17, 20),
+    id.slice(20, 32),
+  ].join('-');
+}
+function ancestors(docs: ReadonlyMap<string, LibraryDocument>, id: string) {
+  const found = new Set<string>();
+  let next = docs.get(id);
+  while (next && !found.has(next.id) && found.size < 128) {
+    found.add(next.id);
+    next = docs.get(next.parent);
+  }
+  return found;
+}
+export function dependencies(items: readonly PendingItem[], docs: Library['docs'], change: LibraryChange) {
+  const targets = new Set([
+    ...('document' in change ? ancestors(docs, change.document) : []),
+    ...('parent' in change ? ancestors(docs, change.parent) : []),
+  ]);
+  return items
+    .filter(({ entry, conflict }) => entry && !conflict && targets.has(documentID(entry)))
+    .map(({ id }) => id);
+}
+
+// Siblings share the same display path and inherited trash state.
+function refreshPaths(docs: Map<string, LibraryDocument>, ownTrash: ReadonlySet<string>) {
+  const folders = new Map<string, { path: string; trash: boolean }>();
+  for (const [id, doc] of docs) {
+    let folder = folders.get(doc.parent);
+    if (!folder) {
+      const parents = [...ancestors(docs, doc.parent)];
+      folder = {
+        path: parents
+          .reverse()
+          .map((id) => docs.get(id)!.title)
+          .join('/'),
+        trash: parents.some((id) => ownTrash.has(id)),
+      };
+      folders.set(doc.parent, folder);
+    }
+    const trash = ownTrash.has(id) || folder.trash;
+    if (doc.folder !== folder.path || doc.trash !== trash)
+      docs.set(id, { ...doc, folder: folder.path, trash });
+  }
+}
+
+export function projectDocuments(
+  signed: Library['docs'],
+  signedTrash: ReadonlySet<string>,
+  items: readonly PendingItem[],
+  original: (entry: PendingChange, signal?: AbortSignal) => Promise<Blob>,
+) {
+  const uploads = new Map<string, PendingChange>();
+  const issues: SyncIssue[] = [];
+  if (!items.length) return { docs: signed, uploads, issues };
+
+  const docs = new Map(signed);
+  const ownTrash = new Set(signedTrash);
+  const blocked = new Set<string>();
+  let hierarchyChanged = false;
+  for (const { id, entry, conflict } of items) {
+    const c = entry?.change;
+    const target = entry ? documentID(entry) : '';
+    const doc = docs.get(target);
+    // When the tablet has published but has yet to remove the proposal, keep the actual native files.
+    if (
+      conflict ||
+      !entry ||
+      !c ||
+      entry.dependsOn.some((dep) => blocked.has(dep)) ||
+      ('document' in c && !doc) ||
+      ('parent' in c &&
+        c.parent &&
+        (docs.get(c.parent)?.kind !== 'folder' || ancestors(docs, c.parent).has(target)))
+    ) {
+      blocked.add(id);
+      issues.push({
+        id,
+        name: c && 'name' in c ? c.name : doc?.title || 'Library item',
+        dismissible: conflict,
+        original:
+          c?.action === 'upload' && entry
+            ? { filename: c.name + '.' + c.format, read: (signal) => original(entry, signal) }
+            : undefined,
+        message: conflict
+          ? 'Could not sync this change to the tablet.'
+          : entry
+            ? 'Waiting for a related library change.'
+            : 'Could not open this encrypted change.',
+      });
+      continue;
+    }
+    if (c.action === 'upload' || c.action === 'folder') {
+      if (doc) continue;
+      const kind = c.action === 'folder' ? 'folder' : c.format === 'rmdoc' ? 'notebook' : c.format;
+      docs.set(target, {
+        id: target,
+        title: c.name,
+        parent: c.parent,
+        kind,
+        folder: '',
+        trash: false,
+        pinned: false,
+        modified: entry.created,
+      });
+      hierarchyChanged = true;
+      if (c.action === 'upload') uploads.set(target, entry);
+      continue;
+    }
+    const updated = { ...doc!, modified: entry.created ?? doc!.modified };
+    switch (c.action) {
+      case 'rename':
+        hierarchyChanged ||= updated.kind === 'folder' && updated.title !== c.name;
+        updated.title = c.name;
+        break;
+      case 'favorite':
+        updated.pinned = c.favorite;
+        break;
+      case 'trash':
+        hierarchyChanged = true;
+        updated.parent = 'trash';
+        ownTrash.add(target);
+        break;
+      case 'restore':
+        hierarchyChanged = true;
+        ownTrash.delete(target);
+        updated.parent = c.parent;
+        break;
+      case 'move':
+        hierarchyChanged ||= updated.parent !== c.parent;
+        updated.parent = c.parent;
+        break;
+    }
+    docs.set(target, updated);
+  }
+  if (hierarchyChanged) refreshPaths(docs, ownTrash);
+  return { docs, issues, uploads };
+}

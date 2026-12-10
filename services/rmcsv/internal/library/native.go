@@ -1,6 +1,7 @@
 package library
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,9 +70,64 @@ func StoreNativeObject(ctx context.Context, o *vault.Owner, r io.Reader) (Native
 	return out, nil
 }
 
-func FetchNativeObject(ctx context.Context, o *vault.Owner, e NativeObject, dst io.Writer) error {
-	if !wire.ValidID(e.Hash) || len(epochKey(&o.Access, e.Epoch)) != 32 || e.Size < 0 || int64(len(e.Chunks)) != (e.Size+chunkSize-1)/chunkSize {
-		return errors.New("invalid tablet object reference")
+func (ref NativeObject) file(a *vault.Access) (entry, error) {
+	if !wire.ValidID(ref.Hash) || len(epochKey(a, ref.Epoch)) != 32 || ref.Size < 0 || int64(len(ref.Chunks)) != (ref.Size+chunkSize-1)/chunkSize {
+		return entry{}, errors.New("invalid tablet object reference")
 	}
-	return streamFile(ctx, &o.Access, epochKey(&o.Access, e.Epoch), entry{Hash: e.Hash, Size: e.Size, Chunks: e.Chunks}, dst)
+	return entry{Hash: ref.Hash, Size: ref.Size, Chunks: ref.Chunks}, nil
+}
+
+func FetchNativeObject(ctx context.Context, o *vault.Owner, ref NativeObject, dst io.Writer) error {
+	e, err := ref.file(&o.Access)
+	if err != nil {
+		return err
+	}
+	return streamFile(ctx, &o.Access, epochKey(&o.Access, ref.Epoch), e, dst)
+}
+
+// NativeBatchReader retrieves small immutable native objects for one graph walk.
+// A legacy relay is probed just once. Larger files use FetchNativeObject.
+type NativeBatchReader struct{ batches objectBatches }
+
+func NewNativeBatchReader(o *vault.Owner) *NativeBatchReader {
+	return &NativeBatchReader{objectBatches{access: &o.Access}}
+}
+
+// Visit passes each verified file to visit and clears its plaintext after the callback.
+func (r *NativeBatchReader) Visit(ctx context.Context, refs []NativeObject, visit func(int, []byte) error) error {
+	if len(refs) > wire.MaxBatchObjects {
+		return errors.New("too many native objects in batch")
+	}
+	a := r.batches.access
+	entries := make([]entry, len(refs))
+	for i, ref := range refs {
+		e, err := ref.file(a)
+		if err != nil {
+			return err
+		}
+		if e.Size > wire.MaxBatchObjectBytes {
+			return errors.New("native object exceeds batch limit")
+		}
+		entries[i] = e
+	}
+	chunks, err := r.batches.fetch(ctx, entries)
+	if err != nil {
+		return err
+	}
+	for i, e := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		var plain bytes.Buffer
+		plain.Grow(int(e.Size))
+		err := streamFileChunks(ctx, a, epochKey(a, refs[i].Epoch), e, &plain, chunks)
+		if err == nil {
+			err = visit(i, plain.Bytes())
+		}
+		clear(plain.Bytes())
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }

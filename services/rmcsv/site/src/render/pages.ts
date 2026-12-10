@@ -1,9 +1,11 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { Library, LibraryDocument } from '../library/types';
+import { waitForSignal } from '../lib/waitForSignal';
 import { parseJSON } from '../protocol/transport';
 import { isRecord } from '../protocol/types';
 import { documentPages, thumbnailBlob, type Page } from '../viewer/pages';
 import { DocumentTemplates } from './templates';
+import { SceneCache } from './sceneCache';
 
 export type { Page } from '../viewer/pages';
 export interface Artwork {
@@ -92,11 +94,9 @@ export async function openDocument(
   const paths = library.files(doc.id);
   const hasPDF = paths.includes(doc.id + '.pdf');
   let loading: PDFDocumentLoadingTask | undefined, pdf: PDFDocumentProxy | undefined, pdfError: unknown;
-  const cache = new Map<string, Awaited<ReturnType<(typeof import('./native'))['renderNativeScene']>>>();
-  let cachedBytes = 0;
+  const scenes = new SceneCache(life);
   function close() {
     stop.abort();
-    cache.clear();
   }
   const destroy = () => {
     if (loading) void loading.destroy().catch(() => {});
@@ -113,8 +113,21 @@ export async function openDocument(
       bytes.fill(0);
     }
   }
+  async function pageTemplates() {
+    const name = doc.id + '.pagedata';
+    if (!paths.includes(name)) return [];
+    const bytes = await read(name, 2 << 20);
+    try {
+      return utf8.decode(bytes).split(/\r?\n/);
+    } finally {
+      bytes.fill(0);
+    }
+  }
   try {
-    const contentValue = await json(doc.id + '.content', 16 << 20);
+    const [contentValue, templates] = await Promise.all([
+      json(doc.id + '.content', 16 << 20),
+      pageTemplates(),
+    ]);
     const content = isRecord(contentValue) ? contentValue : {};
     if (hasPDF) {
       try {
@@ -123,22 +136,13 @@ export async function openDocument(
         try {
           life.throwIfAborted();
           loading = openPDFData(bytes);
-          pdf = await loading.promise;
+          pdf = await waitForSignal(loading.promise, life);
         } finally {
           if (bytes.byteLength) bytes.fill(0);
         }
       } catch (error) {
         life.throwIfAborted();
         pdfError = error;
-      }
-    }
-    let templates: string[] = [];
-    if (paths.includes(doc.id + '.pagedata')) {
-      const bytes = await read(doc.id + '.pagedata', 2 << 20);
-      try {
-        templates = utf8.decode(bytes).split(/\r?\n/);
-      } finally {
-        bytes.fill(0);
       }
     }
     life.throwIfAborted();
@@ -180,53 +184,39 @@ export async function openDocument(
       group.push(path);
       images.set(name, group);
     }
-    async function readNative(page: Page, w: number, h: number, s: AbortSignal) {
-      if (!page.scene) return null;
-      const saved = cache.get(page.id);
-      if (saved) {
-        s.throwIfAborted();
-        cache.delete(page.id);
-        cache.set(page.id, saved);
-        return saved;
-      }
-      const { renderNativeScene } = await import('./native');
-      const bytes = await read(page.scene, 8 << 20, s);
-      try {
-        s.throwIfAborted();
-        const drawing = await renderNativeScene(bytes, {
-          sourcePage: page.sourcePage !== null,
-          width: w,
-          height: h,
-          signal: s,
-          loadImage: async (name, requestSignal) => {
-            const candidates = images.get(name) ?? [];
-            const local = candidates.filter((p) => p.startsWith(doc.id + '/' + page.id + '/'));
-            const group = local.length ? local : candidates;
-            if (group.length !== 1) return null;
-            const path = group[0],
-              bytes = await read(path, 8 << 20, requestSignal ?? s);
-            try {
-              return new Blob([bytes], { type: imageType(path) });
-            } finally {
-              bytes.fill(0);
-            }
-          },
-        });
-        s.throwIfAborted();
-        if (drawing.blob.size <= 16 << 20 && !cache.has(page.id)) {
-          cache.set(page.id, drawing);
-          cachedBytes += drawing.blob.size;
-          while (cache.size > 8 || cachedBytes > 24 << 20) {
-            const old = cache.entries().next().value;
-            if (!old) break;
-            cachedBytes -= old[1].blob.size;
-            cache.delete(old[0]);
-          }
+    let renderer: Promise<ReturnType<typeof import('./native').createNativeRenderer>> | undefined;
+    function readNative(page: Page, w: number, h: number, signal: AbortSignal) {
+      const scene = page.scene;
+      if (!scene) return null;
+      return scenes.get(page, signal, async (s) => {
+        renderer ??= import('./native').then(({ createNativeRenderer }) => createNativeRenderer(life));
+        const renderScene = await renderer;
+        const bytes = await read(scene, 8 << 20, s);
+        try {
+          s.throwIfAborted();
+          return await renderScene(bytes, {
+            sourcePage: page.sourcePage !== null,
+            width: w,
+            height: h,
+            signal: s,
+            loadImage: async (name, requestSignal) => {
+              const candidates = images.get(name) ?? [];
+              const local = candidates.filter((p) => p.startsWith(doc.id + '/' + page.id + '/'));
+              const group = local.length ? local : candidates;
+              if (group.length !== 1) return null;
+              const path = group[0],
+                bytes = await read(path, 8 << 20, requestSignal ?? s);
+              try {
+                return new Blob([bytes], { type: imageType(path) });
+              } finally {
+                bytes.fill(0);
+              }
+            },
+          });
+        } finally {
+          if (bytes.byteLength) bytes.fill(0);
         }
-        return drawing;
-      } finally {
-        bytes.fill(0);
-      }
+      });
     }
     async function artwork(
       index: number,

@@ -1,6 +1,6 @@
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
 import { openPDFData } from '../render/pdfData';
-import { waitForPDF } from './pdfWait';
+import { waitForSignal } from '../lib/waitForSignal';
 
 export interface OutputPage {
   source: string;
@@ -28,8 +28,8 @@ export async function openLocalPDF(file: File, signal: AbortSignal): Promise<Loc
     const data = new Uint8Array(await file.arrayBuffer());
     signal.throwIfAborted();
     task = openPDFData(data);
-    const documentPDF = await waitForPDF(task.promise, signal);
-    const { info } = await waitForPDF(documentPDF.getMetadata(), signal);
+    const documentPDF = await waitForSignal(task.promise, signal);
+    const { info } = await waitForSignal(documentPDF.getMetadata(), signal);
     signal.throwIfAborted();
     if ('EncryptFilterName' in info && info.EncryptFilterName)
       throw new Error('Unlock the PDF before adding it.');
@@ -46,7 +46,7 @@ export async function openLocalPDF(file: File, signal: AbortSignal): Promise<Loc
       dispose,
       async thumbnail(number, signal) {
         signal.throwIfAborted();
-        const page = await waitForPDF(documentPDF.getPage(number), signal);
+        const page = await waitForSignal(documentPDF.getPage(number), signal);
         signal.throwIfAborted();
         const natural = page.getViewport({ scale: 1 });
         const viewport = page.getViewport({ scale: 384 / Math.max(natural.width, natural.height) });

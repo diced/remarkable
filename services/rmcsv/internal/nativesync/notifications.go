@@ -25,6 +25,16 @@ func (s *Service) Notify() {
 	s.mu.Unlock()
 }
 
+// Rechecks coalesce reconnects and interrupted transfers onto the relay watcher.
+func (s *Service) Rechecks() <-chan struct{} { return s.recheck }
+
+func (s *Service) requestRecheck() {
+	select {
+	case s.recheck <- struct{}{}:
+	default:
+	}
+}
+
 func (s *Service) nextChange() <-chan struct{} {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -60,37 +70,33 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 		account = s.account
 	}
 	changed := s.nextChange()
-	// Wake the client on connection as well: commits could have happened
-	// during suspend or when it was reconnecting.
+	// Subscribe before asking for a check so a fast relay reply cannot be missed.
+	s.requestRecheck()
 	for {
-		conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
-		if err := conn.WriteJSON(map[string]any{"message": map[string]any{
-			"messageid": messageID(),
-			"attributes": map[string]string{
-				"auth0UserID": account, "sourceDeviceID": "rmcsv-web", "sourceDeviceDesc": "rmcsv",
-				"event": "SyncComplete",
-			},
-		}}); err != nil {
-			return
-		}
-	wait:
-		for {
-			select {
-			case <-changed:
-				if !s.authorize(r) {
-					return
-				}
-				changed = s.nextChange()
-				break wait
-			case <-ping.C:
-				if !s.authorize(r) || conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
-					return
-				}
-			case <-done:
-				return
-			case <-r.Context().Done():
+		select {
+		case <-changed:
+			if !s.authorize(r) {
 				return
 			}
+			changed = s.nextChange()
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if err := conn.WriteJSON(map[string]any{"message": map[string]any{
+				"messageid": messageID(),
+				"attributes": map[string]string{
+					"auth0UserID": account, "sourceDeviceID": "rmcsv-web", "sourceDeviceDesc": "rmcsv",
+					"event": "SyncComplete",
+				},
+			}}); err != nil {
+				return
+			}
+		case <-ping.C:
+			if !s.authorize(r) || conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(5*time.Second)) != nil {
+				return
+			}
+		case <-done:
+			return
+		case <-r.Context().Done():
+			return
 		}
 	}
 }

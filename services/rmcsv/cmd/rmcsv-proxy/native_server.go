@@ -215,10 +215,14 @@ func runNativeServer(ctx context.Context, state string, owner *vault.Owner, o na
 }
 
 func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBackend, service *nativesync.Service) {
-	cursor := strings.Repeat("0", 64)
+	cursor := ""
 	delay := time.Second
 	for ctx.Err() == nil {
-		next, err := library.WaitForNativeChanges(ctx, owner, cursor)
+		next, err := pollNativeQueue(ctx, owner, cursor, service.Rechecks())
+		if err == nil && next == "" {
+			cursor = ""
+			continue
+		}
 		if err == nil && next != cursor {
 			_, err = backend.Head(ctx)
 			if err == nil {
@@ -227,15 +231,48 @@ func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBa
 			}
 		}
 		if err != nil {
+			// The first successful check after an outage must notify xochitl even
+			// if the website queue has not changed since the last successful sync.
+			cursor = ""
 			select {
 			case <-ctx.Done():
 				return
+			case <-service.Rechecks():
 			case <-time.After(delay):
 			}
 			delay = min(2*delay, time.Minute)
 			continue
 		}
 		delay = time.Second
+	}
+}
+
+// An empty cursor requests an immediate authenticated check. A socket reconnect
+// interrupts the normal 50-second long poll so the tablet need not wait for it.
+func pollNativeQueue(ctx context.Context, owner *vault.Owner, cursor string, recheck <-chan struct{}) (string, error) {
+	if cursor == "" {
+		select {
+		case <-recheck:
+		default:
+		}
+		return library.WaitForNativeChanges(ctx, owner, strings.Repeat("0", 64))
+	}
+	poll, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan struct{})
+	var next string
+	var err error
+	go func() {
+		next, err = library.WaitForNativeChanges(poll, owner, cursor)
+		close(done)
+	}()
+	select {
+	case <-recheck:
+		cancel()
+		<-done
+		return "", nil
+	case <-done:
+		return next, err
 	}
 }
 

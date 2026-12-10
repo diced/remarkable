@@ -40,6 +40,9 @@ func (b *nativeBackend) processRoot(ctx context.Context, id string, generation i
 	b.roots.Lock()
 	defer b.roots.Unlock()
 	var st nativeState
+	if err := ctx.Err(); err != nil {
+		return st.Head, err
+	}
 	_, unlock, err := endpoint.StateLock(filepath.Dir(b.state), "proxy")
 	if err != nil {
 		return st.Head, err

@@ -5,8 +5,10 @@ import (
 	"errors"
 	"io"
 	"os"
+	"slices"
 
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 // verifyFiles checks both the encrypted chunk addresses and the authenticated
@@ -16,17 +18,12 @@ func verifyFiles(ctx context.Context, a *vault.Access, m *manifest) error {
 	if len(key) != 32 {
 		return errors.New("missing encryption key for this snapshot")
 	}
-	for _, e := range m.Entries {
-		if err := ctx.Err(); err != nil {
-			return err
+	return visitEntryBatches(ctx, a, slices.Values(m.Entries), func(e entry, chunks map[string][]byte) error {
+		if e.Dir {
+			return nil
 		}
-		if !e.Dir {
-			if err := streamFile(ctx, a, key, e, io.Discard); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
+		return streamFileChunks(ctx, a, key, e, io.Discard, chunks)
+	})
 }
 
 // ReconcileRecovered is an explicit operation for a fenced writer restored from
@@ -124,13 +121,9 @@ func Historical(ctx context.Context, a *vault.Access, sequence uint64) (*vault.H
 // The starting head is already authenticated. Verify every signed parent link
 // down to sequence, which may be the starting head itself.
 func walkBack(ctx context.Context, a *vault.Access, anchor *vault.Head, sequence uint64) (*vault.Head, error) {
-	for anchor.Sequence > sequence {
-		parent, err := getHead(ctx, a, anchor.Sequence-1)
+	for parent, err := range ancestors(ctx, a, anchor, sequence, wire.MaxBatchRevisions) {
 		if err != nil {
 			return nil, err
-		}
-		if parent.ID() != anchor.Parent {
-			return nil, errors.New("broken signed history before the requested revision")
 		}
 		anchor = parent
 	}

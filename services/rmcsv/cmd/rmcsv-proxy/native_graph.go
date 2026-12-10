@@ -72,10 +72,14 @@ func (b *nativeBackend) encodeGraph(ctx context.Context, files map[string]librar
 }
 
 func (b *nativeBackend) decodeGraph(ctx context.Context, hash string) (map[string]library.NativeObject, error) {
-	return b.readGraph(ctx, hash, b.index)
+	return b.readGraph(ctx, hash, false)
 }
 
-func (b *nativeBackend) readGraph(ctx context.Context, hash string, index func(context.Context, string) ([]nativeEntry, error)) (map[string]library.NativeObject, error) {
+func (b *nativeBackend) readGraph(ctx context.Context, hash string, verifyRemote bool) (map[string]library.NativeObject, error) {
+	index := b.index
+	if verifyRemote {
+		index = b.fetchIndex
+	}
 	root, err := index(ctx, hash)
 	if err != nil {
 		return nil, err
@@ -101,7 +105,7 @@ func (b *nativeBackend) readGraph(ctx context.Context, hash string, index func(c
 	}
 	for _, e := range root {
 		if !e.Group {
-			if err = add(e, ""); err != nil {
+			if err := add(e, ""); err != nil {
 				return nil, err
 			}
 			continue
@@ -109,21 +113,23 @@ func (b *nativeBackend) readGraph(ctx context.Context, hash string, index func(c
 		if !documentUUID.MatchString(e.Name) {
 			return nil, nativesync.ErrInvalid
 		}
-		files, err := index(ctx, e.Hash)
-		if err != nil {
-			return nil, err
-		}
-		if int64(len(files)) != e.Children {
-			return nil, nativesync.ErrInvalid
+	}
+	err = b.visitGroupIndexes(ctx, root, verifyRemote, func(group nativeEntry, files []nativeEntry) error {
+		if int64(len(files)) != group.Children {
+			return nativesync.ErrInvalid
 		}
 		for _, f := range files {
-			if err = add(f, e.Name); err != nil {
-				return nil, err
+			if err := add(f, group.Name); err != nil {
+				return err
 			}
 		}
-		if leaves[e.Name+".metadata"].Size <= 0 || leaves[e.Name+".content"].Size <= 0 {
-			return nil, nativesync.ErrInvalid
+		if leaves[group.Name+".metadata"].Size <= 0 || leaves[group.Name+".content"].Size <= 0 {
+			return nativesync.ErrInvalid
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return leaves, nil
 }
@@ -168,7 +174,7 @@ func (b *nativeBackend) Missing(ctx context.Context, ids []string) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		_, err = b.readGraph(ctx, h.Hash, b.fetchIndex)
+		_, err = b.readGraph(ctx, h.Hash, true)
 		return missing, err
 	}
 	for _, id := range ids {

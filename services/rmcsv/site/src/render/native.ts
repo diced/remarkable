@@ -1,4 +1,5 @@
-import type { NativeArtwork } from './nativeInk';
+import { base64 } from '../lib/base64';
+import { createSceneDecoder } from './nativeDecoder';
 
 export interface NativeSceneOptions {
   signal?: AbortSignal;
@@ -18,62 +19,6 @@ export interface NativeScene {
   backgroundVisible: boolean;
   documentVisible: boolean;
 }
-const waiting = new Set<() => void>();
-let running = 0;
-async function decode(
-  bytes: Uint8Array<ArrayBuffer>,
-  { width, height, signal, sourcePage }: NativeSceneOptions,
-) {
-  signal?.throwIfAborted();
-  while (running >= 2) {
-    if (waiting.size >= 16) throw Error('Too many pages are being rendered at once.');
-    await new Promise<void>((resolve, reject) => {
-      const wake = () => {
-        waiting.delete(wake);
-        signal?.removeEventListener('abort', cancel);
-        resolve();
-      };
-      const cancel = () => {
-        waiting.delete(wake);
-        reject(signal?.reason);
-      };
-      waiting.add(wake);
-      signal?.addEventListener('abort', cancel, { once: true });
-    });
-    signal?.throwIfAborted();
-  }
-  running++;
-  let worker: Worker | undefined;
-  try {
-    worker = new Worker(new URL('./native.worker.ts', import.meta.url), { type: 'module' });
-    const job = worker;
-    return await new Promise<NativeArtwork>((resolve, reject) => {
-      const timer = setTimeout(
-        () => finish(() => reject(Error('The native page took too long to render.'))),
-        12_000,
-      );
-      const abort = () => finish(() => reject(signal?.reason));
-      function finish(done: () => void) {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', abort);
-        done();
-      }
-      job.onmessage = (e: MessageEvent<{ art?: NativeArtwork; error?: string }>) =>
-        finish(() => (e.data.art ? resolve(e.data.art) : reject(Error(e.data.error))));
-      job.onerror = (e) => {
-        e.preventDefault();
-        finish(() => reject(Error('The native page renderer could not start.')));
-      };
-      signal?.addEventListener('abort', abort, { once: true });
-      job.postMessage({ bytes, width, height, sourcePage });
-    });
-  } finally {
-    worker?.terminate();
-    running--;
-    waiting.values().next().value?.();
-  }
-}
-
 // Attachment bytes are untrusted. Check container dimensions before handing them
 // to the browser's image decoder; never embed SVG, URLs, or HTML from a notebook.
 function rasterType(bytes: Uint8Array): string {
@@ -120,46 +65,40 @@ function rasterType(bytes: Uint8Array): string {
   }
   throw Error('Unsupported capture attachment.');
 }
-function base64(bytes: Uint8Array) {
-  const chunks: string[] = [];
-  for (let i = 0; i < bytes.length; i += 24_576)
-    chunks.push(btoa(String.fromCharCode(...bytes.subarray(i, i + 24_576))));
-  return chunks.join('');
-}
-export async function renderNativeScene(
-  bytes: Uint8Array<ArrayBuffer>,
-  options: NativeSceneOptions = {},
-): Promise<NativeScene> {
-  if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
-  const { drawing, images, ...scene } = await decode(bytes, options);
-  const defs: string[] = [];
-  let total = 0;
-  for (const [i, name] of images.entries()) {
-    options.signal?.throwIfAborted();
-    try {
-      const asset = await options.loadImage?.(name, options.signal);
-      if (!asset || asset.size > 8 * 1024 * 1024 || total + asset.size > 16 * 1024 * 1024) throw Error();
-      total += asset.size;
-      const data = new Uint8Array(await asset.arrayBuffer());
-      defs.push(
-        `<image id="asset-${i}" width="1" height="1" preserveAspectRatio="none" href="data:${rasterType(data)};base64,${base64(data)}"/>`,
-      );
-    } catch {
+export function createNativeRenderer(lifetime: AbortSignal) {
+  const decode = createSceneDecoder(lifetime);
+  return async (bytes: Uint8Array<ArrayBuffer>, options: NativeSceneOptions): Promise<NativeScene> => {
+    if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
+    const { drawing, images, ...scene } = await decode(bytes, options);
+    const defs: string[] = [];
+    let total = 0;
+    for (const [i, name] of images.entries()) {
       options.signal?.throwIfAborted();
-      if (!scene.warnings.includes('A captured image is unavailable.'))
-        scene.warnings.push('A captured image is unavailable.');
+      try {
+        const asset = await options.loadImage?.(name, options.signal);
+        if (!asset || asset.size > 8 * 1024 * 1024 || total + asset.size > 16 * 1024 * 1024) throw Error();
+        total += asset.size;
+        const data = new Uint8Array(await asset.arrayBuffer());
+        defs.push(
+          `<image id="asset-${i}" width="1" height="1" preserveAspectRatio="none" href="data:${rasterType(data)};base64,${base64(data)}"/>`,
+        );
+      } catch {
+        options.signal?.throwIfAborted();
+        if (!scene.warnings.includes('A captured image is unavailable.'))
+          scene.warnings.push('A captured image is unavailable.');
+      }
     }
-  }
-  options.signal?.throwIfAborted();
-  const blob = new Blob(
-    [
-      `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}"><defs>`,
-      ...defs,
-      '</defs>',
-      drawing,
-      '</svg>',
-    ],
-    { type: 'image/svg+xml' },
-  );
-  return { ...scene, blob };
+    options.signal?.throwIfAborted();
+    const blob = new Blob(
+      [
+        `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}"><defs>`,
+        ...defs,
+        '</defs>',
+        drawing,
+        '</svg>',
+      ],
+      { type: 'image/svg+xml' },
+    );
+    return { ...scene, blob };
+  };
 }

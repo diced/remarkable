@@ -2,8 +2,7 @@ import { ciphertextSize, verifyHead } from '../protocol/crypto';
 import { fetchRelay, parseJSON, readBytes, relayURL } from '../protocol/transport';
 import { readSignedHead, type Access } from '../protocol/types';
 
-export const metadataBatchSize = 16;
-const unsupported = new WeakMap<Access, Set<string>>();
+export const objectBatchSize = 16;
 
 function request(access: Access, path: string, signal?: AbortSignal) {
   return fetchRelay(relayURL(access.url) + '/v2/vaults/' + access.vault + path, access.readToken, {}, signal);
@@ -16,58 +15,69 @@ export async function get(access: Access, path: string, limit: number, signal?: 
   return readBytes(r, limit);
 }
 
-async function batch(access: Access, route: string, args: string, limit: number, signal?: AbortSignal) {
-  if (unsupported.get(access)?.has(route)) return null;
-  let r: Response | undefined;
-  try {
-    r = await request(access, '/' + route + '/' + args, signal);
-  } catch (error) {
-    signal?.throwIfAborted();
-    // A separately hosted reader sees an old relay's CORS rejection as a network error.
-    if (!(error instanceof TypeError)) throw error;
-  }
-  if (!r || [403, 404, 405].includes(r.status)) {
-    const routes = unsupported.get(access) || new Set<string>();
-    routes.add(route);
-    unsupported.set(access, routes);
-    return null;
-  }
-  if (!r.ok) throw Error('The storage server could not supply the library.');
-  return readBytes(r, limit);
+// An older relay may reject a batch route, or a network interruption may look
+// identical to a CORS rejection. Fall back for this operation and probe on the next one.
+function batchReader(access: Access, route: string, signal?: AbortSignal) {
+  let available = true;
+  return async (args: string, limit: number) => {
+    if (!available) return null;
+    let response: Response | undefined;
+    try {
+      response = await request(access, '/' + route + '/' + args, signal);
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (!(error instanceof TypeError)) throw error;
+    }
+    if (!response || [403, 404, 405].includes(response.status)) {
+      available = false;
+      return null;
+    }
+    if (!response.ok) throw Error('The storage server could not supply the library.');
+    return readBytes(response, limit);
+  };
 }
 
-// Select only small, one-chunk files. The caller authenticates each returned
-// slice through the ordinary object and file verification path.
-export async function metadataBatch(
-  access: Access,
-  files: { size: number; chunks: string[] }[],
-  signal?: AbortSignal,
-) {
-  const sizes = new Map<string, number>();
-  for (const file of files) {
-    const size = ciphertextSize(file.size);
-    if (file.chunks.length === 1 && size <= 65536) sizes.set(file.chunks[0], size);
-  }
-  if (sizes.size < 2) return;
-  const total = Array.from(sizes.values()).reduce((a, b) => a + b, 0);
-  const bytes = await batch(access, 'object-batch', Array.from(sizes.keys()).join(','), total, signal);
-  if (!bytes) return;
-  if (bytes.length !== total) throw Error('Incorrect ciphertext batch length.');
-  let offset = 0;
-  const chunks = new Map<string, Uint8Array<ArrayBuffer>>();
-  for (const [id, size] of sizes) {
-    chunks.set(id, bytes.subarray(offset, offset + size));
-    offset += size;
-  }
-  return chunks;
+// Select small, one-chunk files. Their ordinary object and file verification
+// paths authenticate every slice before using its plaintext.
+export function objectBatchReader(access: Access, signal?: AbortSignal) {
+  const read = batchReader(access, 'object-batch', signal);
+  return async (files: readonly { size: number; chunks: string[] }[]) => {
+    const sizes = new Map<string, number>();
+    let repeated = false;
+    for (const file of files) {
+      const size = ciphertextSize(file.size);
+      if (file.chunks.length !== 1 || size > 65536) continue;
+      const id = file.chunks[0];
+      repeated ||= sizes.has(id);
+      sizes.set(id, size);
+    }
+    const ids = Array.from(sizes.keys());
+    if (!ids.length || (ids.length === 1 && !repeated)) return;
+    const total = Array.from(sizes.values()).reduce((a, b) => a + b, 0);
+    // Several native pages can reference one attachment. Fetch it once even on older relays.
+    const bytes =
+      ids.length === 1
+        ? await get(access, '/objects/' + ids[0], total, signal)
+        : await read(ids.join(','), total);
+    if (!bytes) return;
+    if (bytes.length !== total) throw Error('Incorrect ciphertext batch length.');
+    let offset = 0;
+    const chunks = new Map<string, Uint8Array<ArrayBuffer>>();
+    for (const [id, size] of sizes) {
+      chunks.set(id, bytes.subarray(offset, offset + size));
+      offset += size;
+    }
+    return chunks;
+  };
 }
 
 // The signed tip fixes the range even if a new publication arrives mid-read.
 export async function* earlierRevisions(access: Access, last: number, first: number, signal?: AbortSignal) {
+  const read = batchReader(access, 'revisions', signal);
   while (last >= first) {
     const lo = Math.max(first, last - 63);
     const count = last - lo + 1;
-    const packed = count > 1 && (await batch(access, 'revisions', lo + '-' + last, count * 8192, signal));
+    const packed = count > 1 && (await read(lo + '-' + last, count * 8192));
     let rows: unknown[];
     if (packed) {
       const records = parseJSON(packed);

@@ -8,12 +8,45 @@ import type { Route } from '../app/useRoute';
 
 import { documentKinds } from './documentKinds';
 import { FileRow, type RowActions } from './FileRow';
-import type { Download, Library } from './types';
+import type { Download, Library, LibraryDocument } from './types';
 
 export type Sort = { field: 'name' | 'date'; ascending: boolean };
 type FolderPath = Pick<Route, 'section' | 'folder'> & { docs: Library['docs'] };
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const pageSize = 40;
+
+function createCollectionSearch(rows: LibraryDocument[], sort: Sort) {
+  const direction = sort.ascending ? 1 : -1;
+  function compare(a: LibraryDocument, b: LibraryDocument) {
+    if ((a.kind === 'folder') !== (b.kind === 'folder')) return a.kind === 'folder' ? -1 : 1;
+    if (sort.field === 'date') {
+      const dates = (a.modified || 0) - (b.modified || 0);
+      if (dates) return dates * direction;
+      return collator.compare(a.title, b.title);
+    }
+    return collator.compare(a.title, b.title) * direction;
+  }
+
+  const labels = new Map<LibraryDocument, string>();
+  let sorted: { query: string; rows: LibraryDocument[] } | undefined;
+  return (query: string) => {
+    if (sorted?.query === query) return sorted.rows;
+    function matches(doc: LibraryDocument) {
+      let label = labels.get(doc);
+      if (label === undefined) {
+        label = (doc.title + ' ' + doc.folder).toLocaleLowerCase();
+        labels.set(doc, label);
+      }
+      return label.includes(query);
+    }
+
+    // Narrowing a search preserves the order of its already-sorted matches.
+    if (sorted && query.includes(sorted.query)) return sorted.rows.filter(matches);
+    const selected = query ? rows.filter(matches) : rows.slice();
+    sorted = { query, rows: selected.sort(compare) };
+    return sorted.rows;
+  };
+}
 
 type CollectionProps = FolderPath &
   RowActions & {
@@ -45,29 +78,21 @@ export function Collection({
   const [type, setType] = useState('');
   const [page, setPage] = useState(0);
   const query = search.trim().toLocaleLowerCase();
-  const selected = useMemo(() => {
+  const searching = query !== '';
+  const includeNested = searching && section === 'files' && !folder;
+  const rows = useMemo(() => {
     const inTrash = section === 'trash';
-    const rows = Array.from(docs.values()).filter((doc) => {
-      if (doc.trash !== inTrash || (type && doc.kind !== type) || (section === 'favorites' && !doc.pinned))
-        return false;
-      if (query && !(doc.title + ' ' + doc.folder).toLocaleLowerCase().includes(query)) return false;
-      if (section === 'favorites') return true;
+    return Array.from(docs.values()).filter((doc) => {
+      if (doc.trash !== inTrash || (type && doc.kind !== type)) return false;
+      if (section === 'favorites') return doc.pinned;
       if (folder) return doc.parent === folder;
-      if (query && section === 'files') return true;
+      if (includeNested) return true;
       const parent = docs.get(doc.parent);
       return !parent || parent.trash !== inTrash || parent.kind !== 'folder';
     });
-    return rows.sort((a, b) => {
-      if ((a.kind === 'folder') !== (b.kind === 'folder')) return a.kind === 'folder' ? -1 : 1;
-      const direction = sort.ascending ? 1 : -1;
-      if (sort.field === 'date') {
-        const dates = (a.modified || 0) - (b.modified || 0);
-        if (dates) return dates * direction;
-        return collator.compare(a.title, b.title);
-      }
-      return collator.compare(a.title, b.title) * direction;
-    });
-  }, [docs, section, folder, type, query, sort]);
+  }, [docs, section, folder, type, includeNested]);
+  const searchRows = useMemo(() => createCollectionSearch(rows, sort), [rows, sort]);
+  const selected = useMemo(() => searchRows(query), [searchRows, query]);
 
   const last = Math.max(0, Math.ceil(selected.length / pageSize) - 1);
   const currentPage = Math.min(page, last);

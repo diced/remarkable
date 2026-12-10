@@ -124,13 +124,13 @@ func List(ctx context.Context, a *vault.Access) ([]string, *vault.Head, error) {
 	return names, tip, nil
 }
 
-func restoreFile(ctx context.Context, a *vault.Access, key []byte, r *os.Root, name string, e entry) error {
+func restoreFile(ctx context.Context, a *vault.Access, key []byte, r *os.Root, name string, e entry, chunks map[string][]byte) error {
 	f, err := r.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return err
 	}
 	defer f.Close()
-	if err = streamFile(ctx, a, key, e, f); err != nil {
+	if err = streamFileChunks(ctx, a, key, e, f, chunks); err != nil {
 		return err
 	}
 	if err = f.Sync(); err != nil {
@@ -272,23 +272,20 @@ func restoreContents(ctx context.Context, a *vault.Access, m *manifest, stage st
 	}
 	// Persist the top-level entries too before retiring the incomplete marker.
 	dirs := []string{"."}
-	for _, e := range m.Entries {
-		if err = ctx.Err(); err != nil {
-			return err
-		}
+	key := epochKey(a, m.Epoch)
+	err = visitEntryBatches(ctx, a, slices.Values(m.Entries), func(e entry, chunks map[string][]byte) error {
 		local, err := filepath.Localize(e.Path)
 		if err != nil {
 			return errors.New("snapshot path cannot be represented on this computer")
 		}
 		if e.Dir {
-			err = r.Mkdir(local, 0700)
 			dirs = append(dirs, local)
-		} else {
-			err = restoreFile(ctx, a, epochKey(a, m.Epoch), r, local, e)
+			return r.Mkdir(local, 0700)
 		}
-		if err != nil {
-			return err
-		}
+		return restoreFile(ctx, a, key, r, local, e, chunks)
+	})
+	if err != nil {
+		return err
 	}
 	if runtime.GOOS != "windows" {
 		for _, dir := range slices.Backward(dirs) {

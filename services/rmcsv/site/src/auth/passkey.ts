@@ -1,3 +1,4 @@
+import { base64url } from '../lib/base64';
 // A discoverable passkey unlocks this reader locally. Only its derived mailbox
 // credential is presented to storage. No WebAuthn PRF result leaves this origin.
 import type { Identity } from '../protocol/types';
@@ -47,13 +48,6 @@ function equals(a: Uint8Array, b: Uint8Array) {
   return a.length === b.length && a.every((v, i) => v === b[i]);
 }
 
-function challenge64(bytes: Uint8Array) {
-  return btoa(String.fromCharCode(...bytes))
-    .replaceAll('+', '-')
-    .replaceAll('/', '_')
-    .replace(/=+$/, '');
-}
-
 async function validateCeremony(
   credential: PublicKeyCredential,
   type: 'create' | 'get',
@@ -68,7 +62,7 @@ async function validateCeremony(
       data.type === 'webauthn.' + type &&
       data.origin === location.origin &&
       !data.crossOrigin &&
-      data.challenge === challenge64(challenge),
+      data.challenge === base64url(challenge),
     message,
   );
   const authenticator =

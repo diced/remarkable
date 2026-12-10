@@ -19,7 +19,7 @@ type ZipDirectory = { path: string; dir: true };
 
 export async function storedZip<T extends { path: string; dir?: false }>(
   files: readonly (T | ZipDirectory)[],
-  readFile: (file: T) => Promise<Uint8Array<ArrayBuffer>>,
+  readFile: (file: T, index: number) => Promise<Uint8Array<ArrayBuffer>>,
 ): Promise<Blob> {
   const encoder = new TextEncoder();
   const local: Blob[] = [];
@@ -27,8 +27,8 @@ export async function storedZip<T extends { path: string; dir?: false }>(
   let offset = 0,
     directorySize = 0;
   const empty = new Uint8Array();
-  for (const file of files) {
-    const bytes = file.dir ? empty : await readFile(file);
+  for (const [index, file] of files.entries()) {
+    const bytes = file.dir ? empty : await readFile(file, index);
     const name = encoder.encode(file.dir ? file.path + '/' : file.path),
       size = bytes.length,
       crc = crc32(bytes);

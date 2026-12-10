@@ -66,7 +66,7 @@ To check two-way sync, make a small edit with the tablet on Wi-Fi. After it sync
 | Upload or organize files | **Library** supports search, folders, favorites and Trash. Upload a PDF, EPUB or `.rmdoc` up to 64 MiB. Changes reach an offline tablet when it reconnects. |
 | Read or export a notebook | **Reader** shows handwriting, captures and original PDFs. Export selected pages as PDF, PNG or SVG, or download the original or a `.rmdoc`. |
 | Create a new PDF | **PDF tools** can merge, reorder, crop and split pages. Download the result or send it to the tablet. Cropping retains the underlying content. |
-| Share your tablet screen | Open **Screen Share** and run `~/rmcsv-proxy screen` on the tablet. Press Ctrl-C to stop. Requires XOVI’s message broker and rm-shot. |
+| Share your tablet screen | Tap **Quick Settings → Screen Share** on the tablet and open **Screen Share** on the signed-in website, in either order. Tap the tablet control again to stop. Requires an updated, active rmcsv tablet proxy. |
 
 ## Backups and recovery
 

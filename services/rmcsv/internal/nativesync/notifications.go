@@ -3,6 +3,9 @@ package nativesync
 import (
 	"crypto/rand"
 	"encoding/hex"
+	"encoding/json"
+
+	"github.com/google/uuid"
 	"net/http"
 	"time"
 
@@ -41,6 +44,38 @@ func (s *Service) nextChange() <-chan struct{} {
 	return s.changed
 }
 
+// Each native socket has a separate queue so a reconnect cannot consume a
+// signaling message intended for another socket. Sync notifications stay coalesced.
+func (s *Service) SendScreenMessage(account, from string, payload map[string]any) bool {
+	payload["sourceDeviceID"] = from
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return false
+	}
+	id, stamp := uuid.NewString(), time.Now().UTC().Format(time.RFC3339Nano)
+	event, err := json.Marshal(map[string]any{"message": map[string]any{
+		"messageId": id, "messageid": id, "message_id": id,
+		"publishTime": stamp, "publish_time": stamp, "data": data,
+		"attributes": map[string]string{"event": "ScreenshareMessage", "auth0UserID": account, "sourceDeviceID": from},
+	}})
+	if err != nil {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delivered := false
+	for ch, user := range s.screenSockets {
+		if user == account {
+			select {
+			case ch <- event:
+				delivered = true
+			default:
+			}
+		}
+	}
+	return delivered
+}
+
 func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 	up := websocket.Upgrader{HandshakeTimeout: 5 * time.Second}
 	conn, err := up.Upgrade(w, r, nil)
@@ -69,6 +104,14 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 	if account == "" {
 		account = s.account
 	}
+	screen := make(chan []byte, 8)
+	s.mu.Lock()
+	if s.screenSockets == nil {
+		s.screenSockets = make(map[chan []byte]string)
+	}
+	s.screenSockets[screen] = account
+	s.mu.Unlock()
+	defer func() { s.mu.Lock(); delete(s.screenSockets, screen); s.mu.Unlock() }()
 	changed := s.nextChange()
 	// Subscribe before asking for a check so a fast relay reply cannot be missed.
 	s.requestRecheck()
@@ -87,6 +130,14 @@ func (s *Service) notifications(w http.ResponseWriter, r *http.Request) {
 					"event": "SyncComplete",
 				},
 			}}); err != nil {
+				return
+			}
+		case msg := <-screen:
+			if !s.authorize(r) {
+				return
+			}
+			conn.SetWriteDeadline(time.Now().Add(5 * time.Second))
+			if conn.WriteMessage(websocket.TextMessage, msg) != nil {
 				return
 			}
 		case <-ping.C:

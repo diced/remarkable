@@ -53,13 +53,14 @@ type Backend interface {
 }
 
 type Service struct {
-	backend   Backend
-	authorize func(*http.Request) bool
-	account   string
-	mux       *http.ServeMux
-	mu        sync.Mutex
-	changed   chan struct{}
-	recheck   chan struct{}
+	backend       Backend
+	authorize     func(*http.Request) bool
+	account       string
+	mux           *http.ServeMux
+	mu            sync.Mutex
+	changed       chan struct{}
+	screenSockets map[chan []byte]string
+	recheck       chan struct{}
 }
 
 func New(backend Backend, authorize func(*http.Request) bool, account string) *Service {
@@ -77,6 +78,9 @@ func New(backend Backend, authorize func(*http.Request) bool, account string) *S
 	s.mux.HandleFunc("POST /sync/reports/v1", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	return s
 }
+
+// The stock room API uses the same loopback and bearer checks as document sync.
+func (s *Service) HandleScreen(h http.Handler) { s.mux.Handle("/screenshare/v1/", h) }
 
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

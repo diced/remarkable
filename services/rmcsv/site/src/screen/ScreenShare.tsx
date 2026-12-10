@@ -67,7 +67,7 @@ export function ScreenShare({
         <div className='grid min-h-48 place-content-center gap-2 rounded-lg border border-border bg-muted p-5 text-center'>
           <h2 className='font-semibold'>Share your tablet screen</h2>
           <p className='text-muted-foreground'>
-            Run <code>rmcsv-proxy screen</code> on the tablet. Press Ctrl-C there to end sharing.
+            On your reMarkable, open Quick Settings and tap Screen Share. Tap it again to stop.
           </p>
         </div>
       )}

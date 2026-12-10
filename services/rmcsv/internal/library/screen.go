@@ -13,26 +13,48 @@ import (
 	"rmcsv/internal/wire"
 )
 
-// ShareScreen never captures unless an authenticated reader has requested the live view.
-func ShareScreen(ctx context.Context, o *vault.Owner, capture func(context.Context) ([]byte, error)) error {
-	if len(o.SigningSeed) != ed25519.SeedSize {
-		return errors.New("invalid tablet signing key")
+// ScreenPublisher keeps both tablet capture paths on the same signed, ephemeral stream.
+type ScreenPublisher struct{ Owner *vault.Owner }
+
+func (p ScreenPublisher) Wanted(ctx context.Context) (bool, error) {
+	o := p.Owner
+	_, status, err := request(ctx, &o.Access, o.WriteToken, http.MethodHead, "/screen", nil, 0)
+	return status == http.StatusOK, err
+}
+
+func (p ScreenPublisher) Publish(ctx context.Context, png []byte) error {
+	o := p.Owner
+	if len(png) > 8<<20 || len(o.SigningSeed) != ed25519.SeedSize {
+		return errors.New("invalid screen frame or tablet signing key")
 	}
 	key := ed25519.NewKeyFromSeed(o.SigningSeed)
 	defer clear(key)
-	defer func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_, _, _ = request(ctx, &o.Access, o.WriteToken, "DELETE", "/screen", nil, 0)
-	}()
+	packet, err := screenPacket(o, key, png)
+	if err != nil {
+		return err
+	}
+	_, _, err = request(ctx, &o.Access, o.WriteToken, http.MethodPut, "/screen", packet, 0)
+	return err
+}
+
+func (p ScreenPublisher) Clear() {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	_, _, _ = request(ctx, &p.Owner.Access, p.Owner.WriteToken, http.MethodDelete, "/screen", nil, 0)
+}
+
+// ShareScreen never captures unless an authenticated reader has requested the live view.
+func ShareScreen(ctx context.Context, o *vault.Owner, capture func(context.Context) ([]byte, error)) error {
+	publisher := ScreenPublisher{o}
+	defer publisher.Clear()
 	var previous [32]byte
 	var sent time.Time
 	for ctx.Err() == nil {
-		_, status, err := request(ctx, &o.Access, o.WriteToken, "HEAD", "/screen", nil, 0)
+		wanted, err := publisher.Wanted(ctx)
 		if err != nil {
 			return err
 		}
-		if status == http.StatusOK {
+		if wanted {
 			png, err := capture(ctx)
 			if err != nil {
 				return err
@@ -42,12 +64,8 @@ func ShareScreen(ctx context.Context, o *vault.Owner, capture func(context.Conte
 			}
 			hash := sha256.Sum256(png)
 			if hash != previous || time.Since(sent) >= 8*time.Second {
-				packet, err := screenPacket(o, key, png)
+				err = publisher.Publish(ctx, png)
 				clear(png)
-				if err != nil {
-					return err
-				}
-				_, _, err = request(ctx, &o.Access, o.WriteToken, "PUT", "/screen", packet, 0)
 				if err != nil {
 					return err
 				}

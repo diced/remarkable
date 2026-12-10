@@ -24,6 +24,7 @@ import (
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/library"
+	"rmcsv/internal/nativescreen"
 	"rmcsv/internal/nativesync"
 	"rmcsv/internal/vault"
 )
@@ -190,6 +191,9 @@ func runNativeServer(ctx context.Context, state string, owner *vault.Owner, o na
 		return nil
 	}
 	service := nativesync.New(backend, auth.Authorized, auth.Account())
+	screen := nativescreen.New(ctx, auth.ScreenIdentity, service.SendScreenMessage, library.ScreenPublisher{Owner: owner})
+	defer screen.Close()
+	service.HandleScreen(screen)
 	listener, err := net.Listen("tcp", o.listen)
 	if err != nil {
 		return fmt.Errorf("native listener: %w", err)

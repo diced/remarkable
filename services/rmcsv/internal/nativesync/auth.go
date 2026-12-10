@@ -258,6 +258,12 @@ func (a *Auth) Account() string {
 	return a.fallback
 }
 
+func (a *Auth) ScreenIdentity() (account, device string) {
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	return a.pin.Account, a.pin.ID
+}
+
 func (a *Auth) Authorized(r *http.Request) bool {
 	token := bearer(r)
 	if token == "" {

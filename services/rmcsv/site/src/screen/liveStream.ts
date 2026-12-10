@@ -1,8 +1,9 @@
-import { hex, relayURL, parseJSON, readBytes } from '../protocol/transport';
+import type { ScreenPath } from '../library/types';
+import { hex, relayURL, parseJSON } from '../protocol/transport';
 import type { Access } from '../protocol/types';
 import { openScreenPacket } from './frames';
 
-import { NativePeer, type NativeSignal } from './native/peer';
+import { NativePeer, ScreenConnectionError, type NativeSignal } from './native/peer';
 
 const maxPacket = (128 << 10) + 8192;
 
@@ -49,15 +50,15 @@ async function* packets(body: ReadableStream<Uint8Array>, signal: AbortSignal) {
 
 // Matches vault.Seal's HKDF + AES-GCM object encoding. The tablet checks both
 // challenges before it passes the authenticated DTLS fingerprint to xochitl.
-async function sendAnswer(
+async function sendReply(
   access: Access,
   url: string,
   viewer: string,
   peer: string,
-  description: string,
+  reply: { description: string } | { mode: 'relay' },
   signal: AbortSignal,
 ) {
-  const text = new TextEncoder().encode(JSON.stringify({ viewer, peer, description }));
+  const text = new TextEncoder().encode(JSON.stringify({ viewer, peer, ...reply }));
   if (text.length > 100 << 10) throw Error('Screen answer is too large.');
   const padded = new Uint8Array(Math.ceil((text.length + 4) / 4096) * 4096);
   new DataView(padded.buffer).setUint32(0, text.length);
@@ -92,17 +93,45 @@ async function sendAnswer(
 export async function openLiveScreen(
   access: Access,
   signal: AbortSignal,
-  receive: (data: Uint8Array<ArrayBuffer>) => Promise<void>,
-  active: () => void,
-): Promise<'idle' | 'snapshots' | 'unsupported' | 'ended'> {
+  receive: (data: Uint8Array<ArrayBuffer>) => Promise<boolean>,
+  active: (path: ScreenPath) => void,
+): Promise<'idle' | 'unsupported' | 'ended'> {
   const challenge = crypto.getRandomValues(new Uint8Array(32));
-  const url = relayURL(access.url) + '/v2/vaults/' + access.vault + '/screen/live/' + hex(challenge);
+  const viewer = hex(challenge);
+  const url = relayURL(access.url) + '/v2/vaults/' + access.vault + '/screen/live/' + viewer;
   const session = new AbortController();
-  let rtc: NativePeer | undefined,
-    peerID = '';
   const stop = AbortSignal.any([session.signal, signal]);
-  // Only a fresh, tablet-signed packet can extend the display lease.
-  let expires = setTimeout(() => session.abort(), 15_000);
+  let rtc: NativePeer | undefined;
+  let peer = '',
+    canRelay = false,
+    relaying = false,
+    visible = false;
+  let startup: ReturnType<typeof setTimeout> | undefined;
+  const fail = (message: string) => session.abort(new ScreenConnectionError(message));
+  let expires = setTimeout(() => fail('The screen service did not respond.'), 15_000);
+
+  async function draw(data: Uint8Array<ArrayBuffer>) {
+    if (await receive(data)) {
+      visible = true;
+      clearTimeout(startup);
+    }
+  }
+  function useRelay() {
+    if (stop.aborted || relaying) return;
+    if (!peer) return fail('The tablet did not finish connecting to the screen service.');
+    if (!canRelay)
+      return fail('Direct connection failed. Update the tablet proxy to enable relayed Screen Share.');
+    relaying = true;
+    visible = false;
+    clearTimeout(startup);
+    rtc?.close(false);
+    rtc = undefined;
+    active('relay');
+    startup = setTimeout(() => fail('The tablet did not send a display update through the server.'), 20_000);
+    void sendReply(access, url, viewer, peer, { mode: 'relay' }, stop).catch(() => {
+      if (!stop.aborted) fail('The tablet could not receive the relay request.');
+    });
+  }
   try {
     const response = await fetch(url, {
       signal: stop,
@@ -112,24 +141,20 @@ export async function openLiveScreen(
       referrerPolicy: 'no-referrer',
       headers: { Authorization: 'Bearer ' + access.readToken },
     });
-    if (response.status === 404 || response.status === 403) return 'unsupported';
+    if ([403, 404, 410].includes(response.status)) return 'unsupported';
     if (response.status === 204) return 'idle';
-    if (
-      response.ok &&
-      response.headers.get('Content-Type') === 'text/plain' &&
-      new TextDecoder().decode(await readBytes(response, 8)) === 'snapshot'
-    )
-      return 'snapshots';
+    if (response.ok && response.headers.get('Content-Type')?.startsWith('text/plain')) return 'unsupported';
     if (
       !response.ok ||
       !response.body ||
       response.headers.get('Content-Type') !== 'application/vnd.rmcsv.screen-signaling'
     )
-      throw Error('Screen stream unavailable.');
-    active();
+      throw new ScreenConnectionError('Screen Share is unavailable on the server.');
+    active('direct');
+    startup = setTimeout(useRelay, 9_000);
     let sequence = 1n;
     for await (const packet of packets(response.body, stop)) {
-      const { stamp, plaintext } = await openScreenPacket(access, packet, 'screen-signal');
+      const { stamp, plaintext } = await openScreenPacket(access, packet);
       try {
         const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
         if (
@@ -139,18 +164,41 @@ export async function openLiveScreen(
         )
           throw Error('Interrupted live screen sequence.');
         clearTimeout(expires);
-        expires = setTimeout(() => session.abort(), Math.max(0, stamp + 20_000 - Date.now()));
+        expires = setTimeout(
+          () => fail('The tablet stopped responding.'),
+          Math.max(0, stamp + 20_000 - Date.now()),
+        );
         if (plaintext.length === 40) continue;
+        if (plaintext[40] === 0) {
+          if (!relaying || plaintext.length === 41) throw Error('Unexpected native display update.');
+          await draw(plaintext.subarray(41));
+          continue;
+        }
         const msg = parseJSON(plaintext.subarray(40)) as NativeSignal;
         if (msg.type === 'ready') {
-          if (rtc || typeof msg.peer !== 'string' || !/^[a-f0-9-]{36}$/.test(msg.peer))
+          if (peer || typeof msg.peer !== 'string' || !/^[a-f0-9-]{36}$/.test(msg.peer))
             throw Error('Invalid WebRTC session.');
-          peerID = msg.peer;
-          rtc = new NativePeer(msg.iceServers || [], receive, (reason) => session.abort(reason));
-        } else {
+          peer = msg.peer;
+          canRelay = msg.nativeRelay === true;
+          try {
+            rtc = new NativePeer(msg.iceServers || [], draw, (error) => {
+              if (stop.aborted || relaying) return;
+              if (!visible || error instanceof ScreenConnectionError) useRelay();
+              else session.abort(error);
+            });
+          } catch {
+            useRelay();
+          }
+        } else if (!relaying) {
           if (!rtc) throw Error('Missing WebRTC session.');
-          const answer = await rtc.signal(msg, stop);
-          if (answer) await sendAnswer(access, url, hex(challenge), peerID, answer, stop);
+          try {
+            const answer = await rtc.signal(msg, stop);
+            if (answer && !relaying)
+              await sendReply(access, url, viewer, peer, { description: answer }, stop);
+          } catch {
+            stop.throwIfAborted();
+            useRelay();
+          }
         }
       } finally {
         plaintext.fill(0);
@@ -162,7 +210,8 @@ export async function openLiveScreen(
     throw error;
   } finally {
     clearTimeout(expires);
-    rtc?.close();
+    clearTimeout(startup);
     session.abort();
+    rtc?.close();
   }
 }

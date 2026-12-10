@@ -208,14 +208,11 @@ export async function openGrant(identity: Identity, grant: Grant, pinnedVault: s
 // chunk order, file hashes and lengths. The object's key binds its type and epoch.
 export async function openObject(
   access: Access,
-  kind: 'manifest' | 'chunk' | 'screen' | 'screen-signal',
+  kind: 'manifest' | 'chunk' | 'screen-signal',
   ciphertext: Uint8Array<ArrayBuffer> | ArrayBuffer,
   epoch = access.epoch,
 ): Promise<Uint8Array<ArrayBuffer>> {
-  check(
-    kind === 'manifest' || kind === 'chunk' || kind === 'screen' || kind === 'screen-signal',
-    'Unknown object type',
-  );
+  check(kind === 'manifest' || kind === 'chunk' || kind === 'screen-signal', 'Unknown object type');
   check(positiveInteger(epoch), 'Invalid object epoch');
   const vaultKey = epoch === access.epoch ? access.key : access.previousKeys?.[epoch];
   check(vaultKey, 'This reader needs approval for that encryption key.');

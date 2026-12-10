@@ -56,7 +56,6 @@ type Store struct {
 	heads        sync.Map // vault ID -> latest signed head
 	uploads      chan struct{}
 	batchBuffers chan *bytes.Buffer
-	screens      screenStreams
 	live         liveViewers
 	ice          []byte
 	proposalWake sync.Map // vault ID -> channel for the single waiting tablet, protected by stripe

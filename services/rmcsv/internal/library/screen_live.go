@@ -16,30 +16,24 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Older servers expose only the signed snapshot endpoint. Probe new capabilities
-// once per native sharing room, not once per frame.
-func (p ScreenPublisher) Viewers(ctx context.Context) (snapshot bool, ids []string, supported bool, err error) {
+func (p ScreenPublisher) Viewers(ctx context.Context) ([]string, error) {
 	o := p.Owner
-	raw, status, err := request(ctx, &o.Access, o.WriteToken, "GET", "/screen/receivers", nil, 2048)
-	if status == http.StatusNotFound {
-		return false, nil, false, nil
-	}
+	raw, _, err := request(ctx, &o.Access, o.WriteToken, "GET", "/screen/receivers", nil, 2048)
 	if err != nil {
-		return false, nil, true, err
+		return nil, err
 	}
 	var roster struct {
-		Snapshot bool     `json:"snapshot"`
-		Viewers  []string `json:"viewers"`
+		Viewers []string `json:"viewers"`
 	}
 	if json.Unmarshal(raw, &roster) != nil || len(roster.Viewers) > 4 {
-		return false, nil, true, errors.New("invalid screen viewer list")
+		return nil, errors.New("invalid screen viewer list")
 	}
 	for _, id := range roster.Viewers {
 		if !wire.ValidID(id) {
-			return false, nil, true, errors.New("invalid screen viewer")
+			return nil, errors.New("invalid screen viewer")
 		}
 	}
-	return roster.Snapshot, roster.Viewers, true, nil
+	return roster.Viewers, nil
 }
 
 func (p ScreenPublisher) ICEServers(ctx context.Context) json.RawMessage {
@@ -51,10 +45,9 @@ func (p ScreenPublisher) ICEServers(ctx context.Context) json.RawMessage {
 	return raw
 }
 
-// The relay only sees authenticated, encrypted signaling. The browser's fresh
-// viewer challenge and the tablet's independent peer ID bind the answer to this
-// pairing of WebRTC endpoints, including their DTLS certificate fingerprints.
-func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages <-chan []byte, answer func(string)) error {
+// The viewer challenge and tablet peer ID bind the browser reply to this
+// session. It can contain a WebRTC answer or a request for native display data.
+func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages <-chan []byte, answer func(string), startRelay func()) error {
 	o := p.Owner
 	challenge, err := wire.DecodeID(id)
 	if err != nil || len(o.SigningSeed) != ed25519.SeedSize {
@@ -86,24 +79,35 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 	peer.SetReadLimit(wire.MaxSignalPacket)
 	go func() {
 		defer close(closed)
-		answered := false
+		answered, relaying := false, false
 		for {
 			kind, box, err := peer.ReadMessage()
 			if err != nil || kind != websocket.BinaryMessage {
 				return
 			}
-			if answered {
+			if relaying {
 				continue
 			}
 			plain, err := vault.Open(o.Key, "screen-answer", box)
 			if err != nil {
 				return
 			}
-			var reply struct{ Viewer, Peer, Description string }
+			var reply struct{ Viewer, Peer, Description, Mode string }
 			err = json.Unmarshal(plain, &reply)
 			clear(plain)
-			if err != nil || reply.Viewer != id || reply.Peer != peerID || len(reply.Description) == 0 || len(reply.Description) > 96<<10 {
+			if err != nil || reply.Viewer != id || reply.Peer != peerID {
 				return
+			}
+			if reply.Mode == "relay" && reply.Description == "" {
+				relaying = true
+				startRelay()
+				continue
+			}
+			if reply.Mode != "" || len(reply.Description) == 0 || len(reply.Description) > 96<<10 {
+				return
+			}
+			if answered {
+				continue
 			}
 			answered = true
 			answer(reply.Description)
@@ -130,7 +134,7 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 		copy(body, challenge)
 		binary.BigEndian.PutUint64(body[32:40], sequence)
 		copy(body[40:], msg)
-		packet, err := screenPacket(o, key, "screen-signal", body)
+		packet, err := screenPacket(o, key, body)
 		clear(body)
 		if err != nil {
 			return err

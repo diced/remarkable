@@ -91,19 +91,7 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		var after int64
-		if len(parts) == 6 && r.Method == http.MethodGet {
-			var err error
-			after, err = strconv.ParseInt(parts[5], 10, 64)
-			if err != nil || after <= 0 || strconv.FormatInt(after, 10) != parts[5] {
-				http.NotFound(w, r)
-				return
-			}
-		} else if len(parts) != 5 {
-			http.NotFound(w, r)
-			return
-		}
-		s.serveScreen(w, r, id, token, after)
+		http.NotFound(w, r)
 		return
 	}
 	if len(parts) >= 5 && parts[4] == "proposals" {

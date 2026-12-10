@@ -40,15 +40,16 @@ export interface SyncIssue {
   dismissible: boolean;
   original?: { filename: string; read(signal: AbortSignal): Promise<Blob> };
 }
+export type ScreenPath = 'direct' | 'relay';
+
 export interface Library {
   issues: readonly SyncIssue[];
   dismissIssue(id: string, signal: AbortSignal, authorize?: () => Promise<void>): Promise<void>;
   liveScreen(
     signal: AbortSignal,
-    receive: (message: Uint8Array<ArrayBuffer>) => Promise<void>,
-    active: () => void,
-  ): Promise<'idle' | 'snapshots' | 'unsupported' | 'ended'>;
-  screen(after: number, signal?: AbortSignal): Promise<import('../screen/frames').FrameResult>;
+    receive: (message: Uint8Array<ArrayBuffer>) => Promise<boolean>,
+    active: (path: ScreenPath) => void,
+  ): Promise<'idle' | 'unsupported' | 'ended'>;
   head: SignedHead;
   submitChange: SubmitChange;
   docs: ReadonlyMap<string, LibraryDocument>;

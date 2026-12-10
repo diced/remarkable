@@ -11,9 +11,8 @@ import (
 // Sign the domain and header with the ciphertext digest. The device clock and the
 // receiver's wall clock bound replay even if the relay withholds a stop notification.
 const ScreenHeader = 16 + ed25519.SignatureSize
-const MaxScreenPacket = (8 << 20) + 8192
 
-// Signaling records encrypt a viewer challenge, sequence number and SDP or ICE message.
+// Records encrypt a viewer challenge, sequence and either signaling or native display data.
 const MaxSignalData = 128 << 10
 const MaxSignalPacket = MaxSignalData + 8192
 const ScreenLifetime = 20 * time.Second
@@ -27,7 +26,7 @@ func ScreenSigningBytes(packet []byte) []byte {
 func ScreenTime(packet []byte) int64 { return int64(binary.BigEndian.Uint64(packet[:8])) }
 
 func ValidScreen(vault string, packet []byte, now time.Time) bool {
-	if len(packet) <= ScreenHeader+60 || len(packet) > MaxScreenPacket {
+	if len(packet) <= ScreenHeader+60 || len(packet) > MaxSignalPacket {
 		return false
 	}
 	stamp := time.UnixMilli(ScreenTime(packet))

@@ -17,7 +17,7 @@ export function ScreenShare({
   signal?: AbortSignal;
   onClose: () => void;
 }) {
-  const { status, image, live, orientation, canvas, pen } = useScreenFrame(library, signal);
+  const { status, live, orientation, canvas, pen } = useScreenFrame(library, signal);
   const [rotate, setRotate] = useState(0);
   const panel = useRef<HTMLElement>(null);
   return (
@@ -35,7 +35,7 @@ export function ScreenShare({
           <Button
             variant='outline'
             type='button'
-            disabled={!image && !live}
+            disabled={!live}
             onClick={() => setRotate((r) => (r + 1) % 4)}
           >
             Rotate
@@ -59,12 +59,11 @@ export function ScreenShare({
           </Button>
         </div>
       </header>
-      <div hidden={!live && !image} className={'screen-stage turn-' + ((rotate + orientation / 90) % 4)}>
-        <div className='screen-paper' hidden={!live}>
+      <div hidden={!live} className={'screen-stage turn-' + ((rotate + orientation / 90) % 4)}>
+        <div className='screen-paper'>
           <canvas ref={canvas} aria-label='Live reMarkable display' />
           <span ref={pen} className='screen-pen' hidden aria-hidden='true' />
         </div>
-        {image && <img src={image} alt='Live reMarkable display' />}
       </div>
       {status === 'Waiting for tablet' && (
         <div className='grid min-h-48 place-content-center gap-2 rounded-lg border border-border bg-muted p-5 text-center'>

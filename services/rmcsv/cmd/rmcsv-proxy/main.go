@@ -31,7 +31,6 @@ const usage = `rmcsv-proxy • encrypted native sync
   publish         --source DIR [--remove-list FILE]
   sync            [--source NATIVE_DIR]
   watch           [--source NATIVE_DIR] [--interval 5m]
-  screen          share the live tablet screen until Ctrl-C (requires rm-shot)
   changes          list encrypted website changes
   enroll          --reader-key PUBLIC_HEX --grant-file NEW_FILE
   rotate
@@ -82,7 +81,7 @@ func run(ctx context.Context, name string, args []string) error {
 		if name == "watch" {
 			fs.DurationVar(&o.interval, "interval", 5*time.Minute, "time between local metadata checks")
 		}
-	case "changes", "screen":
+	case "changes":
 	case "link":
 		fs.StringVar(&o.site, "site", "", "reader website (defaults to the saved site or relay URL)")
 		fs.BoolVar(&o.panel, "panel", false, "communicate with the local tablet settings panel")
@@ -115,21 +114,6 @@ func run(ctx context.Context, name string, args []string) error {
 	}
 	if fs.NArg() != 0 {
 		return errors.New("unexpected positional argument; use --help for command options")
-	}
-	if name == "screen" {
-		state, err := endpoint.StateFile(o.stateDir, "proxy")
-		if err != nil {
-			return err
-		}
-		var owner vault.Owner
-		if err = vault.Load(state, &owner); err != nil {
-			return err
-		}
-		if err = owner.Validate(); err != nil {
-			return err
-		}
-		fmt.Println("Screen sharing is enabled for signed-in readers. Press Ctrl-C to stop.")
-		return library.ShareScreen(ctx, &owner, captureScreen)
 	}
 	if name == "sync" || name == "watch" {
 		return automatic(ctx, o, name == "watch")

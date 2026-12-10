@@ -5,34 +5,31 @@
   border: 1px solid var(--border);
   background: var(--accent);
   border-radius: 8px;
-}
-.screen-stage {
   height: 75vh;
   overflow: hidden;
   container-type: size;
 }
-.screen-stage :is(img, canvas) {
+.screen-stage canvas {
   max-width: 100cqw;
   max-height: 100cqh;
   object-fit: contain;
 }
-.screen-stage.turn-1 :is(img, canvas),
-.screen-stage.turn-3 :is(img, canvas) {
+.screen-stage.turn-1 canvas,
+.screen-stage.turn-3 canvas {
   max-width: 100cqh;
   max-height: 100cqw;
 }
-.screen-stage.turn-1 :is(img, .screen-paper) {
+.screen-stage.turn-1 .screen-paper {
   transform: rotate(90deg);
 }
-.screen-stage.turn-2 :is(img, .screen-paper) {
+.screen-stage.turn-2 .screen-paper {
   transform: rotate(180deg);
 }
-.screen-stage.turn-3 :is(img, .screen-paper) {
+.screen-stage.turn-3 .screen-paper {
   transform: rotate(270deg);
 }
 
 .screen-stage[hidden],
-.screen-paper[hidden],
 .screen-pen[hidden] {
   display: none;
 }

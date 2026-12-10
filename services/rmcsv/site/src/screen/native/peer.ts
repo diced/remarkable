@@ -4,6 +4,7 @@ export type NativeSignal = {
   type: string;
   peer?: string;
   iceServers?: RTCIceServer[];
+  nativeRelay?: boolean;
   description?: string;
   sdp?: string;
   candidate?: string;
@@ -14,7 +15,6 @@ export class ScreenConnectionError extends Error {}
 
 // xochitl creates the channel and sends native framebuffer and pen updates.
 export class NativePeer {
-  private deadline: ReturnType<typeof setTimeout>;
   private pc: RTCPeerConnection;
   private channel?: RTCDataChannel;
   private stopped = false;
@@ -31,7 +31,6 @@ export class NativePeer {
       this.end(
         new ScreenConnectionError('WebRTC could not reach the tablet. Check the network or TURN settings.'),
       );
-    this.deadline = setTimeout(connectionFailed, 25_000);
     this.pc.ondatachannel = ({ channel }) => this.attach(channel);
     this.pc.onconnectionstatechange = () => {
       if (this.pc.connectionState === 'failed') connectionFailed();
@@ -48,7 +47,6 @@ export class NativePeer {
     const greet = () => {
       if (!greeted) {
         greeted = true;
-        clearTimeout(this.deadline);
         channel.send(new TextEncoder().encode('reMarkable\0\0'));
       }
     };
@@ -119,10 +117,9 @@ export class NativePeer {
     return pc.localDescription?.sdp;
   }
 
-  close() {
+  close(sendShutdown = true) {
     this.stopped = true;
-    clearTimeout(this.deadline);
-    if (this.channel?.readyState === 'open') {
+    if (sendShutdown && this.channel?.readyState === 'open') {
       try {
         this.channel.send(new Uint8Array([0, 0, 0, 101]));
       } catch {

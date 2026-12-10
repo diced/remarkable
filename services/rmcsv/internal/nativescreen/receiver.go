@@ -21,16 +21,15 @@ type receiver struct {
 	id      string
 	ctx     context.Context
 	cancel  context.CancelFunc
-	done    chan struct{}
 	signals chan signal
-	display display
 }
 
 func newReceiver(parent context.Context) *receiver {
 	ctx, cancel := context.WithCancel(parent)
-	return &receiver{id: uuid.NewString(), ctx: ctx, cancel: cancel, done: make(chan struct{}), signals: make(chan signal, 32)}
+	return &receiver{id: uuid.NewString(), ctx: ctx, cancel: cancel, signals: make(chan signal, 32)}
 }
-func (v *receiver) close() { v.cancel(); <-v.done }
+
+const maxFrame = (16 << 20) + (256 << 10)
 
 func localPeer() (*webrtc.PeerConnection, error) {
 	addrs, err := net.InterfaceAddrs()
@@ -76,15 +75,16 @@ func offerFailure(err error) string {
 		return "offer rejected"
 	}
 }
-func (v *receiver) connect(notify func(map[string]any) bool) {
-	defer close(v.done)
-	defer v.cancel()
+func (v *receiver) connect(notify func(map[string]any) bool, receive func([]byte) error) {
 	pc, err := localPeer()
 	if err != nil {
 		v.failed("could not create local WebRTC peer")
 		return
 	}
-	defer pc.Close()
+	defer func() {
+		v.cancel()
+		pc.Close()
+	}()
 	ready := make(chan struct{}, 1)
 	var attached atomic.Bool
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
@@ -110,12 +110,8 @@ func (v *receiver) connect(notify func(map[string]any) bool) {
 				v.failed("unexpected text message on screen channel")
 				return
 			}
-			if err := v.display.receive(m.Data); err != nil {
-				if errors.Is(err, io.EOF) {
-					v.cancel()
-					return
-				}
-				v.failed("native screen update rejected: " + screenError(err))
+			if err := receive(m.Data); err != nil {
+				v.cancel()
 			}
 		})
 		dc.OnClose(func() { v.failed("native screen channel closed") })

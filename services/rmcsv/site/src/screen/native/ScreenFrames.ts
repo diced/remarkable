@@ -15,6 +15,10 @@ export class ScreenFrames {
     private ready: () => void,
   ) {}
 
+  get live() {
+    return this.display === 'live';
+  }
+
   async receive(chunk: Uint8Array<ArrayBuffer>) {
     if (!chunk.length) return;
     if (this.header) {

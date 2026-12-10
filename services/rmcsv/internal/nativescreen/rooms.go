@@ -1,5 +1,5 @@
 // Package nativescreen receives the local tablet's Quick Settings Screen Share.
-// Browsers join xochitl directly over WebRTC using authenticated relay signaling.
+// Browsers receive native updates over WebRTC or through the encrypted relay.
 package nativescreen
 
 import (
@@ -13,12 +13,9 @@ import (
 )
 
 type publisher interface {
-	Wanted(context.Context) (bool, error)
-	Viewers(context.Context) (bool, []string, bool, error)
-	Signal(context.Context, string, string, <-chan []byte, func(string)) error
+	Viewers(context.Context) ([]string, error)
+	Signal(context.Context, string, string, <-chan []byte, func(string), func()) error
 	ICEServers(context.Context) json.RawMessage
-	Publish(context.Context, []byte) error
-	Clear()
 }
 
 type Server struct {
@@ -31,7 +28,6 @@ type Server struct {
 	mu        sync.Mutex
 	room      *room
 	workers   sync.WaitGroup
-	publishMu sync.Mutex // Finish clearing the previous room before publishing its replacement.
 }
 type room struct {
 	id, account, device string
@@ -39,7 +35,6 @@ type room struct {
 	ctx                 context.Context
 	cancel              context.CancelFunc
 	timer               *time.Timer
-	viewer              *receiver
 	live                map[string]*browserPeer
 	ice                 json.RawMessage
 }
@@ -184,11 +179,8 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		case method != "":
 			var signals chan<- signal
-			if v := room.viewer; v != nil && (target == v.id || target == "" && len(room.live) == 0) {
-				signals = v.signals
-			}
 			for _, p := range room.live {
-				if target == p.id || target == "" && room.viewer == nil && len(room.live) == 1 {
+				if target == p.id || target == "" && len(room.live) == 1 {
 					signals = p.signals
 					break
 				}
@@ -218,9 +210,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		Owner bool   `json:"isOwner"`
 	}
 	clients := []client{{room.device, room.account, true}}
-	if room.viewer != nil {
-		clients = append(clients, client{room.viewer.id, room.account, false})
-	}
 	for _, p := range room.live {
 		clients = append(clients, client{p.id, room.account, false})
 	}

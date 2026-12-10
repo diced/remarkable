@@ -108,10 +108,7 @@ func browserRoute(method string, u *url.URL) bool {
 
 	switch {
 	case len(p) >= 5 && p[4] == "screen":
-		if len(p) == 7 && p[5] == "live" && wire.ValidID(p[6]) {
-			return method == http.MethodGet || method == http.MethodPost
-		}
-		return method == http.MethodGet && (len(p) == 5 || len(p) == 6 && p[5] != "receivers" && p[5] != "ice")
+		return len(p) == 7 && p[5] == "live" && wire.ValidID(p[6]) && (method == http.MethodGet || method == http.MethodPost)
 	case len(p) == 5 && (p[4] == "head" || p[4] == "passphrase"):
 		return method == http.MethodGet
 	case len(p) == 6 && p[4] == "object-batch":

@@ -16,9 +16,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// Each browser chooses a fresh random challenge. The tablet binds each encrypted
-// signaling message to that challenge. A late or slow browser reconnects with a new native
-// receiver and fresh DTLS fingerprints. Screen data travels over native WebRTC.
+// A browser chooses a fresh challenge for each connection. The tablet binds
+// each encrypted signaling or display record to that challenge and its sequence.
 type viewerKey struct{ vault, viewer string }
 type liveViewer struct {
 	packets   chan []byte
@@ -27,8 +26,9 @@ type liveViewer struct {
 	answer    sync.Mutex
 }
 type liveViewers struct {
-	mu    sync.Mutex
-	peers map[viewerKey]*liveViewer
+	mu          sync.Mutex
+	peers       map[viewerKey]*liveViewer
+	activeUntil map[string]time.Time
 }
 
 func (l *liveViewers) ids(vault string) []string {
@@ -78,36 +78,46 @@ func (l *liveViewers) remove(key viewerKey, v *liveViewer) {
 		conn.Close()
 	}
 }
-func (s *Store) screenPresence(id string) (native, snapshots bool) {
-	s.screens.mu.Lock()
-	defer s.screens.mu.Unlock()
-	slot := s.screens.slots[id]
-	if slot == nil {
-		return false, false
-	}
-	now := time.Now()
-	return now.Before(slot.nativeUntil), now.Before(slot.snapshotUntil)
+func (l *liveViewers) active(vault string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return time.Now().Before(l.activeUntil[vault])
 }
+
+func (l *liveViewers) announce(vault string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	now := time.Now()
+	if l.activeUntil == nil {
+		l.activeUntil = make(map[string]time.Time)
+	}
+	if len(l.activeUntil) >= 32 && !now.Before(l.activeUntil[vault]) {
+		for id, expires := range l.activeUntil {
+			if !now.Before(expires) {
+				delete(l.activeUntil, id)
+			}
+		}
+		if len(l.activeUntil) >= 32 {
+			return false
+		}
+	}
+	l.activeUntil[vault] = now.Add(12 * time.Second)
+	return true
+}
+
 func (s *Store) screenReceivers(w http.ResponseWriter, r *http.Request, id, token string) {
 	if err := s.authorized(id, token, true); err != nil {
 		respondError(w, err)
 		return
 	}
-	s.screens.mu.Lock()
-	slot := s.screens.slot(id)
-	if slot == nil {
-		s.screens.mu.Unlock()
+	if !s.live.announce(id) {
 		w.WriteHeader(http.StatusTooManyRequests)
 		return
 	}
-	slot.nativeUntil = time.Now().Add(12 * time.Second)
-	snapshot := time.Now().Before(slot.demand)
-	s.screens.mu.Unlock()
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(struct {
-		Snapshot bool     `json:"snapshot"`
-		Viewers  []string `json:"viewers"`
-	}{snapshot, s.live.ids(id)})
+		Viewers []string `json:"viewers"`
+	}{s.live.ids(id)})
 }
 
 func (s *Store) watchScreen(w http.ResponseWriter, r *http.Request, key viewerKey, token string) {
@@ -115,13 +125,7 @@ func (s *Store) watchScreen(w http.ResponseWriter, r *http.Request, key viewerKe
 		respondError(w, err)
 		return
 	}
-	if native, snapshots := s.screenPresence(key.vault); !native {
-		if snapshots {
-			w.Header().Set("Content-Type", "text/plain")
-			w.WriteHeader(http.StatusOK)
-			io.WriteString(w, "snapshot")
-			return
-		}
+	if !s.live.active(key.vault) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
@@ -148,7 +152,7 @@ func (s *Store) watchScreen(w http.ResponseWriter, r *http.Request, key viewerKe
 			return
 		case packet = <-v.packets:
 		case <-tick.C:
-			if native, _ := s.screenPresence(key.vault); !native || s.authorized(key.vault, token, false) != nil {
+			if !s.live.active(key.vault) || s.authorized(key.vault, token, false) != nil {
 				return
 			}
 		}

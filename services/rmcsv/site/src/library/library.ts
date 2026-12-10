@@ -275,10 +275,6 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
       const { openLiveScreen } = await import('../screen/liveStream');
       return openLiveScreen(access, signal, receive, active);
     },
-    async screen(after, signal) {
-      const { screenFrame } = await import('../screen/frames');
-      return screenFrame(access, after, signal);
-    },
     head,
     docs,
     files(id) {

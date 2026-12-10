@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 
 import type { Library } from '../library/types';
-import { saveDownload } from '../library/download';
 import { openDocument, type RenderedDocument } from '../render/pages';
 
+import { exportMessages, useFileExport } from './useFileExport';
 import { exportDocument, type ExportResult } from './documentExport';
 import { selectedPages, annotatedSelection } from './selection';
 import {
@@ -33,13 +33,14 @@ export function useDocumentExport({
   remember,
 }: ExportJobProps) {
   const doc = library.docs.get(documentID);
+  const { exportFile, shareDialog } = useFileExport();
   const [options, setOptions] = useState<Options>(initial);
   const [source, setSource] = useState<{ book: RenderedDocument; revision: Revision } | null>(null);
   const [loading, setLoading] = useState(true),
     [notice, setNotice] = useState(''),
     [loadError, setLoadError] = useState('');
   const [busy, setBusy] = useState(false),
-    [downloaded, setDownloaded] = useState(false);
+    [exported, setExported] = useState(false);
   const running = useRef<AbortController | null>(null),
     cached = useRef<ExportResult | null>(null);
   const [marked, setMarked] = useState<{ source: RenderedDocument; pages: number[]; error: string } | null>(
@@ -134,7 +135,7 @@ export function useDocumentExport({
 
   function change(patch: Partial<Options>) {
     cached.current = null;
-    setDownloaded(false);
+    setExported(false);
     setNotice('');
     setOptions((x) => ({ ...x, review: false, ...patch }));
   }
@@ -148,7 +149,7 @@ export function useDocumentExport({
       await requireCurrent();
       signal.throwIfAborted();
       if (!cached.current) {
-        setNotice('Preparing download…');
+        setNotice('Preparing export…');
         const prepared = await exportDocument(
           library,
           doc,
@@ -164,15 +165,14 @@ export function useDocumentExport({
         if (running.current !== cancel) return;
         cached.current = prepared;
       }
-      await requireCurrent();
-      signal.throwIfAborted();
       const result = cached.current;
-      saveDownload(result.blob, result.filename);
-      setDownloaded(true);
-      setNotice(['Download ready.', ...result.warnings].join(' '));
+      const outcome = await exportFile(result.blob, result.filename, signal, requireCurrent);
+      signal.throwIfAborted();
+      setExported(outcome !== 'cancelled');
+      setNotice([exportMessages[outcome], ...result.warnings].join(' '));
     } catch (error) {
       if (!sessionSignal.aborted && running.current === cancel)
-        setNotice(cancel.signal.aborted ? 'Download cancelled.' : errorText(error));
+        setNotice(cancel.signal.aborted ? 'Export cancelled.' : errorText(error));
     } finally {
       if (running.current === cancel) {
         running.current = null;
@@ -196,7 +196,8 @@ export function useDocumentExport({
     loadError,
     notice,
     busy,
-    downloaded,
+    exported,
+    shareDialog,
     start,
     cancel: () => running.current?.abort(),
     available,

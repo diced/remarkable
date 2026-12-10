@@ -5,6 +5,7 @@ import { DocumentPanelHeader } from '@/components/DocumentPanelHeader';
 import { Button } from '@/components/ui/button';
 
 import type { Library } from '../library/types';
+import { prefersFileSharing } from '../library/download';
 
 import type { ExportFormat } from './documentExport';
 import { PageSelection } from './selection';
@@ -71,11 +72,13 @@ function DocumentExport({
     loadError,
     notice,
     busy,
-    downloaded,
+    exported,
+    shareDialog,
     start,
     cancel,
     available,
   } = useDocumentExport({ library, documentID, currentPage, sessionSignal, requireCurrent, remember });
+  const action = prefersFileSharing() ? 'Export' : 'Download';
   const pickerPosition = useRef<PickerPosition | null>(null);
   const restorePosition = useCallback(() => pickerPosition.current, []);
   const savePosition = useCallback((pos: PickerPosition) => {
@@ -251,7 +254,7 @@ function DocumentExport({
               type='submit'
               disabled={!doc || busy || (!whole && (!source || !selection?.size || options.review))}
             >
-              {busy ? 'Preparing' : downloaded ? 'Download again' : 'Download'}
+              {busy ? 'Preparing' : exported ? action + ' again' : action}
             </Button>
             {busy && (
               <Button variant='outline' type='button' onClick={cancel}>
@@ -261,6 +264,7 @@ function DocumentExport({
           </div>
         </footer>
       </form>
+      {shareDialog}
     </section>
   );
 }

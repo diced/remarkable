@@ -3,7 +3,8 @@ import { FilePlus2, Undo2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 
-import { saveDownload } from '../library/download';
+import { exportMessages, useFileExport } from '../export/useFileExport';
+import { prefersFileSharing } from '../library/download';
 
 import { useEditorSources } from './useEditorSources';
 import { applyPageCommand, type PageCommand } from './pageCommands';
@@ -42,6 +43,7 @@ export default function PDFTools({
   startWithCollection = false,
 }: Props) {
   const [first] = useState(doc);
+  const { exportFile, shareDialog } = useFileExport();
   const [{ pages, selection, undo: last }, dispatch] = useReducer(
     editDraft,
     { doc: first, current, empty: startWithCollection },
@@ -208,7 +210,7 @@ export default function PDFTools({
       setError('The margins must leave part of the page visible.');
       return;
     }
-    // Downloading directly from the crop preview uses the visible margins.
+    // Exporting directly from the crop preview uses the visible margins.
     const output =
       tool === 'crop' && picked.size
         ? pages.map((p) => (picked.has(p.key) ? { ...p, crop: { ...crop } } : p))
@@ -226,9 +228,9 @@ export default function PDFTools({
       }
       const { blob, warnings } = result;
       setRenderWarnings(warnings);
-      await session.requireCurrent();
-      signal.throwIfAborted();
       if (save) {
+        await session.requireCurrent();
+        signal.throwIfAborted();
         setSaving(true);
         setStatus('Sending encrypted PDF…');
         await session.upload(
@@ -239,8 +241,9 @@ export default function PDFTools({
         signal.throwIfAborted();
         setStatus('Saved to library.');
       } else {
-        saveDownload(blob, filename);
-        setStatus('Download started.');
+        const outcome = await exportFile(blob, filename, signal, session.requireCurrent);
+        signal.throwIfAborted();
+        setStatus(exportMessages[outcome]);
       }
     });
   }
@@ -422,10 +425,11 @@ export default function PDFTools({
             disabled={busy || !pages.length || !name.trim()}
             onClick={() => exportPDF(false)}
           >
-            Download PDF
+            {prefersFileSharing() ? 'Export PDF' : 'Download PDF'}
           </Button>
         </div>
       </footer>
+      {shareDialog}
     </div>
   );
 }

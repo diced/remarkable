@@ -14,6 +14,7 @@ import { Icon } from '../components/Icon';
 import type { Edit } from './ChangeDialog';
 import type { Download, LibraryDocument, LibraryChange } from './types';
 import { documentKinds } from './documentKinds';
+import { prefersFileSharing } from './download';
 
 const dateFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
 export type RowActions = {
@@ -90,7 +91,9 @@ export const FileRow = memo(function FileRow({
           >
             {!folder && <DropdownMenuItem onSelect={() => onExport(doc)}>Export…</DropdownMenuItem>}
             {!folder && (
-              <DropdownMenuItem onSelect={() => download(doc, false)}>Download .rmdoc</DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => download(doc, false)}>
+                {prefersFileSharing() ? 'Export .rmdoc' : 'Download .rmdoc'}
+              </DropdownMenuItem>
             )}
             {doc.kind === 'pdf' && (
               <DropdownMenuItem onSelect={() => download(doc, true)}>Original PDF</DropdownMenuItem>

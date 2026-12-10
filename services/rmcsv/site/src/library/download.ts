@@ -7,6 +7,27 @@ export function fileStem(title: string) {
   );
 }
 
+export function prefersFileSharing() {
+  const { userAgent, maxTouchPoints } = navigator;
+  return (
+    typeof navigator.share === 'function' &&
+    typeof navigator.canShare === 'function' &&
+    (/iPad|iPhone|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1))
+  );
+}
+
+export function shareableFile(blob: Blob, filename: string) {
+  if (!prefersFileSharing()) return null;
+  // Original PDFs and EPUBs from the encrypted library may have a generic MIME type.
+  const type = filename.endsWith('.pdf')
+    ? 'application/pdf'
+    : filename.endsWith('.epub')
+      ? 'application/epub+zip'
+      : blob.type;
+  const file = new File([blob], filename, { type });
+  return navigator.canShare({ files: [file] }) ? file : null;
+}
+
 export function saveDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');

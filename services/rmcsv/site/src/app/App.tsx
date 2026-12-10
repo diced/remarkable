@@ -6,7 +6,8 @@ import { Auth } from '../auth/Auth';
 import { useReaderSession } from '../auth/useReaderSession';
 import type { DownloadFormat, LibraryDocument } from '../library/types';
 import CollectPage from '../pdf-tools/CollectPage';
-import { fileStem, saveDownload } from '../library/download';
+import { fileStem } from '../library/download';
+import { exportMessages, useFileExport } from '../export/useFileExport';
 
 import { ExportWorkspace } from './ExportWorkspace';
 import { Header } from './Header';
@@ -22,6 +23,7 @@ export function App() {
   const session = useReaderSession();
   const { library } = session;
   const route = useRoute(library);
+  const { exportFile, shareDialog } = useFileExport();
   const exporting = useRef(false);
   const content = useRef<HTMLElement>(null);
 
@@ -44,18 +46,16 @@ export function App() {
     const { signal } = session;
     if (!library || exporting.current || signal.aborted) return;
     exporting.current = true;
-    session.setMessage('Verifying download…');
+    session.setMessage('Preparing export…');
     try {
       await session.requireCurrent();
       signal.throwIfAborted();
       const blob = await library.download(doc.id, format, signal);
-      signal.throwIfAborted();
-      await session.requireCurrent();
-      signal.throwIfAborted();
       const filename = fileStem(doc.title);
       const extension = format === true ? '.pdf' : format === 'epub' ? '.epub' : '.rmdoc';
-      saveDownload(blob, filename + extension);
-      session.setMessage('Download ready.');
+      const outcome = await exportFile(blob, filename + extension, signal, session.requireCurrent);
+      signal.throwIfAborted();
+      session.setMessage(exportMessages[outcome]);
     } catch (error) {
       if (!signal.aborted) session.report(error);
     } finally {
@@ -169,6 +169,7 @@ export function App() {
           )}
         </div>
       </main>
+      {library && shareDialog}
     </>
   );
 }

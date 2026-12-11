@@ -143,6 +143,7 @@ func (s *Store) watchScreen(w http.ResponseWriter, r *http.Request, key viewerKe
 	}
 	tick := time.NewTicker(5 * time.Second)
 	defer tick.Stop()
+	streaming := false
 	for {
 		var packet []byte
 		select {
@@ -151,8 +152,11 @@ func (s *Store) watchScreen(w http.ResponseWriter, r *http.Request, key viewerKe
 		case <-v.done:
 			return
 		case packet = <-v.packets:
+			streaming = true
 		case <-tick.C:
-			if !s.live.active(key.vault) || s.authorized(key.vault, token, false) != nil {
+			// Once the publisher is sending signed packets, its socket owns the stream's
+			// lifetime. A delayed roster poll should only affect viewer discovery.
+			if (!streaming && !s.live.active(key.vault)) || s.authorized(key.vault, token, false) != nil {
 				return
 			}
 		}

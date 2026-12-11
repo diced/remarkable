@@ -4,14 +4,17 @@ import type { Library, ScreenPath } from '../library/types';
 import { ScreenConnectionError } from './native/peer';
 import { ScreenFrames } from './native/ScreenFrames';
 
-export function useScreenFrame(library: Library, signal?: AbortSignal) {
+export function useScreenFrame({ liveScreen }: Library, signal?: AbortSignal) {
   const canvas = useRef<HTMLCanvasElement>(null),
     pen = useRef<HTMLSpanElement>(null);
   const [status, setStatus] = useState('Waiting for tablet');
   const [live, setLive] = useState(false);
   const [orientation, setOrientation] = useState(0);
   useEffect(() => {
-    let current: AbortController | undefined, decoder: ScreenFrames | undefined;
+    if (signal?.aborted) return;
+    const session = new AbortController();
+    let watching = false;
+    let decoder: ScreenFrames | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     function clear() {
       decoder?.dispose();
@@ -22,76 +25,77 @@ export function useScreenFrame(library: Library, signal?: AbortSignal) {
       setOrientation(0);
     }
     function stop() {
-      current?.abort();
-      current = undefined;
+      session.abort();
       clearTimeout(retry);
       clear();
+      setStatus('Waiting for tablet');
     }
-    async function watch(run: AbortController) {
-      const ok = () => !run.signal.aborted && current === run;
+    async function watch() {
+      if (watching || document.hidden || session.signal.aborted) return;
+      watching = true;
+      clearTimeout(retry);
       let delay = 1200;
+      let wasLive = false;
       function openDisplay(path: ScreenPath) {
-        if (!ok()) return;
+        if (session.signal.aborted) return;
         clear();
         if (!canvas.current || !pen.current) throw Error('Screen display unavailable.');
         setStatus(path === 'direct' ? 'Connecting directly to tablet' : 'Connecting through server');
-        decoder = new ScreenFrames(canvas.current, pen.current, setOrientation, () => {
-          if (ok()) {
-            setLive(true);
-            setStatus(path === 'direct' ? 'Live · WebRTC' : 'Live · encrypted relay');
-          }
+        const display = new ScreenFrames(canvas.current, pen.current, setOrientation, () => {
+          if (session.signal.aborted || decoder !== display) return;
+          wasLive = true;
+          setLive(true);
+          setStatus(path === 'direct' ? 'Live · WebRTC' : 'Live · encrypted relay');
         });
+        decoder = display;
       }
       try {
-        const result = await library.liveScreen(
-          run.signal,
+        const result = await liveScreen(
+          session.signal,
           async (chunk) => {
             const display = decoder;
-            if (!display || !ok()) return false;
+            if (!display || session.signal.aborted) return false;
             await display.receive(chunk);
-            return ok() && decoder === display && display.live;
+            return !session.signal.aborted && decoder === display && display.live;
           },
           openDisplay,
         );
-        if (!ok()) return;
+        if (session.signal.aborted) return;
         clear();
         if (result === 'unsupported') {
           setStatus('Update the server and tablet proxy to use native Screen Share.');
           delay = 15_000;
+        } else if (result === 'ended' && wasLive) {
+          setStatus('Reconnecting to tablet…');
+          delay = 750;
         } else {
           setStatus('Waiting for tablet');
         }
       } catch (error) {
-        if (!ok()) return;
+        if (session.signal.aborted) return;
         clear();
         setStatus(
           error instanceof ScreenConnectionError
             ? error.message + ' Retrying…'
             : 'Screen connection interrupted. Retrying…',
         );
-        delay = 3500;
+        delay = wasLive ? 750 : 3500;
+      } finally {
+        watching = false;
       }
-      if (ok()) retry = setTimeout(() => void watch(run), delay);
-    }
-    function visibility() {
-      stop();
-      if (signal?.aborted) return;
-      if (document.hidden) {
-        setStatus('Paused while this tab is hidden');
-        return;
-      }
-      setStatus('Waiting for tablet');
-      current = new AbortController();
-      void watch(current);
+      if (!session.signal.aborted && !document.hidden) retry = setTimeout(watch, delay);
     }
     signal?.addEventListener('abort', stop, { once: true });
-    document.addEventListener('visibilitychange', visibility);
-    visibility();
+    // Visibility and connectivity wake idle discovery. An established stream owns its own lifetime.
+    document.addEventListener('visibilitychange', watch);
+    window.addEventListener('online', watch);
+    void watch();
     return () => {
-      document.removeEventListener('visibilitychange', visibility);
+      document.removeEventListener('visibilitychange', watch);
+      window.removeEventListener('online', watch);
       signal?.removeEventListener('abort', stop);
       stop();
     };
-  }, [library, signal]);
+  }, [liveScreen, signal]);
   return { status, live, orientation, canvas, pen };
 }

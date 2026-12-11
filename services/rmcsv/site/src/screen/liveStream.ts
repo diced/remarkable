@@ -111,7 +111,7 @@ export async function openLiveScreen(
   let expires = setTimeout(() => fail('The screen service did not respond.'), 15_000);
 
   async function draw(data: Uint8Array<ArrayBuffer>) {
-    if (await receive(data)) {
+    if ((await receive(data)) && !visible) {
       visible = true;
       clearTimeout(startup);
     }
@@ -212,6 +212,7 @@ export async function openLiveScreen(
     clearTimeout(expires);
     clearTimeout(startup);
     session.abort();
-    rtc?.close();
+    // Only a viewer leaving Screen Share should send the native stop message.
+    rtc?.close(signal.aborted);
   }
 }

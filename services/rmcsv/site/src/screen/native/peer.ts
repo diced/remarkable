@@ -53,15 +53,19 @@ export class NativePeer {
     channel.onopen = greet;
     if (channel.readyState === 'open') greet();
     channel.onclose = () => {
-      if (!this.stopped) this.end(new Error('The tablet ended Screen Share.'));
+      if (!this.stopped) this.end(new ScreenConnectionError('The screen data channel closed.'));
     };
-    channel.onerror = () => this.end(new Error('The screen data channel closed.'));
+    channel.onerror = () => {
+      if (!this.stopped) this.end(new ScreenConnectionError('The screen data channel failed.'));
+    };
     let queue = Promise.resolve(),
       bytes = 0,
       messages = 0;
     channel.onmessage = ({ data }) => {
       if (this.stopped || !(data instanceof ArrayBuffer)) return;
-      bytes += data.byteLength;
+      // The decoder can transfer this buffer to its worker, which sets data.byteLength to zero.
+      const size = data.byteLength;
+      bytes += size;
       messages++;
       if (bytes > 2 * maxFrame || messages > 1024) {
         this.end(new Error('The browser fell behind the live screen.'));
@@ -72,7 +76,7 @@ export class NativePeer {
           try {
             if (!this.stopped) await this.receive(new Uint8Array(data));
           } finally {
-            bytes -= data.byteLength;
+            bytes -= size;
             messages--;
           }
         })
@@ -117,7 +121,7 @@ export class NativePeer {
     return pc.localDescription?.sdp;
   }
 
-  close(sendShutdown = true) {
+  close(sendShutdown: boolean) {
     this.stopped = true;
     if (sendShutdown && this.channel?.readyState === 'open') {
       try {

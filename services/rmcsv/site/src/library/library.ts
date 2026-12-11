@@ -248,6 +248,13 @@ async function loadDocuments(
   return { docs, verifiedMetadata };
 }
 
+function screenViewer(access: Access): SignedLibrary['liveScreen'] {
+  return async (signal, receive, active) => {
+    const { openLiveScreen } = await import('../screen/liveStream');
+    return openLiveScreen(access, signal, receive, active);
+  };
+}
+
 async function signedLibrary(access: Access, signal?: AbortSignal): Promise<CachedCatalog> {
   const head = await authenticatedHead(access, signal);
   signal?.throwIfAborted();
@@ -271,10 +278,8 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
     members.push(e);
   }
   const catalog: SignedLibrary = {
-    async liveScreen(signal, receive, active) {
-      const { openLiveScreen } = await import('../screen/liveStream');
-      return openLiveScreen(access, signal, receive, active);
-    },
+    // Screen Share belongs to the access grant and stays connected across notebook revisions.
+    liveScreen: previous?.catalog.liveScreen ?? screenViewer(access),
     head,
     docs,
     files(id) {

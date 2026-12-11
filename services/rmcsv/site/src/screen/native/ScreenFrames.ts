@@ -94,6 +94,7 @@ export class ScreenFrames {
     this.cursor.hidden = true;
     this.canvas.width = width;
     this.canvas.height = height;
+    this.canvas.style.setProperty('--screen-aspect', String(width / height));
   }
 
   private async draw(frame: Uint8Array<ArrayBuffer>) {

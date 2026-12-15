@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="cover" x2="0" y2="1">
+      <stop stop-color="#5377bd"/><stop offset="1" stop-color="#223967"/>
+    </linearGradient>
+    <linearGradient id="page" x2="0" y2="1">
+      <stop stop-color="#fff"/><stop offset="1" stop-color="#f2f4fa"/>
+    </linearGradient>
+  </defs>
+  <rect x="100" y="113" width="824" height="824" rx="182" fill="#0a1636" opacity=".15"/>
+  <rect x="100" y="100" width="824" height="824" rx="182" fill="url(#cover)"/>
+  <path fill="#192e59" d="M304 236H663L769 342V774Q769 816 727 816H304Q265 816 265 775V277Q265 236 304 236"/>
+  <path fill="#bccce6" d="M297 223H656L762 329V761Q762 803 720 803H297Q258 803 258 762V264Q258 223 297 223"/>
+  <path fill="url(#page)" d="M291 205H648L754 311V743Q754 785 712 785H291Q250 785 250 744V246Q250 205 291 205"/>
+  <path d="M648 205V283Q648 311 676 311H754" fill="#cbd7ee"/>
+  <path d="M360 205H375V785H360Z" fill="#d7e1f4"/>
+  <path d="M232 327H285M232 442H285M232 557H285M232 672H285" stroke="#182d58" stroke-width="32" stroke-linecap="round"/>
+  <path d="M430 560C482 440 532 415 491 507S485 570 526 519Q573 463 559 497C524 599 589 548 651 474" stroke="#244477" stroke-width="24" stroke-linecap="round" fill="none"/>
+  <path d="M428 617Q534 591 663 598" stroke="#4667ac" stroke-width="16" stroke-linecap="round" fill="none"/>
+</svg>

@@ -1,0 +1,294 @@
+//! One encrypted posting list per document. The same index serves Find,
+//! library search and the background worker, scoped to this signed-in session.
+use super::{Line, Query, Target, Word};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
+};
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Sheet {
+    pub page: usize,
+    pub key: [u8; 32],
+    pub lines: Arc<[Line]>,
+    pub folded: Box<str>,
+    pub skipped: bool,
+}
+
+impl Sheet {
+    pub fn new(page: usize, key: [u8; 32], lines: Arc<[Line]>) -> Self {
+        let folded = lines
+            .iter()
+            .map(|l| l.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase()
+            .into_boxed_str();
+        Self {
+            page,
+            key,
+            lines,
+            folded,
+            skipped: false,
+        }
+    }
+
+    pub fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self.folded.len()
+            + self
+                .lines
+                .iter()
+                .map(|line| {
+                    size_of::<Line>()
+                        + line.text.len()
+                        + size_of::<Word>() * line.words.len()
+                        + line
+                            .alternatives
+                            .iter()
+                            .map(|s| size_of::<String>() + s.len())
+                            .sum::<usize>()
+                })
+                .sum::<usize>()
+    }
+}
+
+#[derive(Serialize, Deserialize, Default)]
+pub(super) struct Record {
+    pub source: [u8; 32],
+    pub complete: bool,
+    pub skipped: bool,
+    pub pages: Vec<Arc<Sheet>>,
+    #[serde(with = "deltas")]
+    postings: Vec<u32>,
+    #[serde(skip)]
+    bytes: OnceLock<usize>,
+}
+
+// Adjacent sorted postings differ by very little. Postcard encodes these
+// differences as short varints. Keep the in-memory array directly searchable.
+mod deltas {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(values: &[u32], serializer: S) -> Result<S::Ok, S::Error> {
+        let mut last = 0;
+        serializer.collect_seq(values.iter().map(|&value| {
+            let delta = value - last;
+            last = value;
+            delta
+        }))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u32>, D::Error> {
+        let mut values = Vec::<u32>::deserialize(deserializer)?;
+        let mut last = 0u32;
+        for delta in &mut values {
+            last = last
+                .checked_add(*delta)
+                .ok_or_else(|| serde::de::Error::custom("Invalid posting"))?;
+            *delta = last;
+        }
+        Ok(values)
+    }
+}
+
+// Each posting packs a three-byte substring hash and a sheet number.
+// The document reader caps page counts at 20,000. Hash collisions only
+// cost a candidate check; the original text decides every match.
+fn gram(bytes: &[u8]) -> u32 {
+    let key = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
+    key.wrapping_mul(0x9e37_79b1) & 0xffff_0000
+}
+
+impl Record {
+    pub fn new(source: [u8; 32]) -> Self {
+        Self {
+            source,
+            ..Default::default()
+        }
+    }
+
+    pub fn build(&mut self) {
+        self.bytes.take();
+        self.postings.clear();
+        for (id, sheet) in self.pages.iter().enumerate() {
+            let mut add = |text: &str| {
+                self.postings
+                    .extend(text.as_bytes().windows(3).map(|g| gram(g) | id as u32))
+            };
+            add(&sheet.folded);
+            for text in sheet.lines.iter().flat_map(|line| &line.alternatives) {
+                add(&text.to_lowercase());
+            }
+        }
+        self.postings.sort_unstable();
+        self.postings.dedup();
+        self.postings.shrink_to_fit();
+    }
+
+    fn list(&self, key: u32) -> &[u32] {
+        let start = self.postings.partition_point(|p| *p < key);
+        let len = self.postings[start..].partition_point(|p| *p <= (key | 0xffff));
+        &self.postings[start..start + len]
+    }
+
+    pub fn candidates(&self, query: &Query) -> Vec<usize> {
+        let grams = &query.grams;
+        let ids = |list: &[u32]| {
+            list.iter()
+                .map(|p| (p & 0xffff) as usize)
+                .collect::<Vec<_>>()
+        };
+        if grams.is_empty() {
+            return (0..self.pages.len()).collect();
+        }
+        if !query.fuzzy {
+            let mut best = self.list(grams[0]);
+            for &key in &grams[1..] {
+                if best.is_empty() {
+                    break;
+                }
+                let list = self.list(key);
+                if list.len() < best.len() {
+                    best = list;
+                }
+            }
+            return ids(best);
+        }
+        // A single edit cannot destroy both of two disjoint trigrams.
+        // Pick the least frequent pair so a common suffix doesn't force
+        // fuzzy comparisons against every word in the document.
+        let (a, b) = grams
+            .iter()
+            .zip(&grams[3..])
+            .map(|(&left, &right)| (self.list(left), self.list(right)))
+            .min_by_key(|(l, r)| l.len() + r.len())
+            .expect("fuzzy queries have at least six letters");
+        let mut matches = ids(a);
+        matches.extend(b.iter().map(|p| (p & 0xffff) as usize));
+        matches.sort_unstable();
+        matches.dedup();
+        matches
+    }
+
+    fn index_bytes(&self) -> usize {
+        size_of::<Self>() + self.postings.len() * size_of::<u32>()
+    }
+
+    pub fn bytes(&self) -> usize {
+        *self.bytes.get_or_init(|| {
+            self.index_bytes() + self.pages.iter().map(|s| s.bytes()).sum::<usize>()
+        })
+    }
+}
+
+pub(super) fn keys(text: &str, fuzzy: bool) -> Vec<u32> {
+    if !fuzzy {
+        return text.as_bytes().windows(3).map(gram).collect();
+    }
+    // Space candidates by characters, even when a character spans multiple bytes.
+    text.char_indices()
+        .filter_map(|(i, _)| text.as_bytes()[i..].get(..3).map(gram))
+        .collect()
+}
+
+// Compact per-document presence map for an open library search. Hash
+// collisions can cause an extra disk read, never an omitted match.
+pub(super) struct Presence(Box<[u8]>);
+
+impl Presence {
+    pub fn new(record: &Record, budget: &mut usize) -> Self {
+        // At most one bit per possible trigram hash, less for short books.
+        let len = (record.postings.len() / 4)
+            .clamp(32, 8192)
+            .next_power_of_two();
+        if len > *budget {
+            return Self(Box::default());
+        }
+        *budget -= len;
+        let mut bits = vec![0; len].into_boxed_slice();
+        for &posting in &record.postings {
+            let hash = (posting >> 16) as usize;
+            bits[(hash >> 3) & (len - 1)] |= 1 << (hash & 7);
+        }
+        Self(bits)
+    }
+
+    pub fn may_match(&self, query: &Query) -> bool {
+        if self.0.is_empty() {
+            return true;
+        }
+        let present = |&key: &u32| {
+            let hash = (key >> 16) as usize;
+            self.0[(hash >> 3) & (self.0.len() - 1)] & (1 << (hash & 7)) != 0
+        };
+        let grams = &query.grams;
+        if query.fuzzy {
+            // Same disjoint pairs as Record::candidates. A single edit
+            // can destroy one member of a pair, but never both.
+            grams
+                .iter()
+                .zip(grams.iter().skip(3))
+                .all(|(a, b)| present(a) || present(b))
+        } else {
+            grams.iter().all(present)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Catalog {
+    store: Mutex<Store>,
+    pub(super) sharing: Mutex<Option<tokio_util::sync::CancellationToken>>,
+    pub(super) urgent: tokio::sync::Notify,
+    pub(super) writer: tokio::sync::Mutex<()>,
+}
+
+struct Entry {
+    revision: u64,
+    size: usize,
+    record: Arc<Record>,
+}
+
+#[derive(Default)]
+struct Store {
+    books: HashMap<Arc<str>, Entry>,
+    bytes: usize,
+}
+
+pub(super) const BUDGET: usize = 64 << 20;
+
+impl Catalog {
+    pub(super) fn get(&self, target: &Target) -> Option<Arc<Record>> {
+        let store = self.store.lock().ok()?;
+        let entry = store.books.get(&target.id)?;
+        (entry.revision == target.revision && target.revision != 0).then(|| entry.record.clone())
+    }
+
+    pub(super) fn insert(&self, target: &Target, record: Arc<Record>) {
+        let size = record.bytes() + size_of::<Entry>() + target.id.len();
+        if !record.complete || size > BUDGET {
+            return;
+        }
+        let mut store = self.store.lock().unwrap();
+        if let Some(old) = store.books.remove(&target.id) {
+            store.bytes -= old.size;
+        }
+        while store.bytes + size > BUDGET {
+            let Some(id) = store.books.keys().next().cloned() else {
+                break;
+            };
+            store.bytes -= store.books.remove(&id).unwrap().size;
+        }
+        store.bytes += size;
+        store.books.insert(
+            target.id.clone(),
+            Entry {
+                revision: target.revision,
+                size,
+                record,
+            },
+        );
+    }
+}

@@ -1,0 +1,102 @@
+VERSION "3.29.2.1"
+
+; Both orientations use ShareBy. Leave the provider's Screen Share tool in place.
+AFFECT /qt/qml/xofm/libs/toolbar/qml/ShareMenu.qml
+    TRAVERSE ToolbarTool#root > ColumnLayout
+        ASSERT SendByEmailButton
+        ASSERT ShareAndConvertButton
+        REMOVE SendByEmailButton
+        REMOVE ShareAndConvertButton
+        LOCATE BEFORE Repeater#shareTools
+        INSERT {
+            ToolbarTool {
+                objectName: "copyPageToPC"
+                type: ToolbarTool.Type.FoldoutButton
+                toolbar: root.toolbar
+                Layout.fillWidth: true
+                label: qsTr("Copy page to PC")
+                iconSource: "qrc:/ark/icons/copy"
+                onClicked: root.toolbar.copyPageToPC()
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT { signal copyPageToPC() }
+    END TRAVERSE
+END AFFECT
+
+AFFECT /qml/device/view/documentview/DocumentView.qml
+    TRAVERSE FocusScope#root
+        LOCATE AFTER ALL
+        INSERT {
+            Timer {
+                id: pageShare
+                interval: 15000
+                readonly property var link: (typeof rmucDocument === "undefined" ? null : rmucDocument.link)
+                property var controller: null
+                property string pageId: ""
+                property bool cancelled: false
+
+                function notify(message) { root.showNotification({message: message}); }
+                function request() {
+                    toolbar.closeFoldout();
+                    if (!link || typeof link.sendPage !== "function" || !link.connected)
+                        return notify(qsTr("PC sync is unavailable"));
+                    if (!link.paired) return notify(qsTr("Pair a computer in PC sync first"));
+                    if (link.paused) return notify(qsTr("Resume sharing in PC sync first"));
+                    if (!link.macOnline) return notify(qsTr("Connect your PC to copy this page"));
+                    if (running || sceneView.isCreatingSnippet) return notify(qsTr("Capture is already in progress"));
+                    if (!root.documentLoaded || !root.sceneController || sceneView.status !== SceneView.Active ||
+                        sceneView.pageError || !root.currentPageId)
+                        return notify(qsTr("Wait for the page to finish loading"));
+                    controller = root.sceneController;
+                    pageId = root.currentPageId;
+                    cancelled = false;
+                    start();
+                    if (!link.requestPage(controller)) stop();
+                }
+                function finish(items) {
+                    if (!running) return;
+                    const valid = !cancelled && link && controller === root.sceneController && pageId === root.currentPageId;
+                    stop();
+                    if (valid) link.sendPage(items);
+                    else notify(qsTr("Page copy cancelled"));
+                }
+                onRunningChanged: { if (!running) controller = null; }
+                onTriggered: notify(qsTr("Couldn’t capture this page. Try again."))
+            }
+            Timer {
+                running: pageShare.running
+                interval: 700
+                onTriggered: root.showNotification({message: qsTr("Preparing page…")}, 900)
+            }
+            Connections {
+                target: toolbar
+                function onCopyPageToPC() { pageShare.request(); }
+            }
+            Connections {
+                target: pageShare.running ? pageShare.link : null
+                function onStateChanged() {
+                    const link = pageShare.link;
+                    if (!link || link.paused || !link.paired || !link.macOnline) pageShare.cancelled = true;
+                }
+            }
+        }
+        TRAVERSE Connections
+            ASSERT onSnippetCopied
+            REBUILD onSnippetCopied
+                LOCATE BEFORE { sceneView.isCreatingSnippet = false; }
+                INSERT {
+                    if (!sceneView.isCreatingSnippet) {
+                        pageShare.finish(items);
+                        return;
+                    }
+                }
+            END REBUILD
+        END TRAVERSE
+    END TRAVERSE
+END AFFECT

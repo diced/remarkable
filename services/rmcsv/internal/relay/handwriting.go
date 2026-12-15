@@ -1,0 +1,289 @@
+package relay
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strconv"
+	"sync"
+
+	"rmcsv/internal/wire"
+)
+
+// Rebuildable reader data, never part of the tablet's revision chain. Both
+// addresses and version tags are opaque, keyed identifiers made by the reader.
+const (
+	maxInkRecords = 16384
+	maxInkBytes   = 1 << 30
+	maxInkRecord  = 32 << 20
+	inkTagSize    = 32
+	minInkRecord  = inkTagSize + 60 + 4
+)
+
+type inkStore struct {
+	mu         sync.Mutex
+	dir        string
+	records    map[string]string
+	bytes      int64
+	generation string
+}
+
+func (s *Store) inkFor(id string) *inkStore {
+	store, ok := s.ink.Load(id)
+	if !ok {
+		store, _ = s.ink.LoadOrStore(id, &inkStore{dir: filepath.Join(s.vaultDir(id), "handwriting")})
+	}
+	return store.(*inkStore)
+}
+
+func (d *inkStore) loadLocked() error {
+	if d.records != nil {
+		return nil
+	}
+	entries, err := os.ReadDir(d.dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if len(entries) > maxInkRecords {
+		return errDamaged
+	}
+	records := make(map[string]string, len(entries))
+	var used int64
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !wire.ValidID(entry.Name()) {
+			return errDamaged
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		if info.Size() < minInkRecord || info.Size() > maxInkRecord {
+			return errDamaged
+		}
+		f, err := os.Open(filepath.Join(d.dir, entry.Name()))
+		if err != nil {
+			return err
+		}
+		var version [inkTagSize]byte
+		_, err = io.ReadFull(f, version[:])
+		f.Close()
+		if err != nil {
+			return err
+		}
+		records[entry.Name()] = hex.EncodeToString(version[:])
+		used += info.Size()
+	}
+	d.records, d.bytes, d.generation = records, used, randomID()
+	return nil
+}
+
+func (d *inkStore) usage() (totals, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.loadLocked(); err != nil {
+		return totals{}, err
+	}
+	return totals{int64(len(d.records)), d.bytes}, nil
+}
+
+// A clear or a new signed snapshot fences off late requests from older scans.
+func (d *inkStore) cursor(head wire.Head) string {
+	sum := sha256.Sum256([]byte(d.generation + head.ID()))
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Store) serveInk(w http.ResponseWriter, r *http.Request, id, token string, path []string) {
+	if len(path) > 1 || (len(path) == 1 && !wire.ValidID(path[0])) {
+		http.NotFound(w, r)
+		return
+	}
+	if err := s.authorized(id, token, false); err != nil {
+		respondError(w, err)
+		return
+	}
+	d := s.inkFor(id)
+	if len(path) == 0 {
+		switch r.Method {
+		case http.MethodGet:
+			d.mu.Lock()
+			err := d.loadLocked()
+			if err != nil {
+				d.mu.Unlock()
+				respondError(w, err)
+				return
+			}
+			head, err := s.latest(id)
+			if err != nil {
+				d.mu.Unlock()
+				respondError(w, err)
+				return
+			}
+			index := struct {
+				Revision uint64            `json:"revision"`
+				Cursor   string            `json:"cursor"`
+				Records  map[string]string `json:"records"`
+			}{head.Sequence, d.cursor(head), maps.Clone(d.records)}
+			d.mu.Unlock()
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(index)
+		case http.MethodDelete:
+			if err := s.clearInk(id, d, r.Header.Get("X-Rmcsv-Index")); err != nil {
+				respondError(w, err)
+				return
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			methodError(w, "GET, DELETE")
+		}
+		return
+	}
+	switch r.Method {
+	case http.MethodGet:
+		file, err := os.Open(filepath.Join(d.dir, path[0]))
+		if err != nil {
+			respondError(w, err)
+			return
+		}
+		defer file.Close()
+		info, err := file.Stat()
+		if err != nil || !info.Mode().IsRegular() || info.Size() < minInkRecord || info.Size() > maxInkRecord {
+			respondError(w, errDamaged)
+			return
+		}
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+		_, _ = io.Copy(w, file)
+	case http.MethodPut:
+		if r.ContentLength > maxInkRecord {
+			respondError(w, errTooLarge)
+			return
+		}
+		select {
+		case s.uploads <- struct{}{}:
+			defer func() { <-s.uploads }()
+		default:
+			busyFeed(w)
+			return
+		}
+		if err := s.putInk(r, id, d, path[0]); err != nil {
+			respondError(w, err)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		methodError(w, "GET, PUT")
+	}
+}
+
+func (s *Store) putInk(r *http.Request, id string, d *inkStore, name string) error {
+	cursor := r.Header.Get("X-Rmcsv-Index")
+	if !wire.ValidID(cursor) {
+		return errInvalid
+	}
+	f, err := os.CreateTemp(s.staging(), ".writing-")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	n, err := io.Copy(f, io.LimitReader(r.Body, maxInkRecord+1))
+	if err != nil {
+		return err
+	}
+	if n > maxInkRecord {
+		return errTooLarge
+	}
+	if n < minInkRecord {
+		return errInvalid
+	}
+	var tag [inkTagSize]byte
+	if _, err = f.ReadAt(tag[:], 0); err != nil {
+		return err
+	}
+	version := hex.EncodeToString(tag[:])
+	if err = f.Sync(); err != nil {
+		return err
+	}
+	if err = f.Close(); err != nil {
+		return err
+	}
+
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err = d.loadLocked(); err != nil {
+		return err
+	}
+	dest := filepath.Join(d.dir, name)
+	var old int64
+	if _, ok := d.records[name]; ok {
+		prior, err := os.Stat(dest)
+		if err != nil {
+			return err
+		}
+		old = prior.Size()
+	} else if len(d.records) >= maxInkRecords {
+		return errMailboxLimit
+	}
+	if d.bytes-old+n > maxInkBytes {
+		return errMailboxLimit
+	}
+	if err = os.Mkdir(d.dir, 0700); err == nil {
+		if err = syncDir(s.vaultDir(id)); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrExist) {
+		return err
+	}
+	mu := s.stripe(id)
+	mu.Lock()
+	defer mu.Unlock()
+	tip, err := s.latestLocked(id)
+	if err != nil {
+		return err
+	}
+	if d.cursor(tip) != cursor {
+		return errConflict
+	}
+	if d.records[name] == version {
+		return syncDir(d.dir)
+	}
+	if err = os.Rename(f.Name(), dest); err != nil {
+		return err
+	}
+	d.records[name] = version
+	d.bytes += n - old
+	return syncDir(d.dir)
+}
+
+func (s *Store) clearInk(id string, d *inkStore, cursor string) error {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if err := d.loadLocked(); err != nil {
+		return err
+	}
+	head, err := s.latest(id)
+	if err != nil {
+		return err
+	}
+	if d.cursor(head) != cursor {
+		return errConflict
+	}
+	// Move only this derived directory out of service before unlinking it.
+	// Interrupted cleanup is covered by the relay's staging sweep at startup.
+	old := filepath.Join(s.staging(), ".creating-"+randomID())
+	if err = os.Rename(d.dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	d.records = nil
+	if err = syncDir(s.vaultDir(id)); err != nil {
+		return err
+	}
+	return os.RemoveAll(old)
+}

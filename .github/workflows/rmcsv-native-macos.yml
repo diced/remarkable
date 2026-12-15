@@ -1,0 +1,73 @@
+name: rmcsv for macOS
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'apps/rmcsv-native/**'
+      - 'apps/rmcsv-core/**'
+      - 'apps/rmcsv-ios/AppIcon.icon/**'
+      - 'extensions/clipboard/cmd/rmcsv-link/**'
+      - 'extensions/clipboard/internal/transport/**'
+      - 'extensions/clipboard/go.*'
+      - '.github/workflows/rmcsv-native-macos.yml'
+  pull_request:
+    paths:
+      - 'apps/rmcsv-native/**'
+      - 'apps/rmcsv-core/**'
+      - 'apps/rmcsv-ios/AppIcon.icon/**'
+      - 'extensions/clipboard/cmd/rmcsv-link/**'
+      - 'extensions/clipboard/internal/transport/**'
+      - 'extensions/clipboard/go.*'
+      - '.github/workflows/rmcsv-native-macos.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: macOS ${{ matrix.arch }}
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - arch: arm64
+            runner: macos-15
+    defaults:
+      run:
+        shell: bash
+        working-directory: apps/rmcsv-native
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: '1.26.x'
+          cache-dependency-path: extensions/clipboard/go.sum
+
+      - name: Build desktop app and clipboard helper
+        env:
+          RMCSV_SIGN_IDENTITY: '-'
+        run: sh scripts/build-macos.sh
+
+      - name: Package app bundle
+        env:
+          TARGET_ARCH: ${{ matrix.arch }}
+        run: |
+          app=build/rmcsv.app
+          test "$(lipo -archs "$app/Contents/MacOS/rmcsv-native")" = "$TARGET_ARCH"
+          test "$(lipo -archs "$app/Contents/MacOS/rmcsv-link")" = "$TARGET_ARCH"
+          codesign --verify --deep --strict "$app"
+          ditto -c -k --sequesterRsrc --keepParent "$app" "build/rmcsv-macos-$TARGET_ARCH.zip"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          path: apps/rmcsv-native/build/rmcsv-macos-${{ matrix.arch }}.zip
+          archive: false
+          if-no-files-found: error

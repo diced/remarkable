@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <RootNamespace>Rmcsv.Clipboard</RootNamespace>
+    <UseWindowsForms>true</UseWindowsForms>
+    <SelfContained>false</SelfContained>
+    <ApplicationHighDpiMode>PerMonitorV2</ApplicationHighDpiMode>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <EnableSourceControlManagerQueries>false</EnableSourceControlManagerQueries>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RuntimeIdentifier Condition="'$(RuntimeIdentifier)' == ''">win-x64</RuntimeIdentifier>
+    <GoArch Condition="'$(RuntimeIdentifier)' == 'win-x64'">amd64</GoArch>
+    <GoArch Condition="'$(RuntimeIdentifier)' == 'win-arm64'">arm64</GoArch>
+    <ClipboardRoot>$(MSBuildProjectDirectory)/../../../extensions/clipboard</ClipboardRoot>
+    <LinkDir>$([MSBuild]::NormalizePath('$(MSBuildProjectDirectory)', '$(BaseIntermediateOutputPath)', 'rmcsv-link', '$(Configuration)', '$(RuntimeIdentifier)'))</LinkDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Zeroconf" Version="3.7.16" />
+    <EmbeddedResource Include="$(LinkDir)/rmcsv-link.exe" LogicalName="rmcsv-link.exe" WithCulture="false" />
+  </ItemGroup>
+  <Target Name="BuildClipboardLink" BeforeTargets="AssignTargetPaths">
+    <Error Condition="'$(GoArch)' == ''" Text="Choose the win-x64 or win-arm64 runtime." />
+    <MakeDir Directories="$(LinkDir)" />
+    <Exec WorkingDirectory="$(ClipboardRoot)"
+          EnvironmentVariables="GOOS=windows;GOARCH=$(GoArch);CGO_ENABLED=0"
+          Command="go build -mod=readonly -trimpath -ldflags=&quot;-s -w&quot; -o &quot;$(LinkDir)/rmcsv-link.exe&quot; ./cmd/rmcsv-link" />
+    <ItemGroup>
+      <FileWrites Include="$(LinkDir)/rmcsv-link.exe" />
+    </ItemGroup>
+  </Target>
+</Project>

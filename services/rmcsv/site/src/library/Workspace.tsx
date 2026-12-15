@@ -79,14 +79,14 @@ export function Workspace({
       }
       if (!life.aborted) {
         setEdit(null);
-        setNotice(sent === 1 ? 'Saved to library.' : sent + ' changes saved.');
+        setNotice(sent === 1 ? 'Sent for sync.' : `${sent} changes sent for sync.`);
       }
     } catch (e) {
       if (!signal.aborted)
         setNotice(
-          (sent ? sent + ' already saved. ' : '') +
+          (sent ? `Sent ${sent} of ${batch.length} changes for sync. ` : '') +
             (stop.signal.aborted
-              ? 'Canceled.'
+              ? 'Stopped. Refresh to check whether the last change arrived.'
               : e instanceof Error
                 ? e.message
                 : 'Could not send this change.'),
@@ -137,13 +137,15 @@ export function Workspace({
     >
       <div
         onDragOver={(e) => {
-          if (section === 'files' && e.dataTransfer.types.includes('Files')) e.preventDefault();
+          if (!e.dataTransfer.types.includes('Files')) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = section === 'files' && !busy ? 'copy' : 'none';
         }}
         onDrop={(e) => {
-          if (section !== 'files') return;
           const files = Array.from(e.dataTransfer.files);
           if (!files.length) return;
           e.preventDefault();
+          if (section !== 'files' || busy) return;
           const target =
             e.target instanceof Element ? e.target.closest<HTMLElement>('[data-upload-folder]') : null;
           upload(files, target?.dataset.uploadFolder ?? folder);
@@ -254,7 +256,10 @@ export function Workspace({
           onSubmit={(change) => {
             void send([{ change }]);
           }}
-          onClose={() => setEdit(null)}
+          onClose={() => {
+            active.current?.abort();
+            setEdit(null);
+          }}
         />
       )}
     </section>

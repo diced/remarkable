@@ -7,7 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"rmuc/internal/transport"
+	"rmcsv/clipboard/internal/transport"
 )
 
 const pinFile = "peer.sha256"

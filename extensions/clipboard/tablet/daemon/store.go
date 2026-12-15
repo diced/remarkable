@@ -92,6 +92,18 @@ type subscriber struct {
 	stop func()
 }
 
+func (s *subscriber) notify() {
+	select {
+	case s.wake <- struct{}{}:
+	default:
+	}
+}
+
+type delivery struct {
+	packet
+	confirmed bool
+}
+
 type hub struct {
 	sync.Mutex
 	dir         string
@@ -99,8 +111,7 @@ type hub struct {
 	fingerprint string
 	enrollment  *enrollment
 	peers       [2]*subscriber
-	confirmed   string
-	latest      *packet
+	latest      *delivery
 	origin      side
 	// IDs alone survive replacement of the payload. A replay cannot displace a newer copy.
 	seen       map[string]int64
@@ -128,24 +139,29 @@ func newHub(dir, key string) (*hub, error) {
 func (h *hub) changed() {
 	for _, s := range h.peers {
 		if s != nil {
-			select {
-			case s.wake <- struct{}{}:
-			default:
-			}
+			s.notify()
 		}
 	}
 }
 
 func (h *hub) receive(who side, s *subscriber, p packet) bool {
-	now := time.Now().Unix()
-	if p.Op == "item" && !validItem(p, now) {
-		return false
+	if p.Op == "item" {
+		// Queued frames can expire in transit, especially across sleep. Drop
+		// those items without discarding the next copy or a pause request.
+		now := time.Now().Unix()
+		if p.Expires <= now {
+			return true
+		}
+		if !validItem(p, now) {
+			return false
+		}
 	}
 	h.Lock()
 	defer h.Unlock()
 	if h.peers[who] != s {
 		return false
 	}
+	now := time.Now().Unix()
 	if h.nextExpiry != 0 && now >= h.nextExpiry {
 		h.expireLocked(now)
 	}
@@ -168,22 +184,25 @@ func (h *hub) receive(who side, s *subscriber, p packet) bool {
 			return h.forgetPeerLocked()
 		}
 	case "item":
-		if h.fingerprint == "" || h.policy.Paused || (!h.policy.Auto && !p.Manual) {
+		if p.Expires <= now || h.fingerprint == "" || h.policy.Paused || (!h.policy.Auto && !p.Manual) {
 			return true
 		}
 		if _, ok := h.seen[p.ID]; ok {
 			return true
 		}
-		p.Expires = min(p.Expires, now+int64(h.policy.TTL))
-		if h.latest != nil && h.latest.Expires > now && h.latest.Hash == p.Hash && !p.Manual {
-			return true
-		}
 		if len(h.seen) >= 8192 {
 			return false
 		}
+		// Retain the ID through the sender's deadline, even if the payload
+		// matches the current copy or the local policy shortens its lifetime.
 		h.seen[p.ID] = p.Expires
+		if h.latest != nil && h.latest.Hash == p.Hash && !p.Manual {
+			h.scheduleExpiry(p.Expires)
+			return true
+		}
+		p.Expires = min(p.Expires, now+int64(h.policy.TTL))
 		h.scheduleExpiry(p.Expires)
-		h.latest = &p
+		h.latest = &delivery{packet: p}
 		h.origin = who
 		h.changed()
 	case "settings":
@@ -219,8 +238,13 @@ func (h *hub) receive(who side, s *subscriber, p packet) bool {
 		h.policy = next
 		h.changed()
 	case "ack":
-		if who == mac && h.latest != nil && h.origin == tablet && p.ID == h.latest.ID && h.confirmed != p.ID {
-			h.confirmed = p.ID
+		if who == mac && h.latest != nil && h.origin == tablet && p.ID == h.latest.ID && !h.latest.confirmed {
+			// Writers may still hold the original snapshot. Keep immutable
+			// metadata for expiry and confirmation, and retire the payload.
+			receipt := *h.latest
+			receipt.Data = nil
+			receipt.confirmed = true
+			h.latest = &receipt
 			h.changed()
 		}
 	case "clear":
@@ -247,7 +271,6 @@ func (h *hub) refreshPeerLocked(key string) {
 	h.fingerprint = key
 	h.policy = policy{TTL: defaultTTL, Peer: key}
 	h.latest = nil
-	h.confirmed = ""
 	clear(h.seen)
 	if h.expiry != nil {
 		h.expiry()
@@ -284,11 +307,15 @@ func (h *hub) expireLocked(now int64) {
 		h.expiry = nil
 	}
 	h.nextExpiry = 0
-	if h.latest != nil && h.latest.Expires <= now {
-		h.latest = nil
-		h.changed()
-	}
 	var next int64
+	if h.latest != nil {
+		if h.latest.Expires <= now {
+			h.latest = nil
+			h.changed()
+		} else {
+			next = h.latest.Expires
+		}
+	}
 	for id, deadline := range h.seen {
 		if deadline <= now {
 			delete(h.seen, id)
@@ -330,7 +357,7 @@ func (h *hub) detach(who side, s *subscriber) {
 	}
 }
 
-func (h *hub) snapshot(who side) (map[string]any, *packet) {
+func (h *hub) snapshot(who side) (map[string]any, *delivery) {
 	h.Lock()
 	defer h.Unlock()
 	now := time.Now().Unix()
@@ -349,8 +376,8 @@ func (h *hub) snapshot(who side) (map[string]any, *packet) {
 			status["pairingApproved"] = w.tabletOK
 		}
 	}
-	if who == tablet && h.latest != nil && h.latest.ID == h.confirmed && h.origin == tablet {
-		status["ack"] = h.confirmed
+	if who == tablet && h.latest != nil && h.latest.confirmed && h.origin == tablet {
+		status["ack"] = h.latest.ID
 	}
 	if h.latest != nil && h.origin != who && h.latest.Expires > now && !h.policy.Paused {
 		return status, h.latest

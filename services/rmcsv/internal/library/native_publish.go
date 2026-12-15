@@ -43,9 +43,7 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 		}
 		entries[e.Path] = e
 	}
-	uploads := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
-		return streamFileChunks(ctx, &o.Access, o.Key, e, io.Discard, chunks)
-	})
+	changed := make(map[string]bool)
 	for name, ref := range graph {
 		if !shared(name) || !wire.ValidID(ref.Hash) || ref.Size < 0 {
 			return errors.New("invalid native object mapping")
@@ -59,13 +57,10 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 				return err
 			}
 		} else {
-			file, err := ref.file(&o.Access)
-			if err != nil {
+			if _, err := ref.file(&o.Access); err != nil {
 				return err
 			}
-			if err := uploads.add(ctx, file); err != nil {
-				return err
-			}
+			changed[name] = true
 		}
 		entries[name] = entry{Path: name, Hash: ref.Hash, Size: ref.Size, Chunks: ref.Chunks}
 		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
@@ -74,9 +69,6 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			}
 			entries[dir] = entry{Path: dir, Dir: true}
 		}
-	}
-	if err := uploads.flush(ctx); err != nil {
-		return err
 	}
 	if previous.Epoch != o.Epoch {
 		for _, e := range previous.Entries {
@@ -106,15 +98,24 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 	if err = next.validate(); err != nil {
 		return err
 	}
-	batches := objectBatches{access: &o.Access}
+	uploads := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
+		return streamFileChunks(ctx, &o.Access, o.Key, e, io.Discard, chunks)
+	})
+	sharedBatch, err := nativeVerificationBatch(ctx, &uploads.objects, entries, changed)
+	if err != nil {
+		return err
+	}
 	if err = checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
-		files := make([]entry, len(names))
-		for i, name := range names {
-			files[i] = entries[name]
-		}
-		batch, err := batches.fetch(ctx, files)
-		if err != nil {
-			return nil, err
+		batch := sharedBatch
+		if batch == nil {
+			files := make([]entry, len(names))
+			for i, name := range names {
+				files[i] = entries[name]
+			}
+			var err error
+			if batch, err = uploads.objects.fetch(ctx, files); err != nil {
+				return nil, err
+			}
 		}
 		return descriptorTypes(names, content, func(name string, dst any) error {
 			e := entries[name]
@@ -125,6 +126,9 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			if err := streamFileChunks(ctx, &o.Access, o.Key, e, &raw, batch); err != nil {
 				return err
 			}
+			// This descriptor just passed the same chunk and file hash checks
+			// as a new upload. Do not download it a second time.
+			delete(changed, name)
 			defer clear(raw.Bytes())
 			return json.Unmarshal(raw.Bytes(), dst)
 		})
@@ -149,6 +153,19 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			}
 		}
 	}
+	for name := range changed {
+		if sharedBatch != nil {
+			err = uploads.visit(entries[name], sharedBatch)
+		} else {
+			err = uploads.add(ctx, entries[name])
+		}
+		if err != nil {
+			return err
+		}
+	}
+	if err = uploads.flush(ctx); err != nil {
+		return err
+	}
 	// Stage the native CAS journal after every input has validated but before
 	// the first signed write. Invalid tablet requests cannot strand a journal.
 	if beforeCommit != nil {
@@ -162,6 +179,26 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 		return nil
 	}
 	return storeManifest(ctx, o, state, &next, nil)
+}
+
+// Small libraries can verify the descriptors and a new stroke in one round
+// trip. Larger sets keep the normal streaming batches and memory bound.
+func nativeVerificationBatch(ctx context.Context, batches *objectBatches, entries map[string]entry, changed map[string]bool) (map[string][]byte, error) {
+	var files []entry
+	for name, e := range entries {
+		if len(e.Chunks) != 1 || e.Size > wire.MaxBatchObjectBytes {
+			continue
+		}
+		descriptor := !strings.Contains(name, "/") && (strings.HasSuffix(name, ".metadata") || strings.HasSuffix(name, ".content"))
+		if !descriptor && !changed[name] {
+			continue
+		}
+		if len(files) == wire.MaxBatchObjects {
+			return nil, nil
+		}
+		files = append(files, e)
+	}
+	return batches.fetch(ctx, files)
 }
 
 func nativeDocumentOf(name string) string {

@@ -50,15 +50,26 @@ int slotIndex(const QVariantList &entries, const QString &id) {
         if (entries.at(i).toMap().value("id").toString() == id) return i;
     return -1;
 }
+
+bool appendSlots(QVariantList &tools, int count, QVariantMap input) {
+    input.remove("id");
+    auto pen = normalized(QJsonObject::fromVariantMap(input));
+    if (pen.isEmpty()) return false;
+    while (tools.size() < count) {
+        pen.insert("id", QUuid::createUuid().toString(QUuid::WithoutBraces));
+        tools.append(pen);
+    }
+    return true;
+}
 }
 
 PresetStore::PresetStore(QString path, QObject *parent)
     : QObject(parent), filePath(std::move(path)) {
-    QVariantList saved;
-    if (read(saved)) tools = std::move(saved);
+    State saved;
+    if (read(saved)) state = std::move(saved);
 }
 
-bool PresetStore::read(QVariantList &result) const {
+bool PresetStore::read(State &result) const {
     const bool legacy = !QFileInfo::exists(filePath);
     QFile file(legacy ? QFileInfo(filePath).dir().filePath("presets.json") : filePath);
     if (!file.exists()) return legacy;
@@ -71,6 +82,9 @@ bool PresetStore::read(QVariantList &result) const {
     const auto array = root.value("tools");
     if (root.value("version") != QJsonValue(legacy ? 1 : 2) || !array.isArray() ||
         array.toArray().size() > capacity) return false;
+    const auto count = root.value("visibleCount");
+    if (!count.isUndefined() && !integer(count, 0, capacity)) return false;
+    result.visibleCount = count.toInt(array.toArray().size());
     for (const auto &value : array.toArray()) {
         auto object = value.toObject();
         QString id;
@@ -79,79 +93,93 @@ bool PresetStore::read(QVariantList &result) const {
         if (pen.isEmpty()) return false;
         if (legacy) id = legacyId(pen);
         const QUuid uuid(id);
-        if (uuid.isNull() || id != uuid.toString(QUuid::WithoutBraces) || slotIndex(result, id) >= 0)
+        if (uuid.isNull() || id != uuid.toString(QUuid::WithoutBraces) || slotIndex(result.tools, id) >= 0)
             return false;
         pen.insert("id", id);
-        result.append(pen);
+        result.tools.append(pen);
     }
     return true;
 }
 
-void PresetStore::publish(QVariantList items) {
-    if (items == tools) return;
-    tools = std::move(items);
+void PresetStore::publish(State items) {
+    if (items.visibleCount == state.visibleCount && items.tools == state.tools) return;
+    state = std::move(items);
     emit entriesChanged();
 }
 
-QString PresetStore::change(Action action, const QString &id, QVariantMap input) {
-    if (id.isEmpty() || !QDir().mkpath(QFileInfo(filePath).absolutePath())) return {};
+bool PresetStore::change(const std::function<bool(State &)> &edit) {
+    if (!QDir().mkpath(QFileInfo(filePath).absolutePath())) return false;
     QLockFile lock(filePath + ".lock");
-    if (!lock.tryLock(0)) return {};
-    QVariantList current;
-    if (!read(current)) return {};
-    const int index = slotIndex(current, id);
-    if ((action == Action::Add && (current.size() >= capacity || index >= 0)) ||
-        (action != Action::Add && index < 0)) {
-        lock.unlock();
-        publish(std::move(current));
-        return {};
-    }
-    bool changed = true;
-    if (action == Action::Remove) {
-        current.removeAt(index);
-    } else {
-        // Adding can clone an entry, including its ID. Updating always targets
-        // the supplied ID and merges only the changed fields under the file lock.
-        const auto sourceId = input.take("id");
-        if (input.isEmpty() || (action == Action::Update && sourceId.isValid() && sourceId.toString() != id))
-            return {};
-        QVariantMap merged;
-        if (action == Action::Update) {
-            merged = current.at(index).toMap();
-            merged.remove("id");
-        }
-        merged.insert(input);
-        auto pen = normalized(QJsonObject::fromVariantMap(merged));
-        if (pen.isEmpty()) return {};
-        pen.insert("id", id);
-        if (action == Action::Add) {
-            current.append(pen);
-        } else {
-            changed = current.at(index) != pen;
-            current[index] = pen;
-        }
-    }
-
-    if (changed) {
-        const QJsonDocument document(QJsonObject{{"version", 2}, {"tools", QJsonArray::fromVariantList(current)}});
-        const QByteArray bytes = document.toJson(QJsonDocument::Compact);
+    if (!lock.tryLock(0)) return false;
+    State current;
+    if (!read(current)) return false;
+    State next = current;
+    const bool accepted = edit(next);
+    if (accepted && (next.visibleCount != current.visibleCount || next.tools != current.tools)) {
+        QJsonObject root{{"version", 2}, {"tools", QJsonArray::fromVariantList(next.tools)}};
+        if (next.visibleCount != next.tools.size()) root.insert("visibleCount", next.visibleCount);
+        const QByteArray bytes = QJsonDocument(root).toJson(QJsonDocument::Compact);
         QSaveFile output(filePath);
         if (!output.open(QIODevice::WriteOnly) || output.write(bytes) != bytes.size() || !output.commit())
-            return {};
+            return false;
     }
     lock.unlock();
-    publish(std::move(current));
-    return id;
+    publish(accepted ? std::move(next) : std::move(current));
+    return accepted;
+}
+
+bool PresetStore::setVisibleCount(int count) {
+    if (count < 0 || count > capacity) return false;
+    return change([count](State &s) {
+        s.visibleCount = count;
+        return true;
+    });
+}
+
+// The library has no live pen models. Seed only missing slots once a notebook
+// supplies a valid pen, retaining all hidden slots and their stable IDs.
+bool PresetStore::initializeSlots(const QVariantMap &pen) {
+    return change([&](State &s) {
+        return s.tools.size() >= s.visibleCount || appendSlots(s.tools, s.visibleCount, pen);
+    });
 }
 
 QString PresetStore::add(const QVariantMap &pen) {
-    return change(Action::Add, QUuid::createUuid().toString(QUuid::WithoutBraces), pen);
+    QString id;
+    const bool saved = change([&](State &s) {
+        if (s.visibleCount >= capacity) return false;
+        ++s.visibleCount;
+        if (s.tools.size() < s.visibleCount && !appendSlots(s.tools, s.visibleCount, pen)) return false;
+        id = s.tools.at(s.visibleCount - 1).toMap().value("id").toString();
+        return true;
+    });
+    return saved ? id : QString();
 }
 
 bool PresetStore::update(const QString &id, const QVariantMap &changes) {
-    return !change(Action::Update, id, changes).isEmpty();
+    return change([&](State &s) {
+        const int index = slotIndex(s.tools, id);
+        if (index < 0 || index >= s.visibleCount) return false;
+        QVariantMap fields = changes;
+        const auto sourceId = fields.take("id");
+        if (fields.isEmpty() || (sourceId.isValid() && sourceId.toString() != id)) return false;
+        auto merged = s.tools.at(index).toMap();
+        merged.remove("id");
+        merged.insert(fields);
+        auto pen = normalized(QJsonObject::fromVariantMap(merged));
+        if (pen.isEmpty()) return false;
+        pen.insert("id", id);
+        s.tools[index] = pen;
+        return true;
+    });
 }
 
 bool PresetStore::remove(const QString &id) {
-    return !change(Action::Remove, id, {}).isEmpty();
+    return change([&](State &s) {
+        const int index = slotIndex(s.tools, id);
+        if (index < 0 || index >= s.visibleCount) return false;
+        s.tools.removeAt(index);
+        --s.visibleCount;
+        return true;
+    });
 }

@@ -239,7 +239,7 @@ export default function PDFTools({
           signal,
         );
         signal.throwIfAborted();
-        setStatus('Saved to library.');
+        setStatus('PDF sent for sync.');
       } else {
         const outcome = await exportFile(blob, filename, signal, session.requireCurrent);
         signal.throwIfAborted();

@@ -1,5 +1,6 @@
 // Run with screenshot-offscreen.sh in a disposable Linux Qt container.
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QGuiApplication>
 #include <QImage>
@@ -23,10 +24,18 @@ class TestBroker : public QObject {
 public:
     QStringList listeningFor;
     static inline int requests = 0;
+    static inline bool fail = false;
     Q_INVOKABLE QString sendSimpleSignal(const QString &name, const QString &parameter) {
         if (name != "takeScreenshot" || !parameter.endsWith(",0")) return "failed";
         ++requests;
         const auto filename = parameter.chopped(2) + "/screenshot_fallback.png";
+        if (!filename.startsWith("/run/rmuc/")) qFatal("Unexpected fallback directory");
+        if (fail) {
+            QFile partial(filename);
+            if (!partial.open(QIODevice::WriteOnly) || partial.write("partial") != 7)
+                qFatal("Could not simulate interrupted capture");
+            return "failed";
+        }
         QTimer::singleShot(5, this, [this, filename] {
             QImage image(4, 3, QImage::Format_RGB32);
             image.fill(Qt::blue);
@@ -53,8 +62,6 @@ int main(int argc, char **argv) {
     if (argc != 2) return 1;
     QTemporaryDir temp;
     if (!temp.isValid()) return 1;
-    const auto pictures = temp.filePath("screenshots");
-    qputenv("RMUC_SCREENSHOT_DIR", QFile::encodeName(pictures));
     qputenv("RMUC_GUI_SOCKET", QFile::encodeName(temp.filePath("bridge.sock")));
 
     QLibrary provider("/home/root/xovi/extensions.d/framebuffer-spy.so");
@@ -123,13 +130,9 @@ Window {
         return QTest::qWaitFor([&] { return !notices.isEmpty() && notices.last().at(0).toString() == text; }, 4500);
     };
     auto tap = [&] { return QMetaObject::invokeMethod(quick, "tap"); };
-    auto saved = [&] { return QDir(pictures).entryList({"*-pc-*.png"}, QDir::Files); };
-    auto diskMatches = [&](const QByteArray &bytes) {
-        for (const auto &name : saved()) {
-            QFile file(QDir(pictures).filePath(name));
-            if (file.open(QIODevice::ReadOnly) && file.readAll() == bytes) return true;
-        }
-        return false;
+    auto noFiles = [] {
+        return !QDir("/home/root/screenshots").exists() &&
+               QDir("/run/rmuc").isEmpty(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden | QDir::System);
     };
     auto reopen = [&] {
         const int previous = frames;
@@ -139,33 +142,43 @@ Window {
 
     QElapsedTimer elapsed;
     elapsed.start();
-    if (!tap() || !tap() || !notice("Screenshot saved and copied to PC") || transferred.size() != 1 ||
-        saved().size() != 1 || TestBroker::requests != 0 || !diskMatches(transferred.first())) return 5;
+    if (!tap() || !tap() || !notice("Screenshot copied to PC") || transferred.size() != 1 ||
+        TestBroker::requests != 0 || !noFiles()) return 5;
     const auto ms = elapsed.elapsed();
     const auto fast = QImage::fromData(transferred.first());
     if (fast.size() != QSize(1404,1872) || fast.pixelColor(0,0) != QColor(Qt::red) ||
         fast.pixelColor(1403,1871) != QColor(Qt::red)) return 6;
-    std::printf("Real Qt window, duplicate tap, saved PNG and receipt: %lld ms\n", (long long)ms);
+    std::printf("Real Qt window, duplicate tap, in-memory PNG and receipt: %lld ms\n", (long long)ms);
 
     if (!reopen()) return 7;
     setReload(true); // Unknown provider layout must go through rm-shot.
     notices.clear();
     quick->setProperty("closeDelay", 100);
-    if (!tap() || !notice("Screenshot saved and copied to PC") || transferred.size() != 2 ||
-        TestBroker::requests != 1 || !diskMatches(transferred.last())) return 8;
+    if (!tap() || !notice("Screenshot copied to PC") || transferred.size() != 2 ||
+        TestBroker::requests != 1 || !noFiles()) return 8;
     if (QImage::fromData(transferred.last()).pixelColor(0,0) != QColor(Qt::blue)) return 8;
 
     if (!reopen()) return 9;
-    setReload(false);
+    notices.clear();
+    TestBroker::fail = true;
+    if (!tap() || !notice("Couldn’t capture the screen") || transferred.size() != 2 ||
+        TestBroker::requests != 2 || !noFiles()) return 10;
+
+    if (!reopen()) return 11;
+    TestBroker::fail = false;
     notices.clear();
     sendState(client, true);
     if (!QTest::qWaitFor([&] { return link->property("paused").toBool(); }) ||
-        !tap() || !notice("Screenshot saved on tablet") || saved().size() != 3 || transferred.size() != 2) return 10;
+        !tap() || !notice("PC sync unavailable") || TestBroker::requests != 2 ||
+        !noFiles() || transferred.size() != 2) return 12;
 
-    if (!reopen()) return 11;
+    if (!reopen()) return 13;
+    sendState(client, false);
+    if (!QTest::qWaitFor([&] { return !link->property("paused").toBool(); })) return 14;
     quick->setProperty("stuck", true);
-    if (!tap() || !notice("Close Quick Settings to take a screenshot") || saved().size() != 3) return 12;
-    std::puts("Delayed close, broker completion, paused local save and stuck-panel checks passed");
+    if (!tap() || !notice("Close Quick Settings to take a screenshot") ||
+        TestBroker::requests != 2 || transferred.size() != 2 || !noFiles()) return 15;
+    std::puts("Delayed close, fallback cleanup on success and failure, paused and stuck-panel checks passed");
     return 0;
 }
 #include "screenshot-ui.moc"

@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Maximize2, RotateCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -23,6 +23,23 @@ export function ScreenShare({
   const [expanded, setExpanded] = useState(false);
   const stage = useRef<HTMLButtonElement>(null);
   const turn = (rotate + orientation / 90) % 4;
+  const waiting = status === 'Waiting for tablet';
+
+  useEffect(() => {
+    if (live) return;
+    const display = stage.current;
+    if (!display || (!expanded && document.fullscreenElement !== display)) return;
+    // Keep fullscreen through a quick reconnect, but never strand the viewer
+    // on an empty display when the tablet has finished sharing.
+    const timer = setTimeout(
+      () => {
+        setExpanded(false);
+        if (document.fullscreenElement === display) void document.exitFullscreen().catch(() => {});
+      },
+      waiting ? 0 : 15_000,
+    );
+    return () => clearTimeout(timer);
+  }, [live, waiting, expanded]);
 
   async function toggleFullscreen() {
     const display = stage.current;
@@ -35,6 +52,7 @@ export function ScreenShare({
       await document.exitFullscreen().catch(() => {});
       return;
     }
+    if (!live) return;
     display.focus({ preventScroll: true });
     if (document.fullscreenEnabled) {
       try {
@@ -87,6 +105,7 @@ export function ScreenShare({
           size='sm'
           type='button'
           title='Fullscreen (Esc or tap the display to exit)'
+          disabled={!live}
           onClick={toggleFullscreen}
         >
           <Maximize2 aria-hidden='true' /> Fullscreen
@@ -96,6 +115,7 @@ export function ScreenShare({
         ref={stage}
         type='button'
         className='screen-stage'
+        tabIndex={live || expanded ? 0 : -1}
         data-sideways={turn % 2 === 1 || undefined}
         aria-label='Toggle fullscreen for the live reMarkable display'
         onClick={toggleFullscreen}
@@ -115,7 +135,7 @@ export function ScreenShare({
           <span ref={pen} className='screen-pen' hidden aria-hidden='true' />
         </span>
       </button>
-      {!expanded && status === 'Waiting for tablet' && (
+      {!expanded && waiting && (
         <p className='pointer-events-none relative col-start-1 row-start-2 place-self-center px-4 text-center text-sm text-muted-foreground'>
           On your reMarkable, open <strong>Quick Settings</strong> and tap <strong>Screen Share</strong>.
         </p>

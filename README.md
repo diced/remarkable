@@ -4,13 +4,14 @@ Tablet extensions for **reMarkable 2 · firmware 3.29.2.1 · XOVI + qt-resource-
 
 | Extension | In the stock interface |
 | --- | --- |
-| [Universal Clipboard](extensions/clipboard/README.md) | Share text, links, images and screenshots with macOS or Windows. |
-| [Saved Tools](extensions/saved-tools/README.md) | Tap + beside the notebook pens for up to five extra presets. |
+| [Universal Clipboard](extensions/clipboard/README.md) | Share text, links, images and screenshots with [rmcsv for Mac or Windows](apps/rmcsv-native/README.md). Works while signed out. |
+| [Saved Tools](extensions/saved-tools/README.md) | Choose up to five extra pens in the library sidebar and edit them in the notebook toolbar. |
+| [Share Menu](extensions/share-menu/README.md) | Copy a page to your paired computer as a PNG or start Screen Share. |
 | [Tailscale](extensions/tailscale/README.md) | Check peers and toggle Vellum’s Tailscale connection in Quick Settings. |
 
 ## Self-hosted service
 
-**rmcsv** connects reMarkable’s built-in sync to a self-hosted, end-to-end encrypted library. Sign in to the website to read, export, upload or edit. Changes sync automatically when your tablet is online. [Setup and recovery](services/rmcsv/README.md)
+**rmcsv** connects reMarkable’s built-in sync to a self-hosted, end-to-end encrypted library. Use the website, [Mac and Windows app](apps/rmcsv-native/README.md) or [iPhone app](apps/rmcsv-ios/README.md) to read, export, upload or edit. Changes sync automatically when your tablet is online. [Setup and recovery](services/rmcsv/README.md)
 
 ## Tablet setup
 

@@ -1,12 +1,14 @@
 # Saved Tools
 
-Keep up to **five extra pens** beside the two stock pens in a notebook. Each slot remembers the pen type, color, width and highlighter snap setting.
+Open the **library sidebar → Saved pens** and choose **None** or **1–5 extra pens**. The two standard pens stay available. Reducing the count hides pens and preserves each pen’s type, color, width and highlighter snap setting.
 
 | Action | Gesture |
 | --- | --- |
-| Add a pen | Tap **+** after the pens. The new slot starts with the current writing pen’s settings. |
+| Add a pen | Choose a higher count in **Saved pens**. Hidden pens return first. New slots start with the current writing pen’s settings. |
 | Write with a saved pen | Tap its slot. |
 | Edit or remove a pen | Tap the selected slot again. Change its settings in place or choose **Remove tool**. |
+
+In landscape, the saved pen picker spreads its controls across the page. The toolbar adjusts the button spacing to fit the dock.
 
 ## Install and manage
 

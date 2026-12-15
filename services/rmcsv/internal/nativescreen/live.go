@@ -21,13 +21,20 @@ type browserPeer struct {
 // Each viewer has a stock room peer and a separately authenticated relay session.
 func (s *Server) updateLive(room *room, ids []string) {
 	for viewer, p := range room.live {
-		if !slices.Contains(ids, viewer) {
-			s.mu.Lock()
-			delete(room.live, viewer)
-			s.mu.Unlock()
-			p.cancel()
-			<-p.done
+		if slices.Contains(ids, viewer) {
+			// A failed publisher handshake leaves the viewer waiting on the
+			// same challenge. Retry on this poll instead of waiting for a new ID.
+			select {
+			case <-p.done:
+			default:
+				continue
+			}
 		}
+		s.mu.Lock()
+		delete(room.live, viewer)
+		s.mu.Unlock()
+		p.cancel()
+		<-p.done
 	}
 	for _, viewer := range ids {
 		if room.live[viewer] != nil || room.ctx.Err() != nil {

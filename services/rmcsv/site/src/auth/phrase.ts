@@ -2,7 +2,7 @@ import { passwordParameters } from './password';
 import type { Access } from '../protocol/types';
 import { isRecord, readGrant } from '../protocol/types';
 import type { VerifiedLogin } from './signin';
-import { openGrant, portableIdentity } from '../protocol/crypto';
+import { createIdentity, openGrant } from '../protocol/crypto';
 import { renewAccess } from '../library/library';
 import { fetchRelay, hex, parseJSON, readBytes, relayURL } from '../protocol/transport';
 
@@ -58,7 +58,7 @@ async function derivePassword(password: Uint8Array, binding: Uint8Array, signal:
       signal.addEventListener('abort', abort, { once: true });
       job.onmessage = ({ data }: MessageEvent<Uint8Array<ArrayBuffer> | null>) => {
         if (data?.length === passwordParameters.dkLen) resolve(data);
-        else reject(Error('Could not derive the website login key.'));
+        else reject(Error('Could not process the password. Try signing in again.'));
       };
       job.onerror = (event) => {
         event.preventDefault();
@@ -131,7 +131,7 @@ export async function signInWithUsername(
     const grant = readGrant(record.grant);
     seed = binary(record.seed);
     if (seed.length !== 32) throw Error('Invalid website reader identity.');
-    const { identity } = await portableIdentity(hex(seed));
+    const identity = await createIdentity(seed);
     const access = await renewAccess(await openGrant(identity, grant, vault), previous, signal);
     if (relayURL(access.url) !== url) throw Error('The login belongs to another notebook server.');
     return { identity, grant, access };

@@ -94,6 +94,10 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	if len(parts) >= 5 && parts[4] == "handwriting" {
+		s.serveInk(w, r, id, token, parts[5:])
+		return
+	}
 	if len(parts) >= 5 && parts[4] == "proposals" {
 		if len(parts) == 7 && parts[5] == "watch" && wire.ValidID(parts[6]) {
 			s.watchProposals(w, r, id, token, parts[6])
@@ -175,6 +179,24 @@ func (s *Store) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
+	case len(parts) == 5 && parts[4] == "state":
+		if write {
+			methodError(w, "GET")
+			return
+		}
+		s.desktopState(w, id)
+	case len(parts) == 6 && parts[4] == "events" && wire.ValidID(parts[5]):
+		if write {
+			methodError(w, "GET")
+			return
+		}
+		s.waitForEvent(w, r, id, parts[5])
+	case len(parts) == 5 && parts[4] == "usage":
+		if write {
+			methodError(w, "GET")
+			return
+		}
+		s.serveUsage(w, r, id)
 	case len(parts) == 6 && parts[4] == "object-batch":
 		if write {
 			methodError(w, "GET")

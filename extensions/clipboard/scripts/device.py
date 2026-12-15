@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install, inspect, start, or remove RMClipboard on the supported reMarkable 2."""
+"""Install, inspect, start, or remove Universal Clipboard on the supported reMarkable 2."""
 import argparse
 import os
 from pathlib import Path
@@ -82,7 +82,7 @@ def package():
 
 install = r'''
 device; lock
-absent "$app" && absent "$patch" || fail "An extension already occupies an RMClipboard path"
+absent "$app" && absent "$patch" || fail "An extension already occupies a Universal Clipboard path"
 dir /home/root/.local
 if absent /home/root/.local/state; then mkdir -m 700 /home/root/.local/state; fi
 homefs /home/root/.local/state
@@ -93,7 +93,7 @@ cd "$stage"; tar -xzf -; sha256sum -c MANIFEST >/dev/null
 cd "$share"; mv "$stage" "$app"
 if ! ln "$app/rmuc.qmd" "$patch"; then mv "$app" "$stage"; fail "Patch name collision"; fi
 start_service
-echo "Installed RMClipboard under /home/root and started the unpaired service."
+echo "Installed Universal Clipboard under /home/root and started the unpaired service."
 echo "Load the QMD at your next manual XOVI/xochitl activation."
 '''
 uninstall = r'''
@@ -108,7 +108,7 @@ mv "$patch" "$backup/disabled.qmd"
 if ! mv "$app" "$backup/rmuc"; then mv "$backup/disabled.qmd" "$patch"; exit 1; fi
 stop_service "$pid" "$backup/rmuc/rmucd"
 if ! absent "$state"; then mv "$state" "$backup/state"; fi
-echo "Disabled RMClipboard. Package and pairing backup: $backup"
+echo "Disabled Universal Clipboard. Package and pairing backup: $backup"
 '''
 update = r'''
 device; lock; owned
@@ -140,7 +140,7 @@ stop_service "$pid" "$backup/rmuc/rmucd"
 start_service
 trap - EXIT
 rm "$backup/restore.qmd"
-echo "Updated RMClipboard. Previous package: $backup/rmuc"
+echo "Updated Universal Clipboard. Previous package: $backup/rmuc"
 '''
 
 stage_ui = r'''

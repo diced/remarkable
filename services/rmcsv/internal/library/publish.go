@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"time"
 
 	"rmcsv/internal/vault"
 	"rmcsv/internal/wire"
@@ -165,20 +166,30 @@ func checkNativeDescriptors(have map[string]int64, readTypes func([]string, bool
 			return err
 		}
 		for i, format := range formats {
-			switch format {
-			case "pdf", "epub":
-				if have[strings.TrimSuffix(contents[i], ".content")+"."+format] <= 0 {
-					return errors.New("source is missing an original PDF or EPUB")
-				}
-			case "", "notebook":
-			default:
-				return errors.New("unrecognized native document format")
+			original := strings.TrimSuffix(contents[i], ".content") + "." + format
+			if err := CheckNativeContent(format, have[original] > 0); err != nil {
+				return err
 			}
 		}
 		documents += len(contents)
 	}
 	if documents == 0 {
 		return errNoNativeDocuments
+	}
+	return nil
+}
+
+// CheckNativeContent applies the same source-file rules to an individual web
+// import as to the complete snapshot that will eventually contain it.
+func CheckNativeContent(format string, hasOriginal bool) error {
+	switch format {
+	case "pdf", "epub":
+		if !hasOriginal {
+			return errors.New("source is missing an original PDF or EPUB")
+		}
+	case "", "notebook":
+	default:
+		return errors.New("unrecognized native document format")
 	}
 	return nil
 }
@@ -313,14 +324,24 @@ func finishPending(ctx context.Context, o *vault.Owner, state string, h *vault.H
 		if err != nil {
 			return err
 		}
-		if _, _, err = request(ctx, &o.Access, o.WriteToken, "PUT", "/head", data, 4096); err != nil {
-			return err
+		// If the PUT times out, allow three more seconds to confirm it.
+		// Keep the journal for recovery if both responses stall.
+		ctx, cancel := context.WithTimeout(ctx, headTimeout+3*time.Second)
+		defer cancel()
+		_, _, writeErr := request(ctx, &o.Access, o.WriteToken, "PUT", "/head", data, 4096)
+		if writeErr != nil && (ctx.Err() != nil || !RelayRetryAt(writeErr).IsZero() || !RelayUnavailable(writeErr)) {
+			return writeErr
 		}
+		// The relay may have durably committed the signed revision before its
+		// reply was lost. Confirm the exact head before reporting a failed sync.
 		tip, err = getHead(ctx, &o.Access, 0)
 		if err != nil {
 			return err
 		}
 		if !sameHead(tip, h) {
+			if writeErr != nil && sameHead(tip, o.Checkpoint) {
+				return writeErr
+			}
 			return errors.New("relay did not confirm the signed head")
 		}
 	}

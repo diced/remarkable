@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"iter"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -19,6 +20,10 @@ import (
 	"rmcsv/internal/vault"
 	"rmcsv/internal/wire"
 )
+
+// Allow an 18s Wi-Fi dial and leave room for confirmation before the
+// native sync worker gives up at 30s. File transfers keep the longer limit.
+const headTimeout = 24 * time.Second
 
 var httpClient = &http.Client{
 	Transport:     newRelayTransport(),
@@ -31,7 +36,82 @@ func digest(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+type relayHTTPError struct {
+	status  int
+	retryAt time.Time
+}
+
+func (e *relayHTTPError) Error() string { return fmt.Sprintf("relay returned HTTP %d", e.status) }
+
+// RelayRetryAt is an absolute deadline so concurrent requests and the queue
+// watcher observe the same backoff instead of extending it on every retry.
+func RelayRetryAt(err error) time.Time {
+	var status *relayHTTPError
+	if errors.As(err, &status) {
+		return status.retryAt
+	}
+	return time.Time{}
+}
+
+func relayRejection(res *http.Response) error {
+	err := &relayHTTPError{status: res.StatusCode}
+	raw := res.Header.Get("Retry-After")
+	if !RelayUnavailable(err) || (raw == "" && err.status != http.StatusTooManyRequests) {
+		return err
+	}
+	now := time.Now()
+	delay := time.Second
+	if seconds, e := strconv.ParseUint(raw, 10, 64); e == nil {
+		delay = time.Duration(min(seconds, 60)) * time.Second
+	} else if at, e := http.ParseTime(raw); e == nil {
+		delay = at.Sub(now)
+	}
+	err.retryAt = now.Add(max(time.Second, min(delay, time.Minute)))
+	return err
+}
+
+// RelayUnavailable distinguishes interrupted transfers from an invalid signature,
+// a conflicting revision or a rejected credential. Only the former need a wake-up.
+func RelayUnavailable(err error) bool {
+	var status *relayHTTPError
+	if errors.As(err, &status) {
+		switch status.status {
+		case http.StatusRequestTimeout, http.StatusTooManyRequests, http.StatusBadGateway,
+			http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+			return true
+		}
+		return false
+	}
+	var op *net.OpError
+	var timeout net.Error
+	return errors.As(err, &op) || (errors.As(err, &timeout) && timeout.Timeout()) ||
+		errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+}
+
 func request(ctx context.Context, a *vault.Access, token, method, suffix string, data []byte, limit int64) ([]byte, int, error) {
+	if suffix == "/head" {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, headTimeout)
+		defer cancel()
+	}
+	body, status, err := requestOnce(ctx, a, token, method, suffix, data, limit)
+	if err == nil || method != http.MethodGet || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		return body, status, err
+	}
+	// The tablet transport already handles stale connections during dial.
+	// Retry one interrupted response, respecting explicit server backoff.
+	if status == 0 || !RelayRetryAt(err).IsZero() || !RelayUnavailable(err) {
+		return nil, status, err
+	}
+	select {
+	case <-ctx.Done():
+		return nil, status, ctx.Err()
+	case <-time.After(250 * time.Millisecond):
+		return requestOnce(ctx, a, token, method, suffix, data, limit)
+	}
+}
+
+func requestOnce(ctx context.Context, a *vault.Access, token, method, suffix string, data []byte, limit int64) ([]byte, int, error) {
 	res, status, err := relayResponse(ctx, a, token, method, suffix, data, limit)
 	if err != nil {
 		return nil, status, err
@@ -90,7 +170,7 @@ func relayResponse(ctx context.Context, a *vault.Access, token, method, suffix s
 	}
 	if res.StatusCode < 200 || res.StatusCode >= 300 {
 		res.Body.Close()
-		return nil, res.StatusCode, fmt.Errorf("relay returned HTTP %d", res.StatusCode)
+		return nil, res.StatusCode, relayRejection(res)
 	}
 	if res.ContentLength > limit {
 		res.Body.Close()

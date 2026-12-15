@@ -24,12 +24,13 @@ export type RowActions = {
 };
 export const FileRow = memo(function FileRow({
   doc,
+  busy,
   showLocation,
   download,
   onEdit,
   onChange,
   onExport,
-}: RowActions & { doc: LibraryDocument; showLocation: boolean; download: Download }) {
+}: RowActions & { doc: LibraryDocument; busy: boolean; showLocation: boolean; download: Download }) {
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingEdit = useRef<Edit | null>(null);
   function selectEdit(edit: Edit) {
@@ -101,24 +102,27 @@ export const FileRow = memo(function FileRow({
             {doc.kind === 'epub' && (
               <DropdownMenuItem onSelect={() => download(doc, 'epub')}>Original EPUB</DropdownMenuItem>
             )}
-            {doc.trash ? (
-              <DropdownMenuItem onSelect={() => selectEdit({ action: 'restore', doc })}>
+            {doc.inheritedTrash ? (
+              <DropdownMenuItem disabled>Restore the enclosing folder first</DropdownMenuItem>
+            ) : doc.trash ? (
+              <DropdownMenuItem disabled={busy} onSelect={() => selectEdit({ action: 'restore', doc })}>
                 Restore…
               </DropdownMenuItem>
             ) : (
               <>
                 <DropdownMenuItem
+                  disabled={busy}
                   onSelect={() => onChange({ action: 'favorite', document: doc.id, favorite: !doc.pinned })}
                 >
                   {doc.pinned ? 'Remove from Favorites' : 'Add to Favorites'}
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => selectEdit({ action: 'rename', doc })}>
+                <DropdownMenuItem disabled={busy} onSelect={() => selectEdit({ action: 'rename', doc })}>
                   Rename…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => selectEdit({ action: 'move', doc })}>
+                <DropdownMenuItem disabled={busy} onSelect={() => selectEdit({ action: 'move', doc })}>
                   Move…
                 </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => selectEdit({ action: 'trash', doc })}>
+                <DropdownMenuItem disabled={busy} onSelect={() => selectEdit({ action: 'trash', doc })}>
                   Move to Trash…
                 </DropdownMenuItem>
               </>

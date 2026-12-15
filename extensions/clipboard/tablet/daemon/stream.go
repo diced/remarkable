@@ -7,6 +7,7 @@ import (
 	"io"
 	"maps"
 	"sync"
+	"sync/atomic"
 )
 
 // Large screenshots would otherwise require JSON's encoder to build a second
@@ -49,6 +50,7 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 	}
 	defer h.detach(who, s)
 	defer stop()
+	var settingsReply atomic.Bool
 	go func() {
 		defer stop()
 		out := json.NewEncoder(conn)
@@ -60,9 +62,10 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 				return
 			case <-s.wake:
 			}
+			requested := settingsReply.Swap(false)
 			state, item := h.snapshot(who)
 			// Snapshot state contains scalar metadata only.
-			if !maps.Equal(state, previousState) {
+			if requested || !maps.Equal(state, previousState) {
 				if out.Encode(state) != nil {
 					return
 				}
@@ -76,7 +79,9 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 				continue
 			}
 			if item != nil {
-				if writeItem(conn, item) != nil {
+				// On reconnect a confirmed item still owns its expiry/clear,
+				// but must never replace a newer desktop clipboard.
+				if !item.confirmed && writeItem(conn, &item.packet) != nil {
 					return
 				}
 			} else if out.Encode(map[string]string{"op": "clear"}) != nil {
@@ -92,12 +97,18 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 	for {
 		budget.N = int64(maxFrame + 1 - in.Buffered())
 		line, err := in.ReadBytes('\n')
-		if len(line) > maxFrame || (err != nil && (err != io.EOF || len(line) == 0)) {
+		if err != nil || len(line) > maxFrame {
 			return
 		}
 		var p packet
-		if json.Unmarshal(line, &p) != nil || !h.receive(who, s, p) || err == io.EOF {
+		if json.Unmarshal(line, &p) != nil || !h.receive(who, s, p) {
 			return
+		}
+		if p.Op == "settings" {
+			// Rapid toggles can return to the last advertised state before
+			// the writer wakes. Always acknowledge the final setting.
+			settingsReply.Store(true)
+			s.notify()
 		}
 	}
 }

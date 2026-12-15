@@ -3,7 +3,6 @@ import { useEffect } from 'react';
 import { Button } from '@/components/ui/button';
 
 import { LoginForm } from './LoginForm';
-import { SaveSignInKey } from './SaveSignInKey';
 import type { ReaderSession } from './useReaderSession';
 
 type AuthProps = { session: ReaderSession };
@@ -12,8 +11,7 @@ export function Auth({ session }: AuthProps) {
   useEffect(() => {
     if (title) document.title = title + ' · rmcsv';
   }, [title]);
-  if (phase === 'loading') return null;
-  if (phase === 'library') return session.setupKey ? <SaveSignInKey session={session} /> : null;
+  if (phase === 'loading' || phase === 'library') return null;
   const pairing = phase === 'pair' || phase === 'approval';
   return (
     <section id='gate' className='mx-auto my-6 max-w-[23rem] px-(--page-gutter)'>
@@ -38,14 +36,6 @@ export function Auth({ session }: AuthProps) {
                 Create a passkey
               </Button>
             )}
-            <Button
-              variant='outline'
-              id='portable'
-              disabled={session.busy}
-              onClick={() => session.selectPairing('portable')}
-            >
-              Create a sign-in key
-            </Button>
             <Button
               variant='outline'
               id='local'

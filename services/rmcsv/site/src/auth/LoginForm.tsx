@@ -12,7 +12,6 @@ type AuthProps = { session: ReaderSession };
 export function LoginForm({ session }: AuthProps) {
   const [visible, setVisible] = useState(false);
   const [address, setAddress] = useState(session.savedRelay || session.configuredRelay);
-  const [portableAddress, setPortableAddress] = useState(session.savedRelay || session.configuredRelay);
   const relay = session.configuredRelay || address;
   const hasPasskey = Boolean(window.PublicKeyCredential);
 
@@ -25,14 +24,6 @@ export function LoginForm({ session }: AuthProps) {
       String(fields.get('username') ?? ''),
       String(fields.get('password') ?? ''),
     );
-  }
-  function submitKey(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const field = event.currentTarget.elements.namedItem('password');
-    if (!(field instanceof HTMLInputElement)) return;
-    const key = field.value;
-    field.value = '';
-    session.authenticate('portable', portableAddress, '', key);
   }
   return (
     <>
@@ -102,45 +93,7 @@ export function LoginForm({ session }: AuthProps) {
           )}
         </div>
       </form>
-      <details
-        id='otherSignIn'
-        className='border-t border-border pt-2 text-xs leading-relaxed text-muted-foreground [&_summary]:mb-2'
-      >
-        <summary>Other sign-in options</summary>
-        <div className='grid gap-3'>
-          {hasPasskey && <PasskeySetup />}
-          <details id='passwordDetails'>
-            <summary>Use a saved sign-in key</summary>
-            <form id='signIn' className='grid gap-3' method='post' onSubmit={submitKey}>
-              <label className='grid gap-1 text-sm' htmlFor='relay'>
-                Storage address
-                <Input
-                  id='relay'
-                  name='username'
-                  type='url'
-                  autoComplete='username'
-                  required
-                  value={portableAddress}
-                  onChange={(event) => setPortableAddress(event.target.value)}
-                />
-              </label>
-              <label className='grid gap-1 text-sm' htmlFor='password'>
-                Sign-in key
-                <Input
-                  id='password'
-                  name='password'
-                  type='password'
-                  autoComplete='current-password'
-                  required
-                />
-              </label>
-              <Button variant='outline' type='submit' disabled={session.busy}>
-                Use sign-in key
-              </Button>
-            </form>
-          </details>
-        </div>
-      </details>
+      {hasPasskey && <PasskeySetup />}
     </>
   );
 }

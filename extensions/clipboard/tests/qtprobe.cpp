@@ -188,7 +188,7 @@ TextInput {
             step=5;
         }
         if (step==5 && field->property("confirmations").toInt()==2) {
-            QMetaObject::invokeMethod(link,"setPolicy",Q_ARG(bool,false),Q_ARG(bool,true),Q_ARG(int,120)); step=6;
+            QMetaObject::invokeMethod(link,"setPaused",Q_ARG(bool,true)); step=6;
         }
         if (step==6 && link->property("paused").toBool()) {
             if (!rejectedCapture(&scene, true) || !rejectedCapture(&scene, false)) {app.exit(12);return;}

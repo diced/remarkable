@@ -4,11 +4,11 @@
 #include <QCoreApplication>
 #include <QElapsedTimer>
 #include <QFile>
-#include <QTemporaryDir>
 #include <algorithm>
 #include <array>
 #include <cstdio>
 #ifdef COMPARE_RM_SHOT
+#include <QTemporaryDir>
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #include "stb_image_write.h"
 #endif
@@ -17,13 +17,12 @@ static QRgb expected(quint16 p) {
     return qRgb(((p >> 11) & 31) * 255 / 31, ((p >> 5) & 63) * 255 / 63, (p & 31) * 255 / 31);
 }
 
-static bool matches(const QImage &frame, const QString &path, bool indexed) {
-    if (!Screenshot::writePng(frame, path)) return false;
-    QFile file(path);
-    char colorType;
-    if (!file.open(QIODevice::ReadOnly) || !file.seek(25) || !file.getChar(&colorType)) return false;
+static bool matches(const QImage &frame, bool indexed) {
+    const auto png = Screenshot::encodeFrame(frame);
+    if (png.size() < 26) return false;
+    const auto colorType = png.at(25);
     if (indexed ? (colorType != 0 && colorType != 3) : colorType != 2) return false;
-    QImage decoded(path);
+    const auto decoded = QImage::fromData(png, "PNG");
     if (decoded.size() != frame.size()) return false;
     for (int y = 0; y < frame.height(); ++y) {
         const auto *row = reinterpret_cast<const quint16 *>(frame.constScanLine(y));
@@ -49,9 +48,6 @@ template<class Write> static double medianMs(Write write) {
 
 int main(int argc, char **argv) {
     QCoreApplication app(argc, argv);
-    QTemporaryDir tmp;
-    if (!tmp.isValid()) return 1;
-    const auto path = tmp.filePath("test.png");
     for (int colors : {1, 2, 256, 257, 65536}) {
         QImage tile(263, 257, QImage::Format_RGB16);
         for (int y = 0; y < tile.height(); ++y) {
@@ -66,7 +62,7 @@ int main(int argc, char **argv) {
             for (int x = 0; x < bgra.width(); ++x)
                 out[x] = (quint32((x+y) % 256) << 24) | (expected(row[x]) & 0x00ffffff);
         }
-        if (!matches(tile, path, colors <= 256) || !matches(bgra, path, colors <= 256)) {
+        if (!matches(tile, colors <= 256) || !matches(bgra, colors <= 256)) {
             std::fprintf(stderr, "Framebuffer round trip failed with %d colors\n", colors);
             return 2;
         }
@@ -74,8 +70,7 @@ int main(int argc, char **argv) {
     QImage rgb32(261, 47, QImage::Format_RGB32);
     for (int y = 0; y < rgb32.height(); ++y)
         for (int x = 0; x < rgb32.width(); ++x) rgb32.setPixel(x, y, qRgb(x % 256, y, (x*y) % 256));
-    if (!matches(rgb32, path, false) || Screenshot::writePng({}, path) ||
-        Screenshot::writePng(rgb32, tmp.filePath("missing/failed.png"))) return 3;
+    if (!matches(rgb32, false) || !Screenshot::encodeFrame({}).isEmpty()) return 3;
 
     QImage page(1404, 1872, QImage::Format_RGB16);
     quint32 seed = 42;
@@ -99,14 +94,21 @@ int main(int argc, char **argv) {
         auto *out = reinterpret_cast<quint32 *>(bgra.scanLine(y));
         for (int x = 0; x < page.width(); ++x) out[x] = expected(row[x]);
     }
-    if (!matches(bgra, path, true)) return 4;
-    const auto fast = medianMs([&] { return Screenshot::writePng(bgra, path); });
+    if (!matches(bgra, true)) return 4;
+    QByteArray png;
+    const auto fast = medianMs([&] { png = Screenshot::encodeFrame(bgra); return !png.isEmpty(); });
     if (fast < 0) return 5;
-    std::printf("Generated 1404x1872 page, median of 7 writes. Clipboard %.1f ms, %lld bytes\n",
-                fast, static_cast<long long>(QFile(path).size()));
-    if (argc == 2 && !QFile::copy(path, QString::fromLocal8Bit(argv[1]))) return 7;
+    std::printf("Generated 1404x1872 page, median of 7 encodes. Clipboard %.1f ms, %lld bytes\n",
+                fast, static_cast<long long>(png.size()));
+    if (argc == 2) {
+        QFile output(QString::fromLocal8Bit(argv[1]));
+        if (!output.open(QIODevice::WriteOnly | QIODevice::NewOnly) || output.write(png) != png.size()) return 7;
+    }
 #ifdef COMPARE_RM_SHOT
     // Use exactly the same RGB samples as the production capture.
+    QTemporaryDir tmp;
+    if (!tmp.isValid()) return 1;
+    const auto path = tmp.filePath("test.png");
     const QImage reference = bgra.convertToFormat(QImage::Format_RGB888);
     const auto name = QFile::encodeName(path);
     const auto old = medianMs([&] { return stbi_write_png(name.constData(), reference.width(), reference.height(),

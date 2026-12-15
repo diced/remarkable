@@ -122,21 +122,27 @@ def fixtures(work, applied):
             objectName:"eraserPenMenu"; onPressed: toolbar.requestPenSelect(e,Toolbar.SelectMode.DontActivate)
         } }
     }""")
-    qml("Store", """Item { id: backend; property var store: backend; property var entries: []; property int serial:0
+    qml("Store", """Item { id: backend; property var store: backend; property var tools: []; property int serial:0
         readonly property int capacity: 5
-        function add(p) {
-            if (entries.length>=capacity) return ""
-            const id="slot"+(++serial)
-            entries=entries.concat([Object.assign({},p,{id:id})])
-            return id
+        property int visibleCount: 0
+        readonly property var entries: tools.slice(0, visibleCount)
+        function setVisibleCount(count) {
+            if (count < 0 || count > capacity) return false
+            visibleCount = count
+            return true
+        }
+        function initializeSlots(p) {
+            while (tools.length < visibleCount)
+                tools = tools.concat([Object.assign({}, p, {id:"slot"+(++serial)})])
+            return true
         }
         function update(id,values) {
             const i=entries.findIndex(x=>x.id===id);if(i<0)return false
-            entries=entries.map((x,n)=>n===i?Object.assign({},x,values):x);return true
+            tools=tools.map((x,n)=>n===i?Object.assign({},x,values):x);return true
         }
         function remove(id) {
             if (!entries.some(x=>x.id===id))return false
-            entries=entries.filter(x=>x.id!==id);return true
+            tools=tools.filter(x=>x.id!==id);--visibleCount;return true
         }
     }""")
     delegates = block(toolbar, r'Repeater\s*\{\s*id:\s*editingTools\b')
@@ -247,14 +253,9 @@ def run(work):
             end = start + extent
         assert end <= length + 1, (length, end)
 
-    def add():
-        before = len(entries())
-        visible_child(bar, "addWritingTool").clicked.emit()
-        wait(lambda: len(entries()) == before + 1 and
-             bar.property("selectedPen") is not None and
-             bar.property("selectedPen").property("savedToolsSlotId") == entries()[-1]["id"] and
-             bar.property("selectedPen").property("foldoutVisible"))
-        return bar.property("selectedPen")
+    def wait_for_count(count):
+        wait(lambda: len(entries()) == count and len(slots()) == count)
+        assert not any(c.isVisible() for c in descendants(bar) if c.objectName() == "addWritingTool")
 
     def select_and_edit(slot):
         if bar.property("selectedPen") != slot:
@@ -273,15 +274,16 @@ def run(work):
     # Both stock faces stay editable normally and their settings stay intact when extra pens change.
     press(primary, tool=3)
     assert main_pen.property("tool") == 3
-    saved = [add() for _ in range(3)]
-    # Existing three full slots must expose + twice before reaching the new limit.
-    fourth = add()
-    fifth = add()
-    saved.extend([fourth, fifth])
-    second = saved[1]
+    store = bar.property("savedToolsStore")
+    store.setVisibleCount(3)
+    wait_for_count(3)
+    saved = slots()
+    store.setVisibleCount(5)
+    wait_for_count(5)
+    saved.extend([slot(4), slot(5)])
+    second, fifth = saved[1], saved[4]
     selection = control("selectionTool")
     assert [slot(i + 1) for i in range(5)] == saved and len(slots()) == 5
-    assert not any(c.isVisible() for c in descendants(bar) if c.objectName() == "addWritingTool")
     start = entries()
     ids = [row["id"] for row in start]
     assert len(set(ids)) == 5
@@ -334,22 +336,24 @@ def run(work):
     assert [row["id"] for row in entries()] == ids[:1] + ids[2:]
     assert bar.property("selectedPen") == primary
     # When the firmware groups secondary under More tools, all four remaining
-    # slots and the plus must move next to primary and leave the eraser reachable.
+    # slots must move next to primary and leave the eraser reachable.
     bar.setWidth(1008)
     secondary_loader = control("editingToolLoader_secondaryPenMenu")
     secondary_loader.setProperty("shown", False)
     wait(lambda: bar.property("savedToolsAnchor") == "primaryPenMenu" and len(slots()) == 4)
     QTest.qWait(50)
-    add_button = visible_child(bar, "addWritingTool")
     short_slots = [slot(i) for i in range(1, 5)]
     assert coord(short_slots[0], False) == 112
     assert [face.property("savedToolsSlotId") for face in short_slots] == ids[:1] + ids[2:]
-    check_faces([primary, *short_slots, add_button, eraser, selection], False, 1008, 89)
+    check_faces([primary, *short_slots, eraser, selection], False, 1008, 89)
     # Paste/selection can temporarily leave a stock pen pointing at a non-writing tool.
-    # Add uses the next valid pen, or the firmware default if both are unavailable.
-    primary.property("pen").setProperty("tool", 99)
+    # New slots use the next valid pen, or the firmware default if both are unavailable.
     secondary.property("pen").setProperty("tool", 7)
-    replacement = add()
+    store.setVisibleCount(5)
+    main_pen.setProperty("tool", 99)
+    wait_for_count(5)
+    replacement = slot(5)
+    select_and_edit(replacement)
     assert replacement.property("savedToolsSlotId") not in ids
     assert entries()[-1]["tool"] == 7
     visible_child(replacement.property("foldout"), "removeSavedWritingTool").clicked.emit()
@@ -357,7 +361,9 @@ def run(work):
     primary.property("pen").setProperty("tool", 99)
     secondary.property("pen").setProperty("tool", 99)
     primary.property("pen").setProperty("thickness", -2)
-    add()
+    store.setVisibleCount(5)
+    wait_for_count(5)
+    select_and_edit(slot(5))
     wait(lambda: entries()[-1]["tool"] == 2 and entries()[-1]["thickness"] == 1)
     bar.setProperty("expanded", False)
     QTest.qWait(10)

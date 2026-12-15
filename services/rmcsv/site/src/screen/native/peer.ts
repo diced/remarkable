@@ -18,6 +18,7 @@ export class NativePeer {
   private pc: RTCPeerConnection;
   private channel?: RTCDataChannel;
   private stopped = false;
+  private reconnectTimer?: ReturnType<typeof setTimeout>;
   private candidates: RTCIceCandidateInit[] = [];
   private answered = false;
 
@@ -33,7 +34,12 @@ export class NativePeer {
       );
     this.pc.ondatachannel = ({ channel }) => this.attach(channel);
     this.pc.onconnectionstatechange = () => {
-      if (this.pc.connectionState === 'failed') connectionFailed();
+      if (this.stopped) return;
+      clearTimeout(this.reconnectTimer);
+      const state = this.pc.connectionState;
+      if (state === 'failed' || state === 'closed') connectionFailed();
+      // A network handoff can strand the data channel while signaling stays live.
+      if (state === 'disconnected') this.reconnectTimer = setTimeout(connectionFailed, 4000);
     };
   }
   private attach(channel: RTCDataChannel) {
@@ -123,6 +129,7 @@ export class NativePeer {
 
   close(sendShutdown: boolean) {
     this.stopped = true;
+    clearTimeout(this.reconnectTimer);
     if (sendShutdown && this.channel?.readyState === 'open') {
       try {
         this.channel.send(new Uint8Array([0, 0, 0, 101]));

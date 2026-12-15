@@ -1,12 +1,14 @@
 import { rememberedAccess, defaultRelay } from './sessionBootstrap';
+import { waitForSignal } from '../lib/waitForSignal';
 import type { Library } from '../library/types';
 import type { Access } from '../protocol/types';
-import { encodeLoginKey, openGrant, portableIdentity, verifyHead } from '../protocol/crypto';
+import { openGrant } from '../protocol/crypto';
 import { LibraryKeyError, readLibrary, renewAccess } from '../library/library';
 import { currentLibrary } from '../library/pending';
 import { createPasskey, usePasskey } from './passkey';
-import { signIn, signInPasskey, type VerifiedLogin } from './signin';
+import { signInPasskey, type VerifiedLogin } from './signin';
 import {
+  BrowserChangedError,
   browserState,
   type BrowserStore,
   type PairMode,
@@ -16,22 +18,21 @@ import {
 import { getGrant, parseInvite, relayURL } from '../protocol/transport';
 
 type Phase = 'loading' | 'login' | 'renew' | 'pair' | 'approval' | 'status' | 'library';
-type LoginMethod = 'password' | 'portable' | 'passkey';
+type LoginMethod = 'password' | 'passkey';
 export type SessionView = {
   phase: Phase;
   title: string;
   hint: string;
   code: string;
   library: Library | null;
-  setupKey: string;
   configuredRelay: string;
   savedRelay: string;
   message: string;
-  retry: boolean;
+  retry: false | 'refresh' | 'reload';
   busy: boolean;
   canForget: boolean;
 };
-type Operation = { stop: AbortController; done?: Promise<void> };
+type Operation = { stop: AbortController; background: boolean; done?: Promise<void> };
 type SessionTask = (signal: AbortSignal) => Promise<void>;
 export type LaunchLink = { invite: string; bookmark: string | null };
 
@@ -41,7 +42,6 @@ export const initial: SessionView = {
   hint: '',
   code: '',
   library: null,
-  setupKey: '',
   configuredRelay: '',
   savedRelay: '',
   message: '',
@@ -86,13 +86,12 @@ export function openSession(publish: (view: SessionView) => void) {
       title,
       hint,
       code: '',
-      setupKey: '',
       library: null,
       canForget: Boolean(openedStore?.state.grant),
     });
   }
 
-  function report(error: unknown) {
+  function report(error: unknown, retry: 'reload' | 'refresh' = 'reload') {
     if (lifetime.signal.aborted || (error instanceof Error && error.name === 'AbortError')) return;
     if (error instanceof LibraryKeyError && access) {
       gate('renew', 'Sign in again', 'Enter the current credentials for this library to renew access.');
@@ -108,28 +107,43 @@ export function openSession(publish: (view: SessionView) => void) {
       message: offline
         ? 'Could not reach the notebook server. Check your connection and try again.'
         : (error instanceof Error && error.message) || 'Could not open the library.',
-      retry: true,
+      retry: view.library ? retry : 'reload',
     });
   }
 
-  async function run(task: SessionTask, message = '', login = false): Promise<void> {
+  async function run(task: SessionTask, message = '', mode: 'foreground' | 'login' | 'poll' = 'foreground') {
+    while (operation?.background && mode !== 'poll') {
+      // Focus can start a poll just before a click. Show its progress and
+      // report its result to a user who explicitly requested a refresh.
+      operation.background = false;
+      update({ busy: true, retry: false, message: 'Reading your library…' });
+      await operation.done;
+      if (task === showLibrary) return;
+    }
     if (operation || lifetime.signal.aborted) return;
     const stop = new AbortController();
     const signal = AbortSignal.any([lifetime.signal, stop.signal]);
-    const active: Operation = { stop };
+    const active: Operation = { stop, background: mode === 'poll' };
     operation = active;
-    update({ busy: true, retry: false, message });
+    if (!active.background) update({ busy: true, retry: false, message });
     active.done = (async () => {
       try {
         await task(signal);
       } catch (error) {
         if (!signal.aborted) {
-          if (login) update({ message: (error instanceof Error && error.message) || 'Could not sign in.' });
-          else report(error);
+          if (mode === 'login')
+            update({ message: (error instanceof Error && error.message) || 'Could not sign in.' });
+          else if (
+            !active.background ||
+            error instanceof LibraryKeyError ||
+            error instanceof BrowserChangedError
+          )
+            report(error, task === showLibrary ? 'refresh' : 'reload');
         }
       } finally {
         operation = null;
-        update({ busy: false });
+        if (!active.background) update({ busy: false });
+        if (checkQueued) checkForChanges();
       }
     })();
     return active.done;
@@ -140,6 +154,11 @@ export function openSession(publish: (view: SessionView) => void) {
   function scopedLibrary(raw: Library): Library {
     const saved = sessionLibraries.get(raw);
     if (saved) return saved;
+    const owner = access;
+    async function authorizeChange() {
+      await currentStore().requireCurrent();
+      if (owner !== access || !view.library) throw Error('This library is no longer open.');
+    }
     function showSaved(signal: AbortSignal) {
       signal.throwIfAborted();
       if (access && view.library) update({ library: scopedLibrary(currentLibrary(access)) });
@@ -149,13 +168,14 @@ export function openSession(publish: (view: SessionView) => void) {
       ...raw,
       async submitChange(change, file, signal) {
         const life = AbortSignal.any([signal, lifetime.signal]);
-        const id = await raw.submitChange(change, file, life, () => currentStore().requireCurrent());
+        // Cancel the UI immediately even when a previous read still owns the queue.
+        const id = await waitForSignal(raw.submitChange(change, file, life, authorizeChange), life);
         showSaved(life);
         return id;
       },
       async dismissIssue(id, signal) {
         const life = AbortSignal.any([signal, lifetime.signal]);
-        await raw.dismissIssue(id, life, () => currentStore().requireCurrent());
+        await raw.dismissIssue(id, life, authorizeChange);
         showSaved(life);
       },
     };
@@ -163,70 +183,74 @@ export function openSession(publish: (view: SessionView) => void) {
     return scoped;
   }
 
+  let lastCheck = 0;
+  let checkQueued = false;
+  let openingLibrary = false;
   async function showLibrary(signal: AbortSignal, verified?: Library | null) {
     if (!access) return;
     const store = currentStore();
-    if (!view.library) gate('status', 'Opening your library');
-    update({ message: 'Reading your library…' });
-    const library: Library = verified || (await readLibrary(access, signal));
-    signal.throwIfAborted();
-    if (library.head.sequence !== access.checkpoint.sequence || access.grantFloor) {
-      await store.save({ ...store.state, pin: library.head, floor: null });
-      signal.throwIfAborted();
-      access.checkpoint = library.head;
-      delete access.grantFloor;
+    if (!view.library) {
+      openingLibrary = true;
+      gate('status', 'Opening your library');
     }
-    await store.requireCurrent();
+    if (!operation?.background) update({ message: 'Reading your library…' });
+    lastCheck = Date.now();
+    checkQueued = false;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const library = verified ?? (await readLibrary(access, signal, store.saveCheckpoint));
+        signal.throwIfAborted();
+        if (operation?.background && view.retry !== 'refresh' && scopedLibrary(library) === view.library)
+          return;
+        await store.requireCurrent();
+        break;
+      } catch (error) {
+        // A slower response may predate a newer revision saved in another tab.
+        // Retry once without ever replacing a different browser session.
+        if (attempt || verified || !(error instanceof BrowserChangedError && error.canRefresh)) throw error;
+        signal.throwIfAborted();
+      }
+    }
     signal.throwIfAborted();
+    openingLibrary = false;
+    // A queued edit may have completed during the final session check.
+    const latest = scopedLibrary(currentLibrary(access));
+    if (operation?.background) {
+      update({ library: latest, ...(view.retry === 'refresh' && { message: '', retry: false }) });
+      return;
+    }
     update({
       phase: 'library',
-      library: scopedLibrary(library),
+      library: latest,
       title: '',
       hint: '',
       message: '',
       code: '',
       canForget: true,
-      setupKey: store.state.setupKey || '',
       savedRelay: access.url,
     });
   }
 
   // Keep an open workspace current across tablet publications. Reuse the signed
   // catalog when the tip is unchanged and pause polling while the tab is hidden.
-  let lastCheck = 0;
   function checkForChanges() {
-    if (
-      document.hidden ||
-      operation ||
-      !access ||
-      !view.library ||
-      lifetime.signal.aborted ||
-      Date.now() - lastCheck < 30000
-    )
+    if (document.hidden || operation || !access || lifetime.signal.aborted) return;
+    if (!view.library) {
+      if (checkQueued && openingLibrary && view.phase === 'status' && view.retry) void run(showLibrary);
       return;
-    lastCheck = Date.now();
-    const stop = new AbortController();
-    const signal = AbortSignal.any([stop.signal, lifetime.signal]);
-    const active: Operation = { stop };
-    operation = active;
-    active.done = (async () => {
-      try {
-        const next = await readLibrary(access!, signal);
-        signal.throwIfAborted();
-        if (scopedLibrary(next) !== view.library) await showLibrary(signal, next);
-      } catch (error) {
-        if (!signal.aborted && error instanceof LibraryKeyError) report(error);
-      } finally {
-        if (operation === active) operation = null;
-      }
-    })();
+    }
+    const elapsed = Date.now() - lastCheck;
+    if (!checkQueued && elapsed >= 0 && elapsed < 30_000) return;
+    void run(showLibrary, '', 'poll');
+  }
+  function requestCheck() {
+    if (!access || (!view.library && !openingLibrary) || lifetime.signal.aborted) return;
+    // Retain a single follow-up when the tab is hidden or a read is already running.
+    checkQueued = true;
+    checkForChanges();
   }
   let polling: ReturnType<typeof setInterval> | undefined;
-  async function remember(
-    { identity, grant, access: approved }: VerifiedLogin,
-    signal: AbortSignal,
-    setupKey?: string,
-  ) {
+  async function remember({ identity, grant, access: approved }: VerifiedLogin, signal: AbortSignal) {
     const store = currentStore();
     // Renew only after the replacement decrypts a snapshot on the trusted chain.
     signal.throwIfAborted();
@@ -242,7 +266,6 @@ export function openSession(publish: (view: SessionView) => void) {
       pin: approved.checkpoint,
       floor: approved.grantFloor || null,
     };
-    if (setupKey) next.setupKey = setupKey;
     try {
       await store.save(next, identity);
     } catch (error) {
@@ -279,8 +302,7 @@ export function openSession(publish: (view: SessionView) => void) {
     if (mode && mode !== 'local' && access)
       throw Error('Use a fresh browser to create another saved sign-in.');
     let identity = store.identity,
-      loginHash,
-      setupKey;
+      loginHash;
     if (mode === 'passkey') {
       if (link.mode === 'passkey' && link.loginHash) {
         loginHash = link.loginHash;
@@ -290,11 +312,6 @@ export function openSession(publish: (view: SessionView) => void) {
         loginHash = result.tokenHash;
         link = { ...link, mode, loginHash };
       }
-    } else if (mode === 'portable') {
-      const result = await portableIdentity(link.seed);
-      identity = result.identity;
-      loginHash = result.tokenHash;
-      link = { ...link, mode, seed: result.seed };
     } else {
       link = { ...link, mode: 'local' };
     }
@@ -317,17 +334,7 @@ export function openSession(publish: (view: SessionView) => void) {
     const approved: Access = await renewAccess(await openGrant(identity, grant, link.vault), access, signal);
     if (relayURL(approved.url) !== link.url)
       throw Error('The signed approval names a different storage server.');
-    if (mode === 'portable') {
-      if (!link.seed) throw Error('The saved pairing link is missing its sign-in key.');
-      setupKey = await encodeLoginKey({
-        url: link.url,
-        vault: link.vault,
-        seed: link.seed,
-        sequence: approved.checkpoint.sequence,
-        headID: await verifyHead(approved.checkpoint, link.vault),
-      });
-    }
-    await remember({ identity, grant, access: approved }, signal, setupKey);
+    await remember({ identity, grant, access: approved }, signal);
   }
 
   async function openStore(signal: AbortSignal): Promise<BrowserStore> {
@@ -384,8 +391,6 @@ export function openSession(publish: (view: SessionView) => void) {
         let session: VerifiedLogin;
         if (credential) {
           session = await signInPasskey(credential, url, previous, store.identity.pub, signal);
-        } else if (method === 'portable') {
-          session = await signIn(url, password.trim(), previous, store.identity.pub, signal);
         } else {
           const { signInWithUsername } = await import('./phrase');
           session = await signInWithUsername(url, username, password, previous, signal);
@@ -393,7 +398,7 @@ export function openSession(publish: (view: SessionView) => void) {
         await remember(session, signal);
       },
       'Signing in…',
-      true,
+      'login',
     );
   }
 
@@ -426,7 +431,7 @@ export function openSession(publish: (view: SessionView) => void) {
           phase: 'status',
           title: 'Sign-out incomplete',
           hint: 'Reload this page and try signing out again.',
-          retry: true,
+          retry: 'reload',
         });
         document.body.hidden = false;
       }
@@ -437,7 +442,7 @@ export function openSession(publish: (view: SessionView) => void) {
     report,
     forget,
     authenticate,
-    setMessage: (message: string) => update({ message }),
+    setMessage: (message: string) => update({ message, retry: false }),
     requireCurrent: async () => {
       lifetime.signal.throwIfAborted();
       await currentStore().requireCurrent();
@@ -463,29 +468,19 @@ export function openSession(publish: (view: SessionView) => void) {
         await resume(signal);
       });
     },
-    finishSetup: () =>
-      run(async (signal) => {
-        const store = currentStore();
-        const { setupKey: _setupKey, ...rest } = store.state;
-        await store.save(rest);
-        signal.throwIfAborted();
-        update({ setupKey: '' });
-      }),
     start(launch: LaunchLink) {
       ({ invite, bookmark } = launch);
       channel = typeof BroadcastChannel === 'function' ? new BroadcastChannel('rmcsv-reader') : null;
       document.addEventListener('visibilitychange', checkForChanges);
       window.addEventListener('focus', checkForChanges);
+      window.addEventListener('online', requestCheck);
       polling = setInterval(checkForChanges, 60000);
       window.addEventListener('pagehide', freeze);
       window.addEventListener('pageshow', onShow);
       if (channel)
         channel.onmessage = (event) => {
           if (event.data === 'forgotten') reload();
-          if (event.data === 'library-changed') {
-            lastCheck = 0;
-            checkForChanges();
-          }
+          if (event.data === 'library-changed') requestCheck();
         };
       run(async (signal) => {
         const configuredRelay = await defaultRelay(signal);
@@ -502,6 +497,7 @@ export function openSession(publish: (view: SessionView) => void) {
       clearInterval(polling);
       document.removeEventListener('visibilitychange', checkForChanges);
       window.removeEventListener('focus', checkForChanges);
+      window.removeEventListener('online', requestCheck);
       window.removeEventListener('pagehide', freeze);
       window.removeEventListener('pageshow', onShow);
     },

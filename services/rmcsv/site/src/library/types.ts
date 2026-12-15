@@ -2,6 +2,11 @@ import type { SignedHead } from '../protocol/types';
 
 export type { SignedHead } from '../protocol/types';
 
+export type SaveCheckpoint = (
+  head: SignedHead,
+  verifyAncestor: (earlier: SignedHead) => Promise<void>,
+) => Promise<void>;
+
 export interface LibraryDocument {
   id: string;
   title: string;
@@ -12,6 +17,7 @@ export interface LibraryDocument {
   lastOpenedPage?: number;
   pinned: boolean;
   trash: boolean;
+  inheritedTrash: boolean;
 }
 
 // The existing download API uses false for a native archive, true for the original PDF.

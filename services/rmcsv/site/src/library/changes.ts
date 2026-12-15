@@ -1,4 +1,5 @@
 import { base64 } from '../lib/base64';
+import { waitForSignal } from '../lib/waitForSignal';
 import type { Access } from '../protocol/types';
 import { isRecord } from '../protocol/types';
 import { fetchRelay, hex, parseJSON, readBytes, relayURL } from '../protocol/transport';
@@ -242,7 +243,9 @@ export async function sendChange(
     });
   const saved = { id, change, base, created, dependsOn };
   let uncertain = false;
+  let retryDelay = 1000;
   for (let attempt = 0; attempt < 2; attempt++) {
+    if (attempt) await waitForSignal(new Promise<void>((resolve) => setTimeout(resolve, retryDelay)), signal);
     await requireCurrent();
     signal.throwIfAborted();
     let response: Response;
@@ -258,6 +261,11 @@ export async function sendChange(
     if (response.status === 204) return saved;
     if (response.status >= 500) {
       uncertain = true;
+      // The relay returns 503 while all upload slots are busy. Retrying the
+      // same ciphertext immediately would usually hit the same busy slot.
+      const seconds = Number(response.headers.get('Retry-After'));
+      if (seconds > 10) break;
+      if (seconds > 0) retryDelay = seconds * 1000;
       continue;
     }
     if (uncertain) break;

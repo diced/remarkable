@@ -27,6 +27,7 @@ type proposalEntry struct {
 	Preview  []byte `json:"preview,omitempty"`
 	Conflict bool   `json:"conflict,omitempty"`
 	mtime    time.Time
+	size     int64
 }
 
 func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, proposalID, action, token string) {
@@ -318,7 +319,7 @@ func proposalIndex(dir, infoDir string) ([]proposalEntry, error) {
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, err
 		}
-		result = append(result, proposalEntry{file.Name(), preview, err == nil, info.ModTime()})
+		result = append(result, proposalEntry{ID: file.Name(), Preview: preview, Conflict: err == nil, mtime: info.ModTime(), size: info.Size()})
 	}
 	sort.Slice(result, func(i, j int) bool {
 		if result[i].mtime.Equal(result[j].mtime) {
@@ -390,6 +391,7 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 }
 
 func (s *Store) wakeTablet(id string) {
+	s.changedLocked(id, "proposals")
 	if wait, ok := s.proposalWake.LoadAndDelete(id); ok {
 		close(wait.(chan struct{}))
 	}

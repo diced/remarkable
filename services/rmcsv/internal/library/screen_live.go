@@ -115,7 +115,10 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 	}()
 	key := ed25519.NewKeyFromSeed(o.SigningSeed)
 	defer clear(key)
-	pulse := time.NewTicker(8 * time.Second)
+	// Leave clock skew and network jitter room inside the signed packet lifetime.
+	// Active screen updates already serve as heartbeats.
+	const heartbeat = wire.ScreenLifetime / 4
+	pulse := time.NewTimer(heartbeat)
 	defer pulse.Stop()
 	for sequence := uint64(1); ; sequence++ {
 		var msg []byte
@@ -143,5 +146,6 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 		if err := peer.WriteMessage(websocket.BinaryMessage, packet); err != nil {
 			return err
 		}
+		pulse.Reset(heartbeat)
 	}
 }

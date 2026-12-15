@@ -43,7 +43,7 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 	if len(fresh) == 0 {
 		return nil
 	}
-	files, err := library.NativeFiles(ctx, o)
+	draft, err := library.NativeDraft(ctx, o)
 	if err != nil {
 		return err
 	}
@@ -60,7 +60,7 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 	bases := map[string]map[string]string{}
 	var receipts []nativeOffer
 	for _, id := range fresh {
-		receipt, err := b.stageWebsite(ctx, o, dir, id, files, known, bases)
+		receipt, err := b.stageWebsite(ctx, o, dir, id, draft, known, bases)
 		if errors.Is(err, library.ErrInvalidProposal) {
 			if err = library.ConflictProposal(ctx, o, id); err != nil {
 				return err
@@ -76,15 +76,16 @@ func (b *nativeBackend) refreshNative(ctx context.Context, o *vault.Owner, st *n
 	if len(receipts) == 0 {
 		return nil
 	}
-	hash, err := b.encodeGraph(ctx, files)
+	hash, err := b.encodeGraph(ctx, draft.Files)
 	if err != nil {
 		return err
 	}
 	return b.commitNative(ctx, o, st, hash, receipts)
 }
 
-func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, id string, files map[string]library.NativeObject, offered map[string]nativeOffer, bases map[string]map[string]string) (nativeOffer, error) {
+func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, id string, draft *library.NativeChanges, offered map[string]nativeOffer, bases map[string]map[string]string) (nativeOffer, error) {
 	var r nativeOffer
+	files := draft.Files
 	plain, err := library.ReadProposal(ctx, o, id)
 	if err != nil {
 		return r, err
@@ -153,6 +154,8 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, i
 			return r, library.ErrInvalidProposal
 		}
 	}
-	maps.Copy(files, refs)
+	if err := draft.Merge(refs); err != nil {
+		return r, err
+	}
 	return nativeOffer{ID: id, Document: doc, Metadata: refs[target].Hash}, nil
 }

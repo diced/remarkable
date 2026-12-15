@@ -12,11 +12,36 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
+	"time"
 )
 
 const ALPN = "rmuc-v2"
 const controlLimit = 1024
+
+// Silence is normal between copies. Let TCP detect a lost route without
+// polling the tablet or timing out a healthy, idle clipboard.
+func KeepAlive() net.KeepAliveConfig {
+	return net.KeepAliveConfig{
+		Enable: true, Idle: 30 * time.Second, Interval: 5 * time.Second, Count: 3,
+	}
+}
+
+// SyncWriter bounds a stalled chunk, allowing large items to take longer
+// while the other end is still making progress.
+type SyncWriter struct{ Conn net.Conn }
+
+func (w SyncWriter) Write(p []byte) (int, error) {
+	if err := w.Conn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+		return 0, err
+	}
+	n, err := w.Conn.Write(p)
+	if err == nil {
+		err = w.Conn.SetWriteDeadline(time.Time{})
+	}
+	return n, err
+}
 
 func Pin(der []byte) string {
 	hash := sha256.Sum256(der)

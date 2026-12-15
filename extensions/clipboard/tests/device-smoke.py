@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Isolated real-tablet test. Uses fresh TLS identities, an offscreen process, and a private home directory."""
+import sys
 import argparse
 import base64
 import hashlib
@@ -121,10 +122,13 @@ Window {
         remote(f"umask 077; tar -xzf - -C {path}",archive.getvalue())
         with tempfile.TemporaryDirectory() as temp:
             d=Path(temp)
-            helper=d/"rmuc-link"
+            helper=d/"rmcsv-link"
             state=d/"desktop"
             address=a.address or a.host.rsplit("@",1)[-1]
-            sp.run(["go","build","-o",helper,"./cmd/rmuc-link"],cwd=root,check=True)
+            if sys.platform == "darwin":
+                sp.run(["sh", root.parents[1]/"apps/rmcsv-native/scripts/build-macos-link.sh", helper],check=True)
+            else:
+                sp.run(["go","build","-o",helper,"./cmd/rmcsv-link"],cwd=root,check=True)
             def client(op, directory, fingerprint=None):
                 command=[helper,op,"--state",directory,"--host",address,"--port",str(a.port)]
                 if fingerprint is not None:
@@ -183,17 +187,18 @@ Window {
             wrong_pin=("0" if pin[0]!="0" else "1")+pin[1:]
             assert sp.run(client("sync",state,wrong_pin),input=b"",capture_output=True,timeout=18).returncode!=0
             if a.appkit:
+                swift=root.parents[1]/"apps/rmcsv-native/macos/Clipboard"
+                sources=[swift/"Clipboard.swift",swift/"Pairing.swift",swift/"Connection.swift"]
                 binary=d/"MacHardware"
-                sp.run(["swiftc",root/"mac/Sources/Clipboard.swift",root/"mac/Sources/Pairing.swift",
-                        root/"mac/Sources/Connection.swift",root/"tests/MacHardware.swift","-o",binary],check=True)
+                sp.run(["swiftc",*sources,root/"tests/MacHardware.swift","-o",binary],check=True)
                 sp.run([binary,state,address,str(a.port),pin],check=True,timeout=50)
                 until(marks,lambda b:b.strip()==b"PAUSE_OK")
                 if probe.wait(timeout=5)!=0: raise RuntimeError("Offscreen Qt did not exit cleanly")
                 second, second_marks=start_probe()
                 until(second_marks,lambda b:b.strip()==b"READY")
                 scheduler=d/"MacScheduler"
-                sp.run(["swiftc",root/"mac/Sources/Clipboard.swift",root/"mac/Sources/Pairing.swift",
-                        root/"mac/Sources/Connection.swift",root/"mac/Sources/App.swift",root/"tests/MacScheduler.swift","-o",scheduler],check=True)
+                sp.run(["swiftc", *sorted(swift.glob("*.swift")), root/"tests/MacScheduler.swift",
+                        "-o", scheduler], check=True)
                 app=sp.Popen([scheduler,state,address,str(a.port),pin],stdout=sp.PIPE)
                 processes.append(app)
                 stages=reader(app.stdout)
@@ -203,14 +208,14 @@ Window {
                 until(stages,lambda b:b.strip()==b"EXPIRED",22)
                 start_service()
                 until(stages,lambda b:b.strip()==b"PASS",55)
-                if app.wait(timeout=5)!=0: raise RuntimeError("Menu delegate test failed")
+                if app.wait(timeout=5)!=0: raise RuntimeError("Clipboard controller test failed")
                 # Unpair while authenticated. The existing transport must close.
                 c=sp.Popen(client("sync",state,pin),stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL)
                 processes.append(c)
                 until(reader(c.stdout),lambda b:json.loads(b).get("op")=="state")
                 sp.run(client("unpair",state,pin),timeout=18,check=True)
                 c.wait(timeout=3)
-                print("PASS: bounded Qt retries, live pairing and revocation, menu automatic copy, offline expiry, service restart and Mac wake recovery.")
+                print("PASS: bounded Qt retries, live pairing and revocation, automatic copy, offline expiry, service restart and Mac wake recovery.")
                 return
             c=sp.Popen(client("sync",state,pin),stdin=sp.PIPE,stdout=sp.PIPE,stderr=sp.DEVNULL)
             processes.append(c);msg=reader(c.stdout)

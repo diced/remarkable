@@ -17,8 +17,11 @@
   overflow: hidden;
   container-type: size;
   background: var(--accent);
-  cursor: zoom-in;
+  cursor: default;
   outline-offset: -2px;
+}
+.screen-stage[tabindex='0'] {
+  cursor: zoom-in;
 }
 .screen-stage[data-sideways] {
   --fit-width: 100cqh;

@@ -5,8 +5,10 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"io"
+	"path"
 
 	"rmcsv/internal/vault"
 	"rmcsv/internal/wire"
@@ -22,6 +24,22 @@ type NativeObject struct {
 }
 
 func NativeFiles(ctx context.Context, o *vault.Owner) (map[string]NativeObject, error) {
+	draft, err := NativeDraft(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	return draft.Files, nil
+}
+
+// NativeChanges tracks the current snapshot plus accepted website edits.
+// Charge each proposal before merging it so one oversized upload cannot
+// prevent unrelated edits from reaching the tablet.
+type NativeChanges struct {
+	Files        map[string]NativeObject
+	count, bytes int
+}
+
+func NativeDraft(ctx context.Context, o *vault.Owner) (*NativeChanges, error) {
 	if err := CheckPublishCheckpoint(ctx, o); err != nil {
 		return nil, err
 	}
@@ -35,7 +53,40 @@ func NativeFiles(ctx context.Context, o *vault.Owner) (map[string]NativeObject, 
 			result[e.Path] = NativeObject{e.Hash, e.Size, e.Chunks, m.Epoch}
 		}
 	}
-	return result, nil
+	return &NativeChanges{Files: result, count: len(m.Entries), bytes: m.encodedSize}, nil
+}
+
+func (d *NativeChanges) Merge(refs map[string]NativeObject) error {
+	count, size := d.count, d.bytes
+	dirs := make(map[string]bool)
+	for name, ref := range refs {
+		if old, ok := d.Files[name]; ok {
+			count--
+			size -= encodedEntrySize(name, old)
+		}
+		count++
+		size += encodedEntrySize(name, ref)
+		// Website edits replace top-level metadata or create a fresh UUID.
+		// All directories under a new UUID are new to this snapshot.
+		for dir := path.Dir(name); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+			dirs[dir] = true
+			count++
+			size += encodedEntrySize(dir, NativeObject{})
+		}
+		if count > maxSnapshotEntries || size > vault.MaxPlaintext {
+			return ErrInvalidProposal
+		}
+	}
+	for name, ref := range refs {
+		d.Files[name] = ref
+	}
+	d.count, d.bytes = count, size
+	return nil
+}
+
+func encodedEntrySize(name string, ref NativeObject) int {
+	raw, _ := json.Marshal(entry{Path: name, Dir: ref.Hash == "", Hash: ref.Hash, Size: ref.Size, Chunks: ref.Chunks})
+	return len(raw) + 1 // include the comma between entries
 }
 
 // Native PUT completes only after each chunk has been uploaded and read back.

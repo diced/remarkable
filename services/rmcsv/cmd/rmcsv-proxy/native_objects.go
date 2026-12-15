@@ -19,6 +19,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode"
 
 	"rmcsv/internal/endpoint"
@@ -36,6 +37,8 @@ var nativeCRC = crc32.MakeTable(crc32.Castagnoli)
 type nativeBackend struct {
 	state, dir, source string
 	roots              sync.Mutex
+	rootBackoff        error     // guarded by roots
+	rootRetryAt        time.Time // guarded by roots
 	uploads            chan struct{}
 	indexes            nativeIndexCache
 }
@@ -336,6 +339,9 @@ func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claim
 		if err = library.FetchNativeObject(ctx, &owner, old, io.Discard); err != nil {
 			return "", err
 		}
+		if uploadedIndex != nil {
+			b.indexes.save(id, sha, uploadedIndex)
+		}
 		return actual, nil
 	}
 	if !errors.Is(err, os.ErrNotExist) {
@@ -344,7 +350,11 @@ func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claim
 	ref, err := library.StoreNativeObject(ctx, &owner, io.NewSectionReader(f, 0, length))
 	if err == nil {
 		err = b.remember(id, ref)
-		if errors.Is(err, nativesync.ErrConflict) && sha != id {
+		if err == nil && uploadedIndex != nil {
+			// The upload was read back and the logical index already parsed.
+			// The following root commit can reuse that exact representation.
+			b.indexes.save(id, sha, uploadedIndex)
+		} else if errors.Is(err, nativesync.ErrConflict) && sha != id {
 			// Another upload may have installed its representation first.
 			err = b.verifyAlternateIndex(ctx, id, uploadedIndex)
 		}

@@ -55,13 +55,15 @@ AFFECT /qml/device/view/documentview/TextSelectionMenu.qml
                     visible: !!rmucText.item && (rmucText.item.link.kind === "png"
                              ? !!root.rmucScene && root.rmucScene.rmucCanPasteImage : rmucText.item.link.kind.length > 0)
                     onClicked: {
+                        if (!rmucText.item || !controller) return;
                         const link = rmucText.item.link;
                         if (link.kind === "png") {
-                            if (!root.rmucScene || !root.rmucScene.rmucPasteImage(link, controller ? controller.textCursorPosition : undefined)) return;
+                            if (!root.rmucScene || !root.rmucScene.rmucPasteImage(link, controller.textCursorPosition)) return;
                         } else if (link.incomingText.length) {
-                            if (Clipboard.textString() !== link.incomingText)
+                            if (Clipboard.lastCopiedType !== Clipboard.Text || Clipboard.textString() !== link.incomingText)
                                 Clipboard.setTextFromString(link.incomingText);
                             controller.pasteClipboardContent(Clipboard.text, SceneController.KeepStyle);
+                            controller.clearSelectedText();
                         }
                         root.close();
                     }
@@ -161,6 +163,10 @@ AFFECT /qml/device/view/documentview/DeviceSceneView.qml
             signal rmucPasteNotice(string message)
             signal rmucSelectForImagePaste()
             function rmucPasteImage(link, scenePosition) {
+                if (!link || link.kind !== "png") {
+                    root.rmucPasteNotice(qsTr("Image no longer available. Send it again from your PC."));
+                    return false;
+                }
                 if (!root.rmucCanPasteImage) {
                     root.rmucPasteNotice(qsTr("Open a notebook or PDF page to paste the image"));
                     return false;
@@ -239,6 +245,8 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
     TRAVERSE FocusScope#root
         LOCATE AFTER ALL
         INSERT {
+            readonly property real rmucNotificationInset: notificationBar.visible
+                ? notificationBar.height + notificationBar.anchors.bottomMargin : 0
             function rmucOpenQuickSettings() {
                 if (root.visible && root.documentLoaded && !root.subdialogOpen && !root.fullscreenSubDialogOpen)
                     root.windowNavigator.open("settings/window/quicksettings");
@@ -259,21 +267,37 @@ AFFECT /qml/device/view/documentview/DocumentView.qml
                 source: "file:///home/root/.local/share/rmuc/Access.qml"
                 readonly property var link: item ? item.link : null
                 property bool hasCapture: false
+                property string lastOffer: ""
                 Connections {
                     target: Clipboard
-                    function onItemsChanged() { rmucDocument.hasCapture = false; }
-                    function onTextChanged() { rmucDocument.hasCapture = false; }
+                    function onItemsChanged() {
+                        rmucDocument.hasCapture = false;
+                        if (Clipboard.hasItems && rmucDocument.link) rmucDocument.link.preferNotebookClipboard();
+                    }
+                    function onTextChanged() {
+                        rmucDocument.hasCapture = false;
+                        if (Clipboard.hasText && rmucDocument.link) rmucDocument.link.preferNotebookClipboard();
+                    }
                 }
-                readonly property string imageID: link && link.kind === "png" && root.visible && sceneView.rmucCanPasteImage ? link.incomingID : ""
-                onImageIDChanged: {
+                readonly property string imageID: link && link.imageForShortcut &&
+                                                  root.visible && sceneView.rmucCanPasteImage ? link.incomingID : ""
+                onImageIDChanged: Qt.callLater(rmucDocument.updateOffer)
+                function updateOffer() {
                     const offeredID = rmucDocument.imageID;
-                    if (!offeredID) return;
+                    if (!offeredID) {
+                        if (notificationBar.notification && notificationBar.notification.rmucOffer)
+                            messageTimer.stop();
+                        return;
+                    }
+                    if (lastOffer === offeredID) return;
+                    lastOffer = offeredID;
                     root.showNotification({
+                        rmucOffer: offeredID,
                         message: qsTr("Image received from PC"),
                         action: qsTr("Paste from PC"),
                         onClicked: () => {
                             const link = rmucDocument.link;
-                            if (!link || link.incomingID !== offeredID || link.kind !== "png") {
+                            if (!link || link.incomingID !== offeredID || !link.imageForShortcut) {
                                 root.showNotification({message: qsTr("Image no longer available. Send it again from your PC.")});
                                 return false;
                             }

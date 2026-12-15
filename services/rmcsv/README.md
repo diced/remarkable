@@ -77,6 +77,14 @@ To check two-way sync, make a small edit with the tablet on Wi-Fi. After it sync
 
 Screen Share uses the tablet’s native pen and display updates. The website shows **Live · WebRTC** when it connects to the tablet over WebRTC. If that connection fails, **Live · encrypted relay** forwards the same updates through the rmcsv server. Both paths are end-to-end encrypted. You can optionally set `ICE_SERVERS` to a JSON array of STUN/TURN servers for WebRTC.
 
+## Mac and Windows
+
+Update the server before the [desktop app](../../apps/rmcsv-native/README.md). Keep the existing v2 volume, URL and accounts. These features need no tablet update.
+
+- **Live updates** follow new revisions and pending edits. Allow requests to wait 50 seconds through the reverse proxy.
+- **Handwriting sync** is opt-in. Computers recognize pages and encrypt results locally. The server stores opaque document handles, version tags and padded records. It can observe transfer sizes and timing. The shared cache allows 1 GiB per library, 16,384 records and 32 MiB per record.
+- **Storage** counts encrypted objects, signed revisions, queued changes, previews and synced handwriting. Totals exclude credentials, staging files and filesystem overhead.
+
 ## Backups and recovery
 
 Back up the server’s `vault-v2` volume. On the tablet, create a recovery kit after your first backup and each key rotation. Store the secret separately from the encrypted bundle.

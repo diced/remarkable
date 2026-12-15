@@ -6,6 +6,7 @@ root=$(pwd)
 scratch=$(mktemp -d)
 cd "$scratch"
 mkdir -p ui/native /home/root/xovi/extensions.d
+mkdir -m 700 /run/rmuc
 cp "$root"/tablet/ui/*.qml ui/
 cp "$root/tablet/native/qmldir" ui/native/
 cc -O2 -shared -fPIC "$root/tests/screenshot-framebuffer.c" -o /home/root/xovi/extensions.d/framebuffer-spy.so

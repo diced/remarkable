@@ -145,7 +145,7 @@ func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[str
 		return nil, err
 	}
 	if m.Epoch != o.Epoch {
-		return nil, errors.New("publish the new encryption period before applying changes")
+		return nil, fmt.Errorf("%w: proposal predates the current encryption period", ErrInvalidProposal)
 	}
 	hashes := make(map[string]string)
 	for _, entry := range m.Entries {

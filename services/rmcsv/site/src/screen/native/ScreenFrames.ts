@@ -103,6 +103,9 @@ export class ScreenFrames {
     const worker = (this.worker ??= new Worker(new URL('./screen-frame.worker.ts', import.meta.url), {
       type: 'module',
     }));
+    // A suspended or crashed worker may never send an error. In relay mode a
+    // pending decode also blocks the stream reader, including its next heartbeat.
+    const timeout = setTimeout(() => this.pending?.(new Error('Screen decoder stalled.')), 8000);
     const reply = await new Promise<DecodeReply>((resolve, reject) => {
       this.pending = reject;
       worker.onmessage = (event: MessageEvent<DecodeReply>) => resolve(event.data);
@@ -112,8 +115,10 @@ export class ScreenFrames {
         frame.buffer,
       ]);
     }).finally(() => {
+      clearTimeout(timeout);
       this.pending = undefined;
     });
+    if (worker !== this.worker) return;
     if ('error' in reply) throw new Error(reply.error);
     this.resize(reply.width, reply.height);
     for (const tile of reply.tiles)
@@ -126,6 +131,7 @@ export class ScreenFrames {
 
   dispose() {
     this.worker?.terminate();
+    this.worker = undefined;
     this.pending?.(new Error('Screen sharing stopped.'));
     this.frame = undefined;
     this.header = undefined;

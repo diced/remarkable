@@ -21,6 +21,7 @@ RESOURCES = {
     TOOLBAR + "SecondaryPenMenu.qml": 20022223,
     TOOLBAR + "PenTool.qml": 20037892,
     TOOLBAR + "WritingTool.qml": 20047891,
+    TOOLBAR + "ShareMenu.qml": 20026596,
     DOC + "DeviceSceneView.qml": 16575573,
     DOC + "DocumentView.qml": 16607150,
     DOC + "TextSelectionMenu.qml": 16627110,
@@ -59,7 +60,7 @@ def verify(out):
     assert "savedToolsEntries" in toolbar and "SavedPen.qml" in toolbar and "savedSlotLoader" in toolbar
     assert "saveWritingTool" not in writing
     assert writing.count('objectName: "removeSavedWritingTool"') == 2
-    assert toolbar.count('"addWritingTool"') == 1
+    assert "addWritingTool" not in toolbar
     assert re.search(r"(?m)^WritingTool\s*\{", (ROOT / "tablet/ui/SavedPen.qml").read_text())
     assert "documentViewTools.activePen." not in scene
     for suffix in ("tool", "color", "colorCode", "thickness", "snapHighlighterToText"):

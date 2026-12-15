@@ -3,6 +3,7 @@
 #include <QObject>
 #include <QVariantList>
 #include <QVariantMap>
+#include <functional>
 
 // Each QML engine has its own singleton wrapper over this shared slot list.
 class PresetStore final : public QObject {
@@ -10,18 +11,24 @@ class PresetStore final : public QObject {
 public:
     static constexpr int capacity = 5;
     explicit PresetStore(QString path, QObject *parent = nullptr);
-    const QVariantList &entries() const { return tools; }
+    QVariantList entries() const { return state.tools.mid(0, state.visibleCount); }
+    int visibleCount() const { return state.visibleCount; }
+    bool setVisibleCount(int count);
+    bool initializeSlots(const QVariantMap &pen);
     QString add(const QVariantMap &pen);
     bool update(const QString &id, const QVariantMap &changes);
     bool remove(const QString &id);
 signals:
     void entriesChanged();
 private:
-    enum class Action { Add, Update, Remove };
-    bool read(QVariantList &result) const;
-    QString change(Action action, const QString &id, QVariantMap input);
-    void publish(QVariantList items);
+    struct State {
+        QVariantList tools;
+        int visibleCount = 0;
+    };
+    bool read(State &result) const;
+    bool change(const std::function<bool(State &)> &edit);
+    void publish(State items);
 
     QString filePath;
-    QVariantList tools;
+    State state;
 };

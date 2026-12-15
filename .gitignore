@@ -7,8 +7,6 @@ __pycache__/
 *.pyc
 node_modules/
 .pnpm-store/
-/extensions/clipboard/windows/bin/
-/extensions/clipboard/windows/obj/
 
 # Local configuration, credentials and device exports
 .env

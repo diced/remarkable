@@ -1,10 +1,8 @@
 #!/usr/bin/env python3
 """Press the real Quick Settings tile, compare the captured pixels, and check the receipt."""
 import argparse
-import hashlib
 import queue
 import re
-import shlex
 import sys
 import subprocess as sp
 import tempfile
@@ -17,7 +15,6 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--host", default="root@remarkable")
 parser.add_argument("--address", default="", help="Override the saved LAN or Tailscale address")
 parser.add_argument("--pin", default="", help="Full tablet fingerprint when multiple tablets are paired")
-parser.add_argument("--discard-test-capture", action="store_true", help="Remove the single verified screenshot created by this test")
 parser.add_argument("--notebook", action="store_true", help="Exercise the notebook gesture, opening Quick sheets from My files when needed")
 args = parser.parse_args()
 shared = ROOT.parents[1] / "tools/tablet-ui"
@@ -59,24 +56,19 @@ def screenshot_button(png, checker=None):
     return None
 
 def run(temp, stage):
-    app = Path.home()/"Applications/RMClipboard.app"
-    if not app.is_dir():
-        app = Path("/Applications/RMClipboard.app")
-    helper = app/"Contents/MacOS/rmuc-link"
-    if not helper.is_file():
-        raise RuntimeError("Install the TLS version of RMClipboard.app and pair the tablet before running this fixture")
-    (temp/"rmuc-link").symlink_to(helper)
+    swift = ROOT.parents[1]/"apps/rmcsv-native/macos/Clipboard"
+    sp.run(["go", "build", "-mod=readonly", "-o", temp/"rmcsv-link", "./cmd/rmcsv-link"], cwd=ROOT, check=True)
     checker = temp/"screen-check"
     peerbin = temp/"peer"
     sp.run(["swiftc", shared/"ScreenCheck.swift", "-o", checker], check=True)
-    sp.run(["swiftc", ROOT/"mac/Sources/Clipboard.swift", ROOT/"mac/Sources/Connection.swift",
-            ROOT/"mac/Sources/Pairing.swift", ROOT/"tests/ScreenshotPeer.swift", "-o", peerbin], check=True)
+    sp.run(["swiftc", swift/"Clipboard.swift", swift/"Connection.swift",
+            swift/"Pairing.swift", ROOT/"tests/ScreenshotPeer.swift", "-o", peerbin], check=True)
     def snapshot(name):
         return tablet.snapshot(stage, temp, name)
     def find(label, png):
         return find_label(checker, label, png)
     def files():
-        return set(text("find /home/root/screenshots -maxdepth 1 -type f -name '*-pc-*.png'").splitlines())
+        return set(text("if [ -d /home/root/screenshots ]; then find /home/root/screenshots -print; fi").splitlines())
     before=snapshot("underlying")
     if screenshot_button(before, checker):
         touch([(700,90)])
@@ -117,10 +109,10 @@ def run(temp, stage):
         sp.run([checker,"controls",panel],check=True)
         print("Underlying and post-gesture PNGs identical:", before.read_bytes()==panel.read_bytes(),flush=True)
         raise RuntimeError("Could not locate the Send to PC tile after the native gesture")
-    sp.run(["pkill","-TERM","-f","^"+str(app)+"/Contents/MacOS/RMClipboard$"],check=False)
     peer=None
     try:
-        peer=sp.Popen([peerbin,args.address,args.pin],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
+        copied=temp/"copied.png"
+        peer=sp.Popen([peerbin,args.address,args.pin,copied],stdin=sp.PIPE,stdout=sp.PIPE,text=True)
         events=queue.Queue()
         def collect():
             for line in peer.stdout: events.put(line.strip())
@@ -139,34 +131,26 @@ def run(temp, stage):
         peer.stdin.write("arm\n");peer.stdin.flush()
         wait("ARMED",3)
         touch([button])
-        received=wait("PNG ",12).split()
+        wait("PNG",12)
         time.sleep(.2)
         toast=snapshot("receipt")
-        paths=files()-prior
-        if len(paths)!=1: raise RuntimeError("Expected exactly one saved screenshot")
-        path=paths.pop()
-        if not re.fullmatch(r"/home/root/screenshots/[A-Za-z0-9_.-]+\.png",path): raise RuntimeError("Unexpected screenshot path")
-        png=remote("cat "+shlex.quote(path))
-        if hashlib.sha256(png).hexdigest()!=received[3]: raise RuntimeError("Tablet PNG and Mac pasteboard differ")
-        if args.discard_test_capture:
-            # Only the newly created file, already matched to our private receiver, qualifies.
-            remote("rm -f " + shlex.quote(path))
-        saved=temp/"copied.png"
-        saved.write_bytes(png)
-        sp.run([checker,"compare",before,panel,saved],check=True)
+        if files()!=prior: raise RuntimeError("Send to PC changed the tablet screenshots folder")
+        sp.run([checker,"compare",before,panel,copied],check=True)
         footer=temp/"receipt-footer.png"
         sp.run(["magick",toast,"-gravity","South","-crop","1404x650+0+0","+repage",footer],check=True)
         if not find("copied to PC",footer) and not find("copied to PC",toast):
             raise RuntimeError("Missing visible screenshot confirmation")
-        print("PASS: native screenshot tile, closed panel, identical tablet and Mac PNG, visible confirmation.")
+        print("PASS: native screenshot tile, closed panel, Mac pasteboard PNG, no tablet file, visible confirmation.")
     finally:
         if peer is not None and peer.poll() is None:
             peer.stdin.write("end\n");peer.stdin.flush()
             try:peer.wait(timeout=5)
             except sp.TimeoutExpired:peer.terminate();peer.wait()
-        sp.run(["open", app], check=True)
 
 if __name__=="__main__":
+    # The paired connection must be free. Never terminate an open document session.
+    if sp.run(["pgrep", "-x", "rmcsv-link"], stdout=sp.DEVNULL).returncode != 1:
+        raise SystemExit("Turn off Universal Clipboard in rmcsv before running the screenshot fixture.")
     stage=text("umask 077; mktemp -d /run/rmuc-screen-test.XXXXXX")
     if not re.fullmatch(r"/run/rmuc-screen-test\.[A-Za-z0-9]+",stage): raise RuntimeError("Unexpected fixture path")
     try:

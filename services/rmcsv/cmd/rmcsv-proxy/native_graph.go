@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -150,11 +151,15 @@ func (b *nativeBackend) stageRefs(ctx context.Context, owner *vault.Owner, dir s
 		if _, ok := nativePath(name); !ok {
 			return nil // A native archive may include tablet-private cache files.
 		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
 		f, err := os.Open(p)
 		if err != nil {
 			return err
 		}
-		ref, err := library.StoreNativeObject(ctx, owner, f)
+		ref, err := library.StoreNativeObject(ctx, owner, io.NewSectionReader(f, 0, info.Size()))
 		err = errors.Join(err, f.Close())
 		if err != nil {
 			return err

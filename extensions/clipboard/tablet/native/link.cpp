@@ -54,32 +54,29 @@ bool sensitive(const QMimeData *mime) {
 Link::Link(QObject *parent) : QObject(parent) {
     reconnect.setSingleShot(true);
     expiry.setSingleShot(true);
+    expiry.setTimerType(Qt::PreciseTimer);
     confirmation.setSingleShot(true);
     confirmation.setTimerType(Qt::PreciseTimer);
-    connect(&confirmation, &QTimer::timeout, this, [this] {
-        if (pendingID.isEmpty()) return;
-        // An offline PC can still receive the item after the ten-second notice.
-        // Keep listening for its acknowledgment until this particular item expires.
-        const auto remaining = pendingUntil * 1000 - QDateTime::currentMSecsSinceEpoch();
-        if (remaining <= 0) { pendingID.clear(); return; }
-        report(pendingScreenshot ? tr("Screenshot saved. Waiting for confirmation.") : tr("Waiting for copy confirmation."));
-        confirmation.start(int(qMin<qint64>(remaining, 3600000)));
-    });
+    connect(&confirmation, &QTimer::timeout, this, &Link::checkConfirmation);
     screenshotPoll.setInterval(180);
     connect(&screenshotPoll, &QTimer::timeout, this, &Link::collectScreenshot);
     connect(&reconnect, &QTimer::timeout, this, &Link::connectLocal);
-    connect(&expiry, &QTimer::timeout, this, &Link::forget);
+    connect(&expiry, &QTimer::timeout, this, &Link::updateExpiry);
     connect(&socket, &QLocalSocket::readyRead, this, &Link::readMessages);
     connect(&socket, &QLocalSocket::connected, this, [this] {
         reconnect.stop();
         retryDelayMs = 500;
     });
     connect(&socket, &QLocalSocket::disconnected, this, [this] {
+        ++copyGeneration;
         ready = online = autoSync = hasPeer = backgroundChangeRequested = false;
         enrollmentOpen = enrollmentApproved = false;
         enrollmentCode.clear();
         enrollmentAddress.clear();
-        buffer.clear(); emit stateChanged(); scheduleReconnect();
+        buffer.clear();
+        emit stateChanged();
+        emit incomingChanged();
+        scheduleReconnect();
     });
     connect(&socket, &QLocalSocket::errorOccurred, this, [this](QLocalSocket::LocalSocketError error) {
         if ((error == QLocalSocket::ServerNotFoundError || error == QLocalSocket::ConnectionRefusedError) &&
@@ -94,7 +91,9 @@ Link::Link(QObject *parent) : QObject(parent) {
         scheduleReconnect();
     });
     connect(QGuiApplication::clipboard(), &QClipboard::dataChanged, this, [this] {
-        if (applying || (currentID.isEmpty() && (!autoSync || suspended || !hasPeer))) return;
+        if (applying) return;
+        if (pendingPanelSend()) stopConfirmation();
+        if (currentID.isEmpty() && (!autoSync || suspended || !hasPeer)) return;
         auto *mime = QGuiApplication::clipboard()->mimeData();
         if (!currentID.isEmpty() && (!mime || mime->data(marker) != currentID.toLatin1())) {
             const QString previous = currentID;
@@ -104,7 +103,8 @@ Link::Link(QObject *parent) : QObject(parent) {
         sendCurrent(false);
     });
     connect(qGuiApp, &QGuiApplication::applicationStateChanged, this, [this] {
-        if (deadline && deadline <= now()) forget();
+        updateExpiry();
+        if (!pendingID.isEmpty() && pendingUntil <= now()) checkConfirmation();
         if (qGuiApp->applicationState() == Qt::ApplicationActive && socket.state() == QLocalSocket::UnconnectedState)
             reconnect.start(0);
     });
@@ -139,6 +139,14 @@ void Link::scheduleReconnect() {
 QString Link::kind() const { return ready && !suspended && deadline > now() ? currentKind : QString(); }
 QString Link::incomingID() const { return kind().isEmpty() ? QString() : currentID; }
 QString Link::incomingText() const { return kind()=="text" || kind()=="url" ? value : QString(); }
+
+void Link::preferNotebookClipboard() {
+    // A notebook copy takes precedence across document changes. The explicit
+    // Paste from PC action still has access to the image until it expires.
+    if (applying || notebookCopied || currentKind != "png") return;
+    notebookCopied = true;
+    emit incomingChanged();
+}
 
 bool Link::safeFocus() const {
     const auto hints = Qt::InputMethodHints(QInputMethod::queryFocusObject(Qt::ImHints, {}).toInt());
@@ -185,12 +193,27 @@ void Link::readMessages() {
 void Link::apply(const QJsonObject &o) {
     const auto op = o.value("op").toString();
     if (op=="state") {
-        ready=true; online=o.value("mac").toBool(); hasPeer=o.value("paired").toBool();
+        const bool paired = o.value("paired").toBool();
+        const bool automatic = o.value("auto").toBool();
+        const bool paused = o.value("paused").toBool();
+        const int ttl = qBound(15, o.value("ttl").toInt(120), 3600);
+        // The daemon drops its last delivery on a policy or pairing change.
+        // Let a fresh copy of the same content through after that reset.
+        if (hasPeer != paired || autoSync != automatic || suspended != paused || seconds != ttl) {
+            lastHash.clear();
+            if (ready) stopConfirmation();
+        }
+        ready = true;
+        online = o.value("mac").toBool();
+        if (!online || paused || !paired) ++copyGeneration;
+        hasPeer = paired;
+        autoSync = automatic;
+        suspended = paused;
+        seconds = ttl;
         enrollmentOpen = !hasPeer && o.value("pairingOpen").toBool();
         enrollmentApproved = enrollmentOpen && o.value("pairingApproved").toBool();
         enrollmentCode = enrollmentOpen ? o.value("pairingCode").toString() : QString();
         enrollmentAddress = enrollmentOpen ? o.value("pairingAddress").toString() : QString();
-        autoSync=o.value("auto").toBool(); suspended=o.value("paused").toBool();
         const bool transparent = o.value("transparentSelection").toBool();
         if (transparent != transparentSelection) {
             transparentSelection = transparent;
@@ -198,13 +221,16 @@ void Link::apply(const QJsonObject &o) {
                 report(transparent ? tr("Transparent background") : tr("White background"));
             backgroundChangeRequested = false;
         }
-        seconds=qBound(15,o.value("ttl").toInt(120),3600);
         if (suspended || !hasPeer) {
-            forget(); pendingID.clear(); confirmation.stop();
-        }
-        if (!pendingID.isEmpty() && o.value("ack").toString() == pendingID) {
-            confirmation.stop(); pendingID.clear();
-            report(pendingScreenshot ? tr("Screenshot saved and copied to PC") : tr("Copied to PC"));
+            forget();
+            stopConfirmation();
+        } else if (!pendingID.isEmpty() && pendingUntil <= now()) {
+            checkConfirmation();
+        } else if (!pendingID.isEmpty() && o.value("ack").toString() == pendingID) {
+            const auto source = pendingSource;
+            stopConfirmation();
+            if (source == CopySource::Settings) emit panelFeedback(tr("Copied to PC"));
+            else report(source == CopySource::Screenshot ? tr("Screenshot copied to PC") : tr("Copied to PC"));
         }
         emit stateChanged(); emit incomingChanged();
         return;
@@ -224,13 +250,17 @@ void Link::apply(const QJsonObject &o) {
     } else if ((type=="text" || type=="url") && data.isValidUtf8() && !data.contains('\0')) {
         text=QString::fromUtf8(data);
     } else return;
+    if (expires <= now()) return;
     QScopedValueRollback<bool> guard(applying,true);
+    ++copyGeneration;
+    stopConfirmation();
     // The notebook and Qt keep separate clipboards. Replacing received text
     // with an image must also retire the text we put in the notebook.
     if (type == "png" && !value.isEmpty()) emit clearNotebookText(value);
     // Receiving a different item allows a previously sent local copy to be shared again.
     lastHash.clear();
     currentID=id; currentKind=type; deadline=expires; value=text;
+    notebookCopied = false;
     incomingPng = type == "png" ? data : QByteArray();
     auto *mime=new QMimeData;
     if (type=="png") { mime->setImageData(image); mime->setData("image/png",data); }
@@ -241,8 +271,15 @@ void Link::apply(const QJsonObject &o) {
     }
     mime->setData(marker,id.toLatin1());
     QGuiApplication::clipboard()->setMimeData(mime);
-    expiry.start(int(qMax<qint64>(1, expires-now())*1000));
+    updateExpiry();
     emit incomingChanged();
+}
+
+void Link::updateExpiry() {
+    if (!deadline) return;
+    const auto remaining = deadline * 1000 - QDateTime::currentMSecsSinceEpoch();
+    if (remaining <= 0) forget();
+    else expiry.start(int(qMin<qint64>(remaining, 3600000)));
 }
 
 void Link::forget() {
@@ -266,8 +303,8 @@ bool Link::sendData(const QString &type, const QByteArray &data, bool manual) {
     const bool ok=write({{"op","item"},{"kind",type},{"id",id},{"hash",QString::fromLatin1(hash)},
                     {"expires",expires},{"manual",manual}}, data);
     if (ok) {
-        pendingID.clear();
-        confirmation.stop();
+        ++copyGeneration;
+        stopConfirmation();
         lastHash=hash; lastUntil=expires; lastSentID=id;
     }
     return ok;
@@ -279,11 +316,34 @@ bool Link::sendImage(const QImage &image, bool manual) {
     return image.save(&output,"PNG") && sendData("png",bytes,manual);
 }
 
-void Link::awaitingConfirmation(bool screenshot) {
+void Link::awaitingConfirmation(CopySource source) {
     pendingID = lastSentID;
     pendingUntil = lastUntil;
-    pendingScreenshot = screenshot;
+    pendingSource = source;
     confirmation.start(10000);
+    emit pendingChanged();
+}
+
+void Link::stopConfirmation() {
+    if (pendingID.isEmpty()) return;
+    confirmation.stop();
+    pendingID.clear();
+    emit pendingChanged();
+}
+
+void Link::checkConfirmation() {
+    if (pendingID.isEmpty()) return;
+    const auto remaining = pendingUntil * 1000 - QDateTime::currentMSecsSinceEpoch();
+    if (remaining <= 0) {
+        const auto source = pendingSource;
+        stopConfirmation();
+        if (source == CopySource::Settings) emit panelFeedback(tr("Copy expired without confirmation."));
+        if (source == CopySource::Screenshot) report(tr("Screenshot expired without confirmation."));
+        return;
+    }
+    // A temporarily offline PC can still acknowledge this copy until expiry.
+    if (!pendingPanelSend()) report(tr("Waiting for copy confirmation."));
+    confirmation.start(int(qMin<qint64>(remaining, 3600000)));
 }
 
 bool Link::sendSelection(const QImage &image, bool manual) {
@@ -304,22 +364,78 @@ bool Link::sendSelection(const QImage &image, bool manual) {
         if (manual) report(tr("Couldn’t send this selection"));
         return false;
     }
-    if (manual) awaitingConfirmation(false);
+    if (manual) awaitingConfirmation(CopySource::Notebook);
     return true;
 }
 
 bool Link::sendCapture(QObject *notebook, bool manual) {
     if (canSend(manual) && notebook && sendImage(nativeCaptureImage(notebook), manual)) {
-        if (manual || macOnline()) awaitingConfirmation(false);
+        if (manual || macOnline()) awaitingConfirmation(CopySource::Notebook);
         return true;
     }
     if (manual) report(tr("Couldn’t send this capture"));
     return false;
 }
 
+bool Link::requestPage(QObject *controller) {
+    if (!controller || !online || !canSend(true)) {
+        report(tr("PC sync unavailable"));
+        return false;
+    }
+    if (encodingPage) {
+        report(tr("Still copying the previous page"));
+        return false;
+    }
+    // The native renderer allocates the full scene before applying its own
+    // image limits. Include off-page annotations, never the zoomed viewport.
+    const auto page = controller->property("primaryContentRect").toRectF();
+    const auto bounds = page.united(controller->property("boundingRect").toRectF());
+    if (!page.isValid() || !bounds.isValid() || !std::isfinite(bounds.x()) || !std::isfinite(bounds.y()) ||
+        std::abs(bounds.x()) > 1000000 || std::abs(bounds.y()) > 1000000 ||
+        bounds.width() > maxPixels || bounds.height() > maxPixels || !validSize(bounds.toAlignedRect().size())) {
+        report(tr("Page too large to copy. Use Capture to select an area."));
+        return false;
+    }
+    pageGeneration = ++copyGeneration;
+    if (requestNativePage(controller, bounds.toAlignedRect())) return true;
+    report(tr("Page capture unavailable"));
+    return false;
+}
+
+void Link::sendPage(const QVariant &items) {
+    if (pageGeneration != copyGeneration || !online || !canSend(true)) {
+        report(tr("Page copy cancelled"));
+        return;
+    }
+    auto image = nativeCaptureImage(items);
+    if (image.isNull() || !validSize(image.size())) {
+        report(tr("Couldn’t read the captured page"));
+        return;
+    }
+    encodingPage = true;
+    captureWorker.start([this, image = std::move(image), generation = pageGeneration] {
+        auto png = Screenshot::encodePage(image);
+        QMetaObject::invokeMethod(this, [this, png = std::move(png), generation] {
+            encodingPage = false;
+            if (generation != copyGeneration || !online || !canSend(true)) {
+                report(tr("Page copy cancelled"));
+            } else if (png.size() > maxBytes) {
+                report(tr("PNG exceeds 8 MB. Use Capture to select an area."));
+            } else if (sendData("png", png, true)) {
+                awaitingConfirmation(CopySource::Notebook);
+            } else {
+                report(tr("Couldn’t send this page"));
+            }
+        }, Qt::QueuedConnection);
+    });
+}
+
 void Link::toggleSelectionBackground() {
+    if (backgroundChangeRequested) return;
     if (ready && write({{"op","settings"},{"transparentSelection",whiteBackground()}}))
         backgroundChangeRequested = true;
+    else
+        report(tr("Couldn’t change the background"));
 }
 
 void Link::attachHost() { mainViewLink = this; }
@@ -329,34 +445,34 @@ void Link::report(const QString &message) {
     emit host->notice(message);
 }
 
-QString Link::prepareScreenshot() {
-    if (captureDirectory) return {};
-    const QString folder = qEnvironmentVariable("RMUC_SCREENSHOT_DIR", "/home/root/screenshots");
-    if (!QDir().mkpath(folder)) { report(tr("Couldn’t open the screenshots folder")); return {}; }
-    captureDirectory = std::make_unique<QTemporaryDir>(folder + "/.rmuc-XXXXXX");
+QString Link::startScreenshot() {
+    if (!canSend(true)) {
+        report(tr("PC sync unavailable"));
+        return {};
+    }
+    if (screenshotGeneration) {
+        report(tr("Still copying the previous screenshot"));
+        return {};
+    }
+    screenshotGeneration = ++copyGeneration;
+    auto frame = Screenshot::snapshot();
+    if (!frame.isNull()) {
+        captureWorker.start([this, frame = std::move(frame), generation = screenshotGeneration] {
+            auto png = Screenshot::encodeFrame(frame);
+            QMetaObject::invokeMethod(this, [this, generation, png = std::move(png)] {
+                if (generation == screenshotGeneration) finishScreenshot(png);
+            }, Qt::QueuedConnection);
+        });
+        return {};
+    }
+
+    // rm-shot requires a directory. Use only the daemon's private tmpfs runtime
+    // directory and remove the whole capture before sending, even on failure.
+    captureDirectory = std::make_unique<QTemporaryDir>("/run/rmuc/shot-XXXXXX");
     if (!captureDirectory->isValid()) { cancelScreenshot(); return {}; }
     captureDeadline = now() + 15;
     screenshotPoll.start();
     return captureDirectory->path();
-}
-
-bool Link::startFastScreenshot() {
-    if (!captureDirectory) return false;
-    auto frame = Screenshot::snapshot();
-    if (frame.isNull()) return false;
-    screenshotPoll.stop();
-    const auto directory = captureDirectory->path();
-    const auto stamp = QDateTime::currentDateTime().toString("yyyy-MM-dd_HH-mm-ss");
-    const auto path = directory + "/screenshot_" + stamp + ".png";
-    captureWorker.start([this, frame = std::move(frame), directory, path] {
-        const bool saved = Screenshot::writePng(frame, path);
-        QMetaObject::invokeMethod(this, [this, directory, saved] {
-            if (!captureDirectory || directory != captureDirectory->path()) return;
-            if (saved) collectScreenshot();
-            if (captureDirectory) cancelScreenshot();
-        }, Qt::QueuedConnection);
-    });
-    return true;
 }
 
 void Link::screenshotCompleted(const QString &path) {
@@ -365,9 +481,22 @@ void Link::screenshotCompleted(const QString &path) {
 }
 
 void Link::cancelScreenshot() {
+    finishScreenshot({});
+}
+
+void Link::finishScreenshot(const QByteArray &png) {
+    const auto generation = screenshotGeneration;
+    screenshotGeneration = 0;
     screenshotPoll.stop();
     captureDirectory.reset();
-    report(tr("Couldn’t capture the screen"));
+    if (png.isEmpty()) {
+        report(tr("Couldn’t capture the screen"));
+    } else if (generation != copyGeneration || !sendData("png", png, true)) {
+        report(tr("Couldn’t send this screenshot"));
+    } else {
+        awaitingConfirmation(CopySource::Screenshot);
+        if (!online) report(tr("Waiting for PC."));
+    }
 }
 
 void Link::collectScreenshot() {
@@ -378,27 +507,16 @@ void Link::collectScreenshot() {
         QFile source(files.first().absoluteFilePath());
         // rm-shot writes asynchronously. IEND identifies a completely written PNG.
         static const QByteArray end = QByteArray::fromHex("0000000049454e44ae426082");
-        if (source.open(QIODevice::ReadOnly) && source.size() >= 24 && source.seek(source.size()-end.size()) && source.readAll()==end) {
+        if (source.open(QIODevice::ReadOnly)) {
             const auto size = source.size();
-            const auto parent = QFileInfo(staging.absolutePath()).absoluteDir();
-            const QString filename = files.first().completeBaseName() + "-pc-" + staging.dirName().right(6) + ".png";
-            // The staging directory and destination share a filesystem. rename refuses a collision.
-            if (!source.rename(parent.filePath(filename))) {
-                captureDirectory->setAutoRemove(false);
-                screenshotPoll.stop(); captureDirectory.reset();
-                report(tr("Screenshot kept in its capture folder"));
+            if (size > maxBytes) { cancelScreenshot(); return; }
+            if (size >= 24 && source.seek(size - end.size()) && source.read(end.size()) == end && source.seek(0)) {
+                const auto png = source.read(size);
+                source.close();
+                if (png.size() == size) finishScreenshot(png);
+                else cancelScreenshot();
                 return;
             }
-            screenshotPoll.stop();
-            captureDirectory.reset();
-            QFile saved(parent.filePath(filename));
-            if (!canSend(true) || size > maxBytes || !saved.open(QIODevice::ReadOnly) || !sendData("png", saved.readAll(), true)) {
-                report(tr("Screenshot saved on tablet"));
-                return;
-            }
-            awaitingConfirmation(true);
-            if (!online) report(tr("Screenshot saved. Waiting for PC."));
-            return;
         }
     }
     if (now() >= captureDeadline) cancelScreenshot();
@@ -414,12 +532,18 @@ bool Link::sendCurrent(bool manual) {
     if (!canSend(manual)) return false;
     const auto *m=QGuiApplication::clipboard()->mimeData();
     if (!m || sensitive(m) || m->hasFormat(marker)) return false;
-    if (m->hasImage()) return sendImage(qvariant_cast<QImage>(m->imageData()),manual);
-    if (m->hasUrls() && m->urls().size()==1) {
-        const auto u=m->urls().first();
-        if (u.scheme()=="http" || u.scheme()=="https") return sendData("url",u.toEncoded(),manual);
+    bool queued = false;
+    if (m->hasImage()) {
+        queued = sendImage(qvariant_cast<QImage>(m->imageData()), manual);
+    } else {
+        const auto urls = m->urls();
+        if (urls.size() == 1 && (urls.first().scheme() == "http" || urls.first().scheme() == "https"))
+            queued = sendData("url", urls.first().toEncoded(), manual);
+        else if (m->hasText())
+            queued = sendData("text", m->text().toUtf8(), manual);
     }
-    return m->hasText() && sendData("text",m->text().toUtf8(),manual);
+    if (manual && queued) awaitingConfirmation(CopySource::Settings);
+    return queued;
 }
 
 bool Link::pasteImage(QObject *controller, const QPointF &position) {
@@ -466,6 +590,10 @@ bool Link::forgetPeer() {
     return ready && hasPeer && write({{"op", "forgetPeer"}});
 }
 
-void Link::setPolicy(bool automatic, bool paused, int ttl) {
-    if (ready) write({{"op","settings"},{"auto",automatic},{"paused",paused},{"ttl",ttl}});
+bool Link::setAutomatic(bool enabled) {
+    return ready && hasPeer && write({{"op","settings"},{"auto",enabled}});
+}
+
+bool Link::setPaused(bool paused) {
+    return ready && hasPeer && write({{"op","settings"},{"paused",paused}});
 }

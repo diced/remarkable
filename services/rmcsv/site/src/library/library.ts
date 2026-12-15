@@ -3,7 +3,7 @@ import { verifyHead } from '../protocol/crypto';
 import { parseJSON } from '../protocol/transport';
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
-import type { SignedLibrary, LibraryDocument } from './types';
+import type { SignedLibrary, LibraryDocument, SaveCheckpoint } from './types';
 import { withWebChanges } from './pending';
 import { storedZip } from './zip';
 import {
@@ -173,6 +173,7 @@ function assignFolders(docs: Map<string, LibraryDocument>) {
       locations.set(doc.parent, location);
     }
     doc.folder = location.folder;
+    doc.inheritedTrash = location.trash && !doc.trash;
     doc.trash ||= location.trash;
   }
 }
@@ -241,7 +242,7 @@ async function loadDocuments(
         : entries.has(id + '.pdf')
           ? 'pdf'
           : 'notebook';
-    docs.set(id, { id, title: title || id, kind, ...fields, folder: '' });
+    docs.set(id, { id, title: title || id, kind, ...fields, folder: '', inheritedTrash: false });
   }
   assignFolders(docs);
 
@@ -327,9 +328,23 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
   return cached;
 }
 
-export function readLibrary(access: Access, signal?: AbortSignal) {
+export function readLibrary(access: Access, signal?: AbortSignal, saveCheckpoint?: SaveCheckpoint) {
   return withWebChanges(access, signal, async () => {
     const { catalog: base, ownTrash } = await signedLibrary(access, signal);
+    // Keep edits queued until the verified revision is durable. A failed
+    // checkpoint must leave the current view and its edit baseline together.
+    if (saveCheckpoint && (base.head.sequence !== access.checkpoint.sequence || access.grantFloor)) {
+      signal?.throwIfAborted();
+      await saveCheckpoint(base.head, async (checkpoint) => {
+        // A sibling tab may have advanced the durable pin while we were
+        // reading. Verify that exact branch before advancing past it.
+        await authenticatedHead({ ...access, checkpoint }, signal, base.head);
+        signal?.throwIfAborted();
+      });
+      signal?.throwIfAborted();
+      access.checkpoint = base.head;
+      delete access.grantFloor;
+    }
     return { base, ownTrash };
   });
 }

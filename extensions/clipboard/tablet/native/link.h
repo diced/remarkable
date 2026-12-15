@@ -26,6 +26,10 @@ class Link final : public QObject {
     Q_PROPERTY(QString kind READ kind NOTIFY incomingChanged)
     Q_PROPERTY(QString incomingID READ incomingID NOTIFY incomingChanged)
     Q_PROPERTY(QString incomingText READ incomingText NOTIFY incomingChanged)
+    Q_PROPERTY(bool imageForShortcut READ imageForShortcut NOTIFY incomingChanged)
+    Q_PROPERTY(QString pendingCopyID READ pendingCopyID NOTIFY pendingChanged)
+    Q_PROPERTY(bool pendingScreenshot READ pendingScreenshot NOTIFY pendingChanged)
+    Q_PROPERTY(bool pendingPanelSend READ pendingPanelSend NOTIFY pendingChanged)
 public:
     explicit Link(QObject *parent = nullptr);
     ~Link() override;
@@ -48,35 +52,49 @@ public:
     QString kind() const;
     QString incomingID() const;
     QString incomingText() const;
+    bool imageForShortcut() const { return !notebookCopied && kind() == "png"; }
+    Q_INVOKABLE void preferNotebookClipboard();
+    QString pendingCopyID() const { return pendingPanelSend() ? QString() : pendingID; }
+    bool pendingScreenshot() const { return !pendingID.isEmpty() && pendingSource == CopySource::Screenshot; }
+    bool pendingPanelSend() const { return !pendingID.isEmpty() && pendingSource == CopySource::Settings; }
     Q_INVOKABLE bool pasteImage(QObject *controller, const QPointF &position);
     Q_INVOKABLE bool sendSelection(const QImage &image, bool manual);
     Q_INVOKABLE bool sendCapture(QObject *notebook, bool manual);
+    Q_INVOKABLE bool requestPage(QObject *controller);
+    Q_INVOKABLE void sendPage(const QVariant &items);
     Q_INVOKABLE void attachHost();
     static void requestAtHost();
-    Q_INVOKABLE QString prepareScreenshot();
-    Q_INVOKABLE bool startFastScreenshot();
+    Q_INVOKABLE QString startScreenshot();
     Q_INVOKABLE void screenshotCompleted(const QString &path);
     Q_INVOKABLE void cancelScreenshot();
     Q_INVOKABLE void observeNotebookText(const QString &value);
     Q_INVOKABLE bool sendCurrent(bool manual);
-    Q_INVOKABLE void setPolicy(bool automatic, bool paused, int ttl);
+    Q_INVOKABLE bool setAutomatic(bool enabled);
+    Q_INVOKABLE bool setPaused(bool paused);
     Q_INVOKABLE bool safeFocus() const;
 signals:
     void notice(const QString &message);
     void screenshotRequested();
     void stateChanged();
     void incomingChanged();
+    void pendingChanged();
+    void panelFeedback(const QString &message);
     void writeNotebookText(const QString &value);
     void clearNotebookText(const QString &value);
 private:
+    enum class CopySource { Notebook, Screenshot, Settings };
     void report(const QString &message);
     void collectScreenshot();
-    void awaitingConfirmation(bool screenshot);
+    void finishScreenshot(const QByteArray &png);
+    void awaitingConfirmation(CopySource source);
+    void stopConfirmation();
+    void checkConfirmation();
     bool sendImage(const QImage &image, bool manual);
     void connectLocal();
     void scheduleReconnect();
     void readMessages();
     void apply(const QJsonObject &object);
+    void updateExpiry();
     void forget();
     bool canSend(bool manual) const;
     bool sendData(const QString &kind, const QByteArray &data, bool manual);
@@ -85,9 +103,13 @@ private:
     QTimer reconnect, expiry, confirmation, screenshotPoll;
     std::unique_ptr<QTemporaryDir> captureDirectory;
     QThreadPool captureWorker;
+    quint64 copyGeneration = 0;
+    quint64 pageGeneration = 0;
+    quint64 screenshotGeneration = 0;
+    bool encodingPage = false;
     QString lastSentID, pendingID;
     qint64 captureDeadline = 0, pendingUntil = 0;
-    bool pendingScreenshot = false;
+    CopySource pendingSource = CopySource::Notebook;
     bool enrollmentOpen = false, enrollmentApproved = false;
     QString enrollmentCode, enrollmentAddress;
     bool transparentSelection = false;
@@ -96,6 +118,7 @@ private:
     qint64 lastUntil = 0, deadline = 0;
     QString currentID, currentKind, value;
     QByteArray incomingPng;
+    bool notebookCopied = false;
     bool ready = false, online = false, hasPeer = false, autoSync = false, suspended = false, applying = false;
     int seconds = 120;
     int retryDelayMs = 500;

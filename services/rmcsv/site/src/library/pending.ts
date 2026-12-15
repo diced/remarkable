@@ -61,19 +61,29 @@ function overlay(state: SessionChanges, access: Access): Library {
     issues,
     submitChange(change, file, signal, authorize) {
       return ordered(state, async () => {
+        signal.throwIfAborted();
+        // A new file has no existing tablet metadata to overwrite. PDF drafts
+        // and later files in a batch can outlive the revision they were opened on.
+        const baseline = change.action === 'upload' ? state.base! : base;
+        const currentDocs = state.view!.docs;
+        if ('parent' in change && change.parent) {
+          const folder = currentDocs.get(change.parent);
+          if (folder?.kind !== 'folder' || folder.trash)
+            throw Error('The destination folder is unavailable.');
+        }
         const requireCurrent = async () => {
           signal.throwIfAborted();
           await authorize?.();
-          if (state.base !== base)
+          if (state.base !== baseline)
             throw Error('The library changed. Open the current revision and try again.');
         };
         if (!state.writable) throw Error('Update the storage service to save changes from the website.');
         const item = await sendChange(
           access,
-          base.head.signature,
+          baseline.head.signature,
           change,
           file,
-          dependencies(state.items, state.view!.docs, change),
+          dependencies(state.items, currentDocs, change),
           signal,
           requireCurrent,
         );
@@ -186,7 +196,7 @@ export function withWebChanges(
       } catch {
         signal?.throwIfAborted();
         // A corrupt or old-key change must not keep the verified notebook library from opening.
-        next.push({ id: row.id, conflict: !!row.conflict });
+        next.push(old && old.conflict === !!row.conflict ? old : { id: row.id, conflict: !!row.conflict });
       }
     }
     // The publisher commits the signed head before dropping a change from this index.

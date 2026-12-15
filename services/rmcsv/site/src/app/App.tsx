@@ -163,7 +163,11 @@ export function App() {
             {status}
           </output>
           {session.retry && (
-            <Button variant='outline' type='button' onClick={() => window.location.reload()}>
+            <Button
+              variant='outline'
+              type='button'
+              onClick={session.retry === 'refresh' ? session.refresh : () => window.location.reload()}
+            >
               Try again
             </Button>
           )}

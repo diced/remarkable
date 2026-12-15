@@ -54,6 +54,10 @@ type Store struct {
 	stripes      [32]sync.Mutex
 	shards       [256]objectShard
 	heads        sync.Map // vault ID -> latest signed head
+	feeds        sync.Map // vault ID -> *desktopFeed, guarded by the vault stripe
+	observers    chan struct{}
+	ink          sync.Map // vault ID -> *inkStore
+	sizes        sync.Map // immutable directory path -> memoized measurement
 	uploads      chan struct{}
 	batchBuffers chan *bytes.Buffer
 	live         liveViewers
@@ -88,6 +92,7 @@ func Open(dir, token string) (*Store, error) {
 	st := &Store{
 		dir: dir, lock: lock, provision: sha256.Sum256([]byte(token)),
 		uploads: make(chan struct{}, 8), batchBuffers: make(chan *bytes.Buffer, 2),
+		observers: make(chan struct{}, 256),
 	}
 	if err = st.initialize(); err != nil {
 		lock.Close()
@@ -347,6 +352,7 @@ func (s *Store) prepareObjectShard(dir, prefix string) error {
 
 func (s *Store) putObject(id, hash string, src io.Reader) error {
 	path := s.objectPath(id, hash)
+	defer s.sizes.Delete(filepath.Dir(path))
 	return putAtomic(path, s.staging(), func(f *os.File) error {
 		sum := sha256.New()
 		n, err := io.Copy(io.MultiWriter(f, sum), io.LimitReader(src, MaxObject+1))
@@ -470,11 +476,13 @@ func (s *Store) commit(id string, h wire.Head) error {
 	}
 	path := filepath.Join(s.revisions(id), strconv.FormatUint(h.Sequence, 10))
 	err = putAtomic(path, s.staging(), func(f *os.File) error { _, err := f.Write(b); return err })
+	s.sizes.Delete(s.revisions(id))
 	if err != nil {
 		s.heads.Delete(id)
 		return err
 	}
 	s.heads.Store(id, h)
+	s.changedLocked(id, "revision")
 	return nil
 }
 

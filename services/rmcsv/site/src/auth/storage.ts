@@ -1,22 +1,23 @@
 import { createIdentity, restoreIdentity } from '../protocol/crypto';
+import type { SaveCheckpoint } from '../library/types';
 import type { Grant, Identity, Invite, SignedHead, WrappedReaderKey } from '../protocol/types';
 import { isRecord, readGrant, readSignedHead } from '../protocol/types';
 
-export type PairMode = 'local' | 'portable' | 'passkey';
-export type PendingInvite = Invite & { mode?: PairMode; seed?: string; loginHash?: string };
+export type PairMode = 'local' | 'passkey';
+export type PendingInvite = Invite & { mode?: PairMode; loginHash?: string };
 export interface SavedState {
   grant?: Grant;
   vault?: string;
   pin?: SignedHead;
   floor?: SignedHead | null;
   pending?: PendingInvite;
-  setupKey?: string;
 }
 export interface BrowserStore {
   identity: Identity;
   state: SavedState;
   requireCurrent(): Promise<void>;
   save(value: SavedState, identity?: Identity): Promise<void>;
+  saveCheckpoint: SaveCheckpoint;
   close(): void;
   forget(): Promise<void>;
 }
@@ -38,30 +39,63 @@ function readState(value: unknown): SavedState {
     if (typeof value.vault !== 'string') throw Error('Invalid saved library identity.');
     state.vault = value.vault;
   }
-  if (value.setupKey !== undefined) {
-    if (typeof value.setupKey !== 'string') throw Error('Invalid saved setup key.');
-    state.setupKey = value.setupKey;
-  }
   if (value.pending !== undefined) {
     if (!isRecord(value.pending)) throw Error('Invalid saved pairing link.');
-    const { url, vault, secret, expires, mode, seed, loginHash } = value.pending;
+    const { url, vault, secret, expires, mode, loginHash } = value.pending;
+    // An interrupted pairing from a retired method must not block an existing
+    // library, resume as another method, or carry its data into a later save.
+    if (mode !== undefined && mode !== 'local' && mode !== 'passkey') return state;
     if (
       typeof url !== 'string' ||
       typeof vault !== 'string' ||
       typeof secret !== 'string' ||
       typeof expires !== 'number' ||
-      (mode !== undefined && mode !== 'local' && mode !== 'portable' && mode !== 'passkey') ||
-      (seed !== undefined && typeof seed !== 'string') ||
       (loginHash !== undefined && typeof loginHash !== 'string')
     )
       throw Error('Invalid saved pairing link.');
-    state.pending = { url, vault, secret, expires, mode, seed, loginHash };
+    state.pending = { url, vault, secret, expires, mode, loginHash };
   }
   return state;
 }
 
 const decoder = new TextDecoder('utf-8', { fatal: true });
 const label = new TextEncoder().encode('rmcsv/browser-state/v1');
+
+export class BrowserChangedError extends Error {
+  constructor(readonly canRefresh = false) {
+    super('Library state changed in another tab. Reload this page.');
+  }
+}
+
+function sameSession(a: IdentityRecord, b: IdentityRecord) {
+  return (a.sessionID ?? a.version) === (b.sessionID ?? b.version) && a.identity.pub === b.identity.pub;
+}
+
+async function openState(
+  record: IdentityRecord,
+  key = record.wrappingKey,
+): Promise<{ state: SavedState; migrate: boolean }> {
+  if (!record.ciphertext) return { state: {}, migrate: false };
+  const data = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: record.iv, additionalData: label },
+    key,
+    record.ciphertext,
+  );
+  try {
+    const raw: unknown = JSON.parse(decoder.decode(data));
+    const state = readState(raw);
+    // Older clients could store setup material even with an approved grant.
+    // Drop it on first use, including when the signed revision never changes.
+    const migrate =
+      isRecord(raw) &&
+      (Object.keys(raw).some((name) => !Object.hasOwn(state, name)) ||
+        (isRecord(raw.pending) &&
+          Object.keys(raw.pending).some((name) => !Object.hasOwn(state.pending ?? {}, name))));
+    return { state, migrate };
+  } finally {
+    new Uint8Array(data).fill(0);
+  }
+}
 
 function dbOpen(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
@@ -111,8 +145,7 @@ function replace(
       else store.delete('identity');
     };
     tx.oncomplete = () => resolve();
-    tx.onabort = () =>
-      reject(changed ? Error('This browser was updated in another tab. Reload this page.') : tx.error);
+    tx.onabort = () => reject(changed ? new BrowserChangedError() : tx.error);
   });
 }
 
@@ -141,19 +174,7 @@ export async function browserState(): Promise<BrowserStore> {
   const db = await dbOpen();
   try {
     let record = await loadIdentity(db);
-    const state = record.ciphertext
-      ? readState(
-          JSON.parse(
-            decoder.decode(
-              await crypto.subtle.decrypt(
-                { name: 'AES-GCM', iv: record.iv, additionalData: label },
-                record.wrappingKey,
-                record.ciphertext,
-              ),
-            ),
-          ),
-        )
-      : {};
+    const { state, migrate } = await openState(record);
     const store: BrowserStore = {
       identity:
         'wrappedKey' in record.identity
@@ -161,43 +182,34 @@ export async function browserState(): Promise<BrowserStore> {
           : record.identity,
       state,
       async requireCurrent() {
-        if ((await getRecord(db))?.version !== record.version)
-          throw Error('Library state changed in another tab. Reload this page.');
+        const current = await getRecord(db);
+        if (current?.version !== record.version)
+          throw new BrowserChangedError(current && sameSession(record, current));
       },
-      async save(value, identity = store.identity) {
-        const previous = record;
-        const wrappingKey = identity.local?.wrappingKey ?? previous.wrappingKey;
-        const savedIdentity = identity.local
-          ? { pub: identity.pub, wrappedKey: identity.local.wrappedKey }
-          : identity === store.identity
-            ? previous.identity
-            : identity;
-        const iv = crypto.getRandomValues(new Uint8Array(12));
-        const plaintext = new TextEncoder().encode(JSON.stringify(value));
-        let ciphertext;
+      async saveCheckpoint(pin, verifyAncestor) {
+        const next = { ...store.state, pin, floor: null };
         try {
-          ciphertext = await crypto.subtle.encrypt(
-            { name: 'AES-GCM', iv, additionalData: label },
-            wrappingKey,
-            plaintext,
-          );
-        } finally {
-          plaintext.fill(0);
+          await store.save(next);
+        } catch (error) {
+          if (!(error instanceof BrowserChangedError)) throw error;
+          const current = await getRecord(db);
+          if (!current || !sameSession(record, current)) throw error;
+          const saved = (await openState(current, record.wrappingKey).catch(() => null))?.state;
+          if (!saved?.pin || JSON.stringify(saved) !== JSON.stringify(readState({ ...next, pin: saved.pin })))
+            throw error;
+          if (saved.pin.sequence > pin.sequence) throw new BrowserChangedError(true);
+          if (saved.pin.sequence < pin.sequence) {
+            await verifyAncestor(saved.pin);
+            return persist(current, next, store.identity);
+          }
+          // Equal revisions share a single durable write. A fork never wins.
+          if (JSON.stringify(saved.pin) !== JSON.stringify(readState(next).pin)) throw error;
+          record = current;
+          store.state = saved;
         }
-        // The first version also identifies existing records created before sessionID.
-        const next = {
-          ...previous,
-          identity: savedIdentity,
-          wrappingKey,
-          sessionID: previous.sessionID ?? previous.version,
-          version: crypto.randomUUID(),
-          iv,
-          ciphertext,
-        };
-        await replace(db, previous, next);
-        record = next;
-        store.state = value;
-        store.identity = identity;
+      },
+      save(value, identity = store.identity) {
+        return persist(record, value, identity);
       },
       close() {
         db.close();
@@ -207,6 +219,56 @@ export async function browserState(): Promise<BrowserStore> {
         db.close();
       },
     };
+    async function persist(previous: IdentityRecord, value: SavedState, identity: Identity) {
+      const wrappingKey = identity.local?.wrappingKey ?? previous.wrappingKey;
+      const savedIdentity = identity.local
+        ? { pub: identity.pub, wrappedKey: identity.local.wrappedKey }
+        : identity === store.identity
+          ? previous.identity
+          : identity;
+      const iv = crypto.getRandomValues(new Uint8Array(12));
+      const plaintext = new TextEncoder().encode(JSON.stringify(value));
+      let ciphertext;
+      try {
+        ciphertext = await crypto.subtle.encrypt(
+          { name: 'AES-GCM', iv, additionalData: label },
+          wrappingKey,
+          plaintext,
+        );
+      } finally {
+        plaintext.fill(0);
+      }
+      // The first version also identifies existing records created before sessionID.
+      const next = {
+        ...previous,
+        identity: savedIdentity,
+        wrappingKey,
+        sessionID: previous.sessionID ?? previous.version,
+        version: crypto.randomUUID(),
+        iv,
+        ciphertext,
+      };
+      await replace(db, previous, next);
+      record = next;
+      store.state = value;
+      store.identity = identity;
+    }
+    if (migrate) {
+      // Use the same version check as a checkpoint write. A racing sign-out,
+      // new approval or newer checkpoint must win over this cleanup.
+      try {
+        await store.save(state);
+      } catch (error) {
+        if (!(error instanceof BrowserChangedError)) throw error;
+        const current = await getRecord(db);
+        if (!current || !sameSession(record, current)) throw error;
+        // Two tabs opening together may have done exactly the same cleanup.
+        // Adopt that version only if the entire approved state is unchanged.
+        const saved = await openState(current, record.wrappingKey).catch(() => null);
+        if (!saved || saved.migrate || JSON.stringify(saved.state) !== JSON.stringify(state)) throw error;
+        record = current;
+      }
+    }
     return store;
   } catch (error) {
     db.close();

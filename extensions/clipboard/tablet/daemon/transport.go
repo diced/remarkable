@@ -8,7 +8,7 @@ import (
 	"net"
 	"time"
 
-	"rmuc/internal/transport"
+	"rmcsv/clipboard/internal/transport"
 )
 
 func serverTLS(cert tls.Certificate, h *hub) *tls.Config {
@@ -98,7 +98,7 @@ func serveTLS(raw net.Conn, config *tls.Config, h *hub) {
 		raw.SetDeadline(time.Time{})
 		// Reuse the reader after the preface, including any already buffered
 		// bytes. Close the raw socket to immediately interrupt a blocked writer.
-		stream(clipboardStream{in, conn, raw}, h, mac, pin)
+		stream(clipboardStream{in, transport.SyncWriter{Conn: conn}, raw}, h, mac, pin)
 	case "unpair":
 		if h.revokeRemote(pin) {
 			_ = transport.WriteControl(conn, "unpaired")

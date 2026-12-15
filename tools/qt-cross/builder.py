@@ -31,7 +31,7 @@ def copy_ui(source, destination):
 
 def build_native(project, arch, script, sources, outputs):
     docker = ["docker"]
-    context = os.getenv("RM_DOCKER_CONTEXT") or os.getenv("RMUC_DOCKER_CONTEXT")
+    context = os.getenv("RM_DOCKER_CONTEXT")
     if context:
         docker += ["--context", context]
     image = f"remarkable-extensions-qt-{arch}:bookworm"

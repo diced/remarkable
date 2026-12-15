@@ -15,6 +15,9 @@ import (
 
 var nativeID = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 
+// Both the hosted and native readers accept one chunk of document metadata.
+const MaxMetadataSize = chunkSize
+
 type Document struct {
 	ID     string `json:"id"`
 	Title  string `json:"title"`
@@ -31,9 +34,22 @@ type nativeMetadata struct {
 	Deleted bool   `json:"deleted"`
 }
 
+// CheckNativeMetadata validates the final serialized form of an edited or
+// imported descriptor, including fields preserved from the original archive.
+func CheckNativeMetadata(raw []byte) error {
+	if len(raw) > MaxMetadataSize {
+		return errors.New("document metadata exceeds the reader limit")
+	}
+	var meta nativeMetadata
+	if json.Unmarshal(raw, &meta) != nil || (meta.Type != "DocumentType" && meta.Type != "CollectionType") {
+		return errors.New("invalid native document metadata")
+	}
+	return nil
+}
+
 func readMetadata(ctx context.Context, a *vault.Access, key []byte, e entry, batch map[string][]byte) (nativeMetadata, []byte, error) {
 	var meta nativeMetadata
-	if e.Dir || e.Size > chunkSize {
+	if e.Dir || e.Size > MaxMetadataSize {
 		return meta, nil, errors.New("invalid native metadata size")
 	}
 	var buf bytes.Buffer

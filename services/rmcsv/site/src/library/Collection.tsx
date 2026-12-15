@@ -175,14 +175,18 @@ export function Collection({
               <Button variant='outline' disabled={busy} onClick={onUpload}>
                 Upload
               </Button>
-              <Button variant='outline' disabled={busy} onClick={() => onEdit({ action: 'folder' })}>
+              <Button
+                variant='outline'
+                disabled={busy}
+                onClick={() => onEdit({ action: 'folder', parent: folder })}
+              >
                 New folder
               </Button>
             </>
           )}
-          <Button variant='outline' type='button' disabled={refreshing} onClick={() => refresh()}>
+          <Button variant='outline' type='button' disabled={refreshing || busy} onClick={() => refresh()}>
             <Icon name='refresh-cw' size={15} />
-            Refresh
+            {refreshing ? 'Refreshing…' : 'Refresh'}
           </Button>
         </div>
       </div>
@@ -202,6 +206,7 @@ export function Collection({
               <FileRow
                 key={doc.id}
                 doc={doc}
+                busy={busy}
                 download={download}
                 onEdit={onEdit}
                 onChange={onChange}

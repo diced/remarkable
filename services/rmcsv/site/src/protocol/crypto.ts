@@ -1,4 +1,3 @@
-import { base64url } from '../lib/base64';
 // Browser equivalents of internal/vault and internal/wire. The Go publisher
 // produces all grants, objects and revisions. No endpoint private key is exported.
 
@@ -253,103 +252,14 @@ export async function openObject(
   return padded.subarray(4, size + 4);
 }
 
-// A portable identity belongs to whoever holds its generated sign-in key. Use
-// a separate hash of the seed for relay authentication. The relay never gets the seed.
-export async function portableIdentity(seedHex?: string) {
-  check(globalThis.crypto?.subtle, 'Open the reader over HTTPS in a browser with Web Crypto support.');
-  const seed = seedHex === undefined ? crypto.getRandomValues(new Uint8Array(32)) : fromID(seedHex);
+// WebAuthn supplies the seed. Only the derived token is sent to the relay.
+export async function passkeyIdentity(seed: Uint8Array<ArrayBuffer>) {
   const authInput = join(utf8.encode('rmcsv/login/auth\0'), seed);
   try {
     const identity = await createIdentity(seed);
     const token = await sha256Hex(authInput);
-    return {
-      identity,
-      seed: hex(seed),
-      token,
-      tokenHash: await sha256Hex(utf8.encode(token)),
-    };
+    return { identity, token, tokenHash: await sha256Hex(utf8.encode(token)) };
   } finally {
-    seed.fill(0);
     authInput.fill(0);
-  }
-}
-
-// The password manager stores the relay URL as the username and this generated
-// password. Pin the first trusted revision even on a browser with no local state.
-// Layout: 32-byte vault, 32-byte seed, big-endian uint64 sequence, 32-byte head ID,
-// SHA-256 checksum of the canonical relay URL and preceding fields.
-const loginPrefix = 'rmcsv1.';
-const loginBodySize = 104;
-const loginKeySize = loginBodySize + 32;
-
-async function loginChecksum(url: string, body: Uint8Array) {
-  const input = join(utf8.encode('rmcsv/login/key-v1\0' + relayURL(url) + '\0'), body);
-  try {
-    return await sha256(input);
-  } finally {
-    input.fill(0);
-  }
-}
-
-interface LoginKey {
-  vault: string;
-  seed: string;
-  sequence: number;
-  headID: string;
-}
-
-export async function encodeLoginKey({
-  url,
-  vault,
-  seed,
-  sequence,
-  headID,
-}: LoginKey & { url: string }): Promise<string> {
-  check(positiveInteger(sequence), 'Invalid initial revision');
-  const rawSeed = fromID(seed);
-  const body = join(fromID(vault), rawSeed, uint64(sequence), fromID(headID));
-  rawSeed.fill(0);
-  try {
-    const bytes = join(body, await loginChecksum(url, body));
-    try {
-      return loginPrefix + base64url(bytes);
-    } finally {
-      bytes.fill(0);
-    }
-  } finally {
-    body.fill(0);
-  }
-}
-
-export async function decodeLoginKey(password: string, url: string): Promise<LoginKey> {
-  const error = 'Check the saved storage address and sign-in key.';
-  check(
-    typeof password === 'string' &&
-      password.length === loginPrefix.length + Math.ceil((loginKeySize * 4) / 3) &&
-      password.startsWith(loginPrefix),
-    error,
-  );
-  const encoded = password.slice(loginPrefix.length);
-  check(/^[A-Za-z0-9_-]+$/.test(encoded), error);
-  const bytes = Uint8Array.from(atob(encoded.replaceAll('-', '+').replaceAll('_', '/')), (c) =>
-    c.charCodeAt(0),
-  );
-  try {
-    check(bytes.length === loginKeySize && base64url(bytes) === encoded, error);
-    const checksum = await loginChecksum(url, bytes.subarray(0, loginBodySize));
-    check(
-      checksum.every((b, i) => b === bytes[loginBodySize + i]),
-      error,
-    );
-    const sequence = Number(new DataView(bytes.buffer).getBigUint64(64, false));
-    check(positiveInteger(sequence), error);
-    return {
-      vault: hex(bytes.subarray(0, 32)),
-      seed: hex(bytes.subarray(32, 64)),
-      sequence,
-      headID: hex(bytes.subarray(72, loginBodySize)),
-    };
-  } finally {
-    bytes.fill(0);
   }
 }

@@ -10,8 +10,9 @@ import (
 	"os/signal"
 	"path/filepath"
 	"syscall"
+	"time"
 
-	"rmuc/internal/transport"
+	"rmcsv/clipboard/internal/transport"
 )
 
 func privateDir(dir string) error {
@@ -46,6 +47,25 @@ func atomicFile(dir, name string, b []byte, replace bool) error {
 		return os.Rename(f.Name(), dest)
 	}
 	return os.Link(f.Name(), dest)
+}
+
+// A temporary accept failure must not leave a listening socket with no
+// goroutine taking connections. Back off if the kernel remains busy.
+func acceptConnections(listener net.Listener, dispatch func(net.Conn)) {
+	var delay time.Duration
+	for {
+		c, err := listener.Accept()
+		if err == nil {
+			delay = 0
+			dispatch(c)
+			continue
+		}
+		if errors.Is(err, net.ErrClosed) {
+			return
+		}
+		delay = min(time.Second, max(10*time.Millisecond, delay*2))
+		time.Sleep(delay)
+	}
 }
 
 func serve(dir, socket, addr string, discovery bool) error {
@@ -106,36 +126,25 @@ func serve(dir, socket, addr string, discovery bool) error {
 	if err != nil {
 		return err
 	}
-	tcp, err := net.Listen("tcp", addr)
+	listen := net.ListenConfig{KeepAliveConfig: transport.KeepAlive()}
+	tcp, err := listen.Listen(context.Background(), "tcp", addr)
 	if err != nil {
 		return err
 	}
 	defer tcp.Close()
 	config := serverTLS(cert, h)
-	go func() {
-		for {
-			c, e := local.Accept()
-			if e != nil {
-				return
-			}
-			go stream(c, h, tablet, "")
-		}
-	}()
+	go acceptConnections(local, func(c net.Conn) {
+		go stream(clipboardStream{c, transport.SyncWriter{Conn: c}, c}, h, tablet, "")
+	})
 	slots := make(chan struct{}, 8)
-	go func() {
-		for {
-			c, e := tcp.Accept()
-			if e != nil {
-				return
-			}
-			select {
-			case slots <- struct{}{}:
-				go func() { defer func() { <-slots }(); serveTLS(c, config, h) }()
-			default:
-				c.Close()
-			}
+	go acceptConnections(tcp, func(c net.Conn) {
+		select {
+		case slots <- struct{}{}:
+			go func() { defer func() { <-slots }(); serveTLS(c, config, h) }()
+		default:
+			c.Close()
 		}
-	}()
+	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	if discovery {

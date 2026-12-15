@@ -3,19 +3,25 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"rmcsv/internal/library"
+	"rmcsv/internal/vault"
 )
 
 var documentUUID = regexp.MustCompile("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -64,6 +70,11 @@ func stageJSON(dir, name string, v any) error {
 	if err != nil {
 		return err
 	}
+	if strings.HasSuffix(name, ".metadata") {
+		if err := library.CheckNativeMetadata(b); err != nil {
+			return err
+		}
+	}
 	return stageFile(dir, name, bytes.NewReader(b), int64(len(b)))
 }
 
@@ -94,19 +105,29 @@ func checkedArchive(payload []byte) ([]*zip.File, error) {
 	if len(z.File) > 20000 {
 		return nil, errors.New("too many archive members")
 	}
-	seen := map[string]bool{}
+	directories := make(map[string]bool, len(z.File))
 	var total uint64
 	for _, f := range z.File {
 		name := strings.TrimSuffix(f.Name, "/")
 		mode := f.Mode()
-		if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 || seen[name] || f.Flags&1 != 0 || (!mode.IsRegular() && !mode.IsDir()) {
+		_, duplicate := directories[name]
+		if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 || duplicate || f.Flags&1 != 0 || (!mode.IsRegular() && !mode.IsDir()) {
 			return nil, errors.New("unsafe or duplicate archive member")
 		}
 		if f.UncompressedSize64 > 256<<20-total {
 			return nil, errors.New("expanded archive exceeds 256 MiB")
 		}
 		total += f.UncompressedSize64
-		seen[name] = true
+		directories[name] = mode.IsDir()
+	}
+	// A file used as a parent can otherwise turn a permanent archive error
+	// into a filesystem error that the queue keeps retrying.
+	for name := range directories {
+		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
+			if isDir, exists := directories[dir]; exists && !isDir {
+				return nil, errors.New("archive member has a file as its parent")
+			}
+		}
 	}
 	return z.File, nil
 }
@@ -123,6 +144,49 @@ func smallMember(f *zip.File, limit uint64) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(r, int64(limit)+1))
 }
 
+// Check the tablet's limits before extracting files or uploading any chunks.
+// The replacement UUID has the same length as the original. Metadata is
+// rewritten, so allow for its largest possible size in the document index.
+func checkNativeArchive(files []*zip.File, id string) error {
+	leafSize := func(name string, size uint64) int {
+		return 2*sha256.Size + len(":0::0:\n") + len(name) + len(strconv.FormatUint(size, 10))
+	}
+	indexBytes := len("3\n") + leafSize(id+".metadata", library.MaxMetadataSize)
+	// Every implicit parent is a separate path in the encrypted manifest.
+	// Reject archives whose paths alone cannot fit, before touching the disk.
+	dirs := make(map[string]bool)
+	pathBytes := 0
+	chargePath := func(name string) {
+		raw, _ := json.Marshal(name)
+		pathBytes += len(raw)
+	}
+	for _, f := range files {
+		for part := range strings.SplitSeq(f.Name, "/") {
+			if len(part) > 255 {
+				return errors.New("native archive filename exceeds 255 bytes")
+			}
+		}
+		if f.FileInfo().IsDir() || f.Name == id+".metadata" {
+			continue
+		}
+		if _, shared := nativePath(f.Name); shared {
+			indexBytes += leafSize(f.Name, f.UncompressedSize64)
+			if indexBytes > nativeIndexLimit {
+				return errors.New("native archive index exceeds the tablet limit")
+			}
+			chargePath(f.Name)
+			for dir := path.Dir(f.Name); dir != "." && !dirs[dir]; dir = path.Dir(dir) {
+				dirs[dir] = true
+				chargePath(dir)
+			}
+			if pathBytes > vault.MaxPlaintext {
+				return errors.New("native archive paths exceed the snapshot limit")
+			}
+		}
+	}
+	return nil
+}
+
 func stageArchive(dir, id string, m documentFields, payload []byte) (documentFields, error) {
 	files, err := checkedArchive(payload)
 	if err != nil {
@@ -130,7 +194,7 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 	}
 	var old string
 	for _, f := range files {
-		if strings.Contains(f.Name, "/") || !strings.HasSuffix(f.Name, ".content") {
+		if f.FileInfo().IsDir() || strings.Contains(f.Name, "/") || !strings.HasSuffix(f.Name, ".content") {
 			continue
 		}
 		stem := strings.TrimSuffix(f.Name, ".content")
@@ -142,16 +206,21 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 	if old == "" {
 		return nil, errors.New("archive has no notebook descriptor")
 	}
+	if err := checkNativeArchive(files, old); err != nil {
+		return nil, err
+	}
 	for _, f := range files {
 		name := strings.TrimSuffix(f.Name, "/")
 		tail, found := strings.CutPrefix(name, old)
 		if !found || !(tail == "" || strings.HasPrefix(tail, "/") || strings.HasPrefix(tail, ".")) {
 			return nil, errors.New("archive contains a different document")
 		}
+		if strings.HasPrefix(tail, ".metadata/") || (tail == ".metadata" && f.FileInfo().IsDir()) ||
+			(!strings.Contains(tail, "/") && strings.HasSuffix(tail, ".metadata") && tail != ".metadata") {
+			return nil, errors.New("archive contains an unexpected metadata path")
+		}
 		if f.FileInfo().IsDir() {
-			if err := os.MkdirAll(filepath.Join(dir, filepath.FromSlash(id+tail)), 0700); err != nil {
-				return nil, err
-			}
+			// Native sync transmits files. stageFile creates their parents.
 			continue
 		}
 		if tail == "" {
@@ -162,11 +231,11 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 			if e != nil {
 				return nil, e
 			}
-			fields, e := readFields(b)
-			if e != nil {
-				return nil, e
-			}
 			if tail == ".metadata" {
+				fields, e := readFields(b)
+				if e != nil {
+					return nil, e
+				}
 				if fields.text("type") != "DocumentType" {
 					return nil, errors.New("archive contains invalid document metadata")
 				}
@@ -176,6 +245,19 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 				fields.set("deleted", false)
 				m = fields
 				continue
+			}
+			var content *struct {
+				FileType string `json:"fileType"`
+			}
+			if json.Unmarshal(b, &content) != nil || content == nil {
+				return nil, errors.New("invalid notebook descriptor")
+			}
+			original := old + "." + content.FileType
+			hasOriginal := slices.ContainsFunc(files, func(member *zip.File) bool {
+				return member.Name == original && !member.FileInfo().IsDir() && member.UncompressedSize64 > 0
+			})
+			if err := library.CheckNativeContent(content.FileType, hasOriginal); err != nil {
+				return nil, err
 			}
 		}
 		r, e := f.Open()

@@ -92,7 +92,7 @@ async function object(
     // The signed head and ciphertext digest have already been checked. A new
     // encryption period can make this manifest unreadable to a remembered key.
     if (kind === 'manifest' && isRecord(error) && error.name === 'OperationError') {
-      throw new LibraryKeyError('The saved key could not open the latest backup.');
+      throw new LibraryKeyError('This session could not open the latest backup.');
     }
     throw error;
   }

@@ -23,6 +23,7 @@ frames = {
     "qml/common/SelectionPreview.qml": 16703292,
     "qml/device/view/navigator/Sidebar.qml": 16647396,
     "qt/qml/xofm/libs/toolbar/qml/Toolbar.qml": 20038272,
+    "qt/qml/xofm/libs/toolbar/qml/ShareMenu.qml": 20026596,
     "qt/qml/xofm/libs/toolbar/qml/ToolLoader.qml": 20029409,
     "qt/qml/xofm/libs/toolbar/qml/WritingTool.qml": 20047891,
     "qt/qml/xofm/modules/settings/qml/QuickSettingsWindow.qml": 17116010,

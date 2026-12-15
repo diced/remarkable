@@ -22,11 +22,13 @@ import (
 )
 
 const chunkSize = 1 << 20
+const maxSnapshotEntries = 200000
 
 type manifest struct {
-	Version int     `json:"version"`
-	Epoch   uint64  `json:"epoch"`
-	Entries []entry `json:"entries"`
+	Version     int     `json:"version"`
+	Epoch       uint64  `json:"epoch"`
+	Entries     []entry `json:"entries"`
+	encodedSize int
 }
 
 type entry struct {
@@ -38,7 +40,7 @@ type entry struct {
 }
 
 func (m *manifest) validate() error {
-	if m.Version != 2 || m.Epoch == 0 || len(m.Entries) > 200000 {
+	if m.Version != 2 || m.Epoch == 0 || len(m.Entries) > maxSnapshotEntries {
 		return errors.New("unsupported or oversized snapshot")
 	}
 	directories := make(map[string]bool)
@@ -94,6 +96,7 @@ func loadManifest(ctx context.Context, a *vault.Access, h *vault.Head) (*manifes
 	if err = json.Unmarshal(raw, &m); err != nil {
 		return nil, errors.New("invalid encrypted manifest")
 	}
+	m.encodedSize = len(raw)
 	if err = m.validate(); err != nil {
 		return nil, err
 	}

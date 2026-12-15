@@ -1,6 +1,81 @@
 ; reMarkable 2, 3.29.2.1
 VERSION "3.29.2.1"
 
+AFFECT /qml/device/view/navigator/Sidebar.qml
+    TRAVERSE FocusScope#root
+        REBUILD hideFoldouts
+            LOCATE AFTER { integrationsFoldout.visible = false; }
+            INSERT { savedPensFoldout.visible = false; }
+        END REBUILD
+        LOCATE AFTER ALL
+        INSERT {
+            Loader {
+                id: savedPensBackend
+                source: "file:///home/root/.local/share/saved-tools/Store.qml"
+            }
+            Connections {
+                target: filterFoldout
+                function onVisibleChanged() { if (filterFoldout.visible) savedPensFoldout.visible = false; }
+            }
+            Connections {
+                target: integrationsFoldout
+                function onVisibleChanged() { if (integrationsFoldout.visible) savedPensFoldout.visible = false; }
+            }
+        }
+    END TRAVERSE
+    TRAVERSE FocusScope#root > ColumnLayout#filterColumn
+        LOCATE BEFORE Common.Background#spacer
+        INSERT {
+            ArkControls.SidebarItem {
+                id: savedToolsSettings
+                objectName: "savedToolsSettings"
+                readonly property var store: savedPensBackend.item ? savedPensBackend.item.store : null
+                property bool failed: false
+                function countLabel(count) {
+                    if (count === 0) return qsTr("None");
+                    return count === 1 ? qsTr("1 extra pen") : qsTr("%1 extra pens").arg(count);
+                }
+                text: qsTr("Saved pens")
+                description: failed ? qsTr("Couldn’t save") : store ? countLabel(store.visibleCount) : ""
+                iconSource: "qrc:/ark/icons/ballpoint"
+                enabled: !!store
+                unfoldable: true
+                highlighted: savedPensFoldout.visible
+                Layout.preferredHeight: Common.Values.navigatorSidebarItemHeight
+                Layout.preferredWidth: parent.width
+                onClicked: {
+                    const open = !savedPensFoldout.visible;
+                    root.hideFoldouts();
+                    savedPensFoldout.visible = open;
+                }
+            }
+            ArkControls.SidebarFoldout {
+                id: savedPensFoldout
+                parent: savedToolsSettings
+                visible: false
+                alignment: ArkControls.SidebarFoldout.Align.Bottom
+                width: root.width
+                spacing: 0
+                Repeater {
+                    model: savedToolsSettings.store ? savedToolsSettings.store.capacity + 1 : 0
+                    delegate: ArkControls.SidebarFoldoutItem {
+                        required property int index
+                        type: savedPensFoldout.type
+                        Layout.fillWidth: true
+                        text: savedToolsSettings.countLabel(index)
+                        highlighted: !!savedToolsSettings.store && savedToolsSettings.store.visibleCount === index
+                        iconSource: highlighted ? "qrc:/ark/icons/checkmark" : ""
+                        onClicked: {
+                            savedToolsSettings.failed = !savedToolsSettings.store.setVisibleCount(index);
+                            if (!savedToolsSettings.failed) root.hideFoldouts();
+                        }
+                    }
+                }
+            }
+        }
+    END TRAVERSE
+END AFFECT
+
 SLOT savedToolsRemoveButton
     INSERT {
         ArkControls.FoldoutItem {
@@ -54,6 +129,22 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/WritingTool.qml
         TRAVERSE Connections
             ASSERT onSelectPen
             REPLACE target WITH { target: root.savedToolsEditor ? null : root.toolbar }
+        END TRAVERSE
+        TRAVERSE Item[:foldoutContent]
+            LOCATE AFTER ALL
+            INSERT {
+                id: savedToolsPicker
+                readonly property bool wide: root.toolbar.container.height <= 1000 ||
+                    (!!root.savedToolsEditor && root.toolbar.container.width > root.toolbar.container.height)
+            }
+            REPLACE implicitWidth WITH { implicitWidth: savedToolsPicker.wide ? rowSelector.implicitWidth : columnSelector.implicitWidth }
+            REPLACE implicitHeight WITH { implicitHeight: savedToolsPicker.wide ? rowSelector.implicitHeight : columnSelector.implicitHeight }
+            TRAVERSE ColumnLayout#columnSelector
+                REPLACE visible WITH { visible: !savedToolsPicker.wide }
+            END TRAVERSE
+            TRAVERSE RowLayout#rowSelector
+                REPLACE visible WITH { visible: savedToolsPicker.wide }
+            END TRAVERSE
         END TRAVERSE
         TRAVERSE Item[:foldoutContent] > ColumnLayout#columnSelector
             LOCATE AFTER HighlighterToggle
@@ -109,20 +200,47 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
             }
             readonly property var savedToolsStore: savedToolsBackend.item ? savedToolsBackend.item.store : null
             readonly property var savedToolsEntries: savedToolsStore ? savedToolsStore.entries : []
-            readonly property int savedToolsCapacity: Math.floor(Math.max(innerWidth, innerHeight) / ArkTokens.Style.variable.controlsHeight.large) - 1
             readonly property int savedToolsLimit: savedToolsStore ? savedToolsStore.capacity : 0
-            readonly property int savedToolsButtons: savedToolsStore ? Math.min(savedToolsLimit, savedToolsEntries.length + 1) : 0
-            readonly property int savedToolsReserved: Math.min(savedToolsButtons, Math.max(Math.ceil(2 * savedToolsButtons / 3), savedToolsCapacity - 8))
-            readonly property real savedToolsExtent: ArkTokens.Style.variable.controlsHeight.large * savedToolsReserved / Math.max(1, savedToolsButtons)
+            readonly property int savedToolsCount: savedToolsStore?.visibleCount ?? savedToolsEntries.length
+            readonly property int savedToolsCell: ArkTokens.Style.variable.controlsHeight.large
+            readonly property bool savedToolsVertical: toolLayout.flow === GridLayout.TopToBottom
+            readonly property int savedToolsInset: root.gestureMargin ?? 0
+            readonly property int savedToolsAvailable: Math.max(0, (savedToolsVertical ? innerHeight - savedToolsInset : innerWidth) - savedToolsCell)
+            readonly property int savedToolsNativeCount: {
+                const full = Math.floor(savedToolsAvailable / savedToolsCell) - savedToolsCount;
+                const compact = Math.floor((savedToolsAvailable - savedToolsCount * Math.ceil(savedToolsCell * 0.8)) / savedToolsCell);
+                return Math.max(0, full, Math.min(8, compact));
+            }
+            readonly property int savedToolsExtent: Math.min(savedToolsCell, Math.floor(
+                (savedToolsAvailable - savedToolsNativeCount * savedToolsCell) / Math.max(1, savedToolsCount)))
             property Item savedToolsSecondary: null
             readonly property string savedToolsAnchor: savedToolsSecondary?.shown && savedToolsSecondary?.item?.objectName === "secondaryPenMenu" ? "secondaryPenMenu" : "primaryPenMenu"
-            property string savedToolsPendingId: ""
             PenToolModel { id: savedToolsWritingTypes }
+
+            function savedToolsPen() {
+                const selected = root.selectedPen;
+                const current = selected?.savedToolsPreset || (selected?.penToolType === "secondary" ? root.secondaryPen : root.primaryPen);
+                const writing = [current, root.primaryPen, root.secondaryPen].find(p => p && savedToolsWritingTypes.isValidTool(p.tool));
+                const pen = writing || root.primaryPen;
+                if (!pen) return null;
+                return {
+                    tool: writing ? pen.tool : savedToolsWritingTypes.defaultTool(),
+                    color: pen.color, colorCode: pen.colorCode,
+                    thickness: pen.thickness, snapHighlighterToText: pen.snapHighlighterToText
+                };
+            }
+            function savedToolsPrepare() {
+                if (!savedToolsStore || savedToolsEntries.length >= savedToolsCount) return;
+                const pen = savedToolsPen();
+                if (!pen || !savedToolsStore.initializeSlots(pen))
+                    root.showNotification({message: qsTr("Couldn’t create saved pens")});
+            }
+            onSavedToolsCountChanged: Qt.callLater(root.savedToolsPrepare)
         }
         REBUILD showableToolsCount
             LOCATE BEFORE ALL
             REMOVE UNTIL END
-            INSERT { Math.max(0, root.savedToolsCapacity - root.savedToolsReserved) }
+            INSERT { root.savedToolsNativeCount }
         END REBUILD
         TRAVERSE Item#toolbar > GridLayout#toolLayout > Repeater#editingTools
             REPLACE delegate WITH {
@@ -141,39 +259,6 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
                     visible: originalTool.shown && root.expanded
                     z: originalTool.item?.totalHeight > root.height || (hostsSavedTools && !!root.selectedTool?.savedToolsPreset) ? 1 : 0
 
-                    function addWritingTool() {
-                        if (!root.savedToolsStore || root.savedToolsEntries.length >= root.savedToolsLimit) return;
-                        const selected = root.selectedPen;
-                        const current = selected?.savedToolsPreset || (selected?.penToolType === "secondary" ? root.secondaryPen : root.primaryPen);
-                        const writing = [current, root.primaryPen, root.secondaryPen].find(p => p && savedToolsWritingTypes.isValidTool(p.tool));
-                        const pen = writing || root.primaryPen;
-                        if (!pen) return;
-                        const id = root.savedToolsStore.add({
-                            tool: writing ? pen.tool : savedToolsWritingTypes.defaultTool(),
-                            color: pen.color, colorCode: pen.colorCode,
-                            thickness: pen.thickness, snapHighlighterToText: pen.snapHighlighterToText
-                        });
-                        if (!id) {
-                            root.showNotification({message: qsTr("Couldn’t add tool")});
-                            return;
-                        }
-                        root.savedToolsPendingId = id;
-                        Qt.callLater(savedToolsGroup.openAddedTool);
-                    }
-                    function openAddedTool() {
-                        if (!hostsSavedTools || !root.savedToolsPendingId) return;
-                        for (let i = 0; i < savedToolSlots.count; ++i) {
-                            const slot = savedToolSlots.itemAt(i)?.item;
-                            if (slot?.savedToolsPreset?.id === root.savedToolsPendingId) {
-                                root.savedToolsPendingId = "";
-                                root.requestPenSelect(slot, Toolbar.SelectMode.DontActivate);
-                                slot.ensureSelection();
-                                slot.foldout.visible = true;
-                                return;
-                            }
-                        }
-                    }
-
                     ToolLoader {
                         id: originalTool
                         model: savedToolsGroup.model
@@ -186,7 +271,6 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
                         onSelect: (tool) => root._select(tool)
                     }
                     Repeater {
-                        id: savedToolSlots
                         model: savedToolsGroup.hostsSavedTools ? root.savedToolsLimit : 0
                         delegate: Loader {
                             id: savedSlotLoader
@@ -195,13 +279,12 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
                             active: false
                             visible: needed
                             Layout.preferredWidth: savedToolsGroup.vertical ? root.minSize.width : root.savedToolsExtent
-                            Layout.preferredHeight: savedToolsGroup.vertical ? root.savedToolsExtent : root.minSize.height
+                            Layout.preferredHeight: savedToolsGroup.vertical ? root.savedToolsExtent : root.minSize.height - root.savedToolsInset
                             Layout.minimumWidth: Layout.preferredWidth
                             Layout.maximumWidth: Layout.preferredWidth
                             Layout.minimumHeight: Layout.preferredHeight
                             Layout.maximumHeight: Layout.preferredHeight
                             z: item?.foldoutVisible ? 2 : 0
-                            onLoaded: { if (root.savedToolsPendingId) Qt.callLater(savedToolsGroup.openAddedTool); }
                             function syncSlot() {
                                 if (active === needed) return;
                                 if (needed) {
@@ -214,19 +297,6 @@ AFFECT /qt/qml/xofm/libs/toolbar/qml/Toolbar.qml
                             onNeededChanged: Qt.callLater(syncSlot)
                             Component.onCompleted: syncSlot()
                         }
-                    }
-                    ArkControls.ToolButton {
-                        objectName: savedToolsGroup.hostsSavedTools ? "addWritingTool" : ""
-                        visible: savedToolsGroup.hostsSavedTools && !!root.savedToolsStore && root.savedToolsEntries.length < root.savedToolsLimit
-                        focusPolicy: Qt.NoFocus
-                        iconSource: "qrc:/ark/icons/plus"
-                        Layout.preferredWidth: savedToolsGroup.vertical ? root.minSize.width : root.savedToolsExtent
-                        Layout.preferredHeight: savedToolsGroup.vertical ? root.savedToolsExtent : root.minSize.height
-                        Layout.minimumWidth: Layout.preferredWidth
-                        Layout.maximumWidth: Layout.preferredWidth
-                        Layout.minimumHeight: Layout.preferredHeight
-                        Layout.maximumHeight: Layout.preferredHeight
-                        onClicked: savedToolsGroup.addWritingTool()
                     }
                 }
             }

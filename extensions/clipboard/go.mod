@@ -1,4 +1,4 @@
-module rmuc
+module rmcsv/clipboard
 
 go 1.26.0
 

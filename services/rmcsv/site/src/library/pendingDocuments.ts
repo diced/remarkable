@@ -28,12 +28,15 @@ function ancestors(docs: ReadonlyMap<string, LibraryDocument>, id: string) {
   return found;
 }
 export function dependencies(items: readonly PendingItem[], docs: Library['docs'], change: LibraryChange) {
+  // The tablet checks the full membership snapshot before trashing a folder.
+  // Include earlier queued edits that the user already saw in this snapshot.
+  const wholeLibrary = change.action === 'trash' && docs.get(change.document)?.kind === 'folder';
   const targets = new Set([
     ...('document' in change ? ancestors(docs, change.document) : []),
     ...('parent' in change ? ancestors(docs, change.parent) : []),
   ]);
   return items
-    .filter(({ entry, conflict }) => entry && !conflict && targets.has(documentID(entry)))
+    .filter(({ entry, conflict }) => entry && !conflict && (wholeLibrary || targets.has(documentID(entry))))
     .map(({ id }) => id);
 }
 
@@ -53,9 +56,11 @@ function refreshPaths(docs: Map<string, LibraryDocument>, ownTrash: ReadonlySet<
       };
       folders.set(doc.parent, folder);
     }
-    const trash = ownTrash.has(id) || folder.trash;
-    if (doc.folder !== folder.path || doc.trash !== trash)
-      docs.set(id, { ...doc, folder: folder.path, trash });
+    const direct = ownTrash.has(id);
+    const trash = direct || folder.trash;
+    const inheritedTrash = folder.trash && !direct;
+    if (doc.folder !== folder.path || doc.trash !== trash || doc.inheritedTrash !== inheritedTrash)
+      docs.set(id, { ...doc, folder: folder.path, trash, inheritedTrash });
   }
 }
 
@@ -115,6 +120,7 @@ export function projectDocuments(
         kind,
         folder: '',
         trash: false,
+        inheritedTrash: false,
         pinned: false,
         modified: entry.created,
       });

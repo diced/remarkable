@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"time"
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/library"
@@ -43,6 +44,10 @@ func (b *nativeBackend) processRoot(ctx context.Context, id string, generation i
 	if err := ctx.Err(); err != nil {
 		return st.Head, err
 	}
+	if b.rootBackoff != nil && time.Now().Before(b.rootRetryAt) {
+		return st.Head, b.rootBackoff
+	}
+	b.rootBackoff = nil
 	_, unlock, err := endpoint.StateLock(filepath.Dir(b.state), "proxy")
 	if err != nil {
 		return st.Head, err
@@ -52,7 +57,17 @@ func (b *nativeBackend) processRoot(ctx context.Context, id string, generation i
 	if err = vault.Load(b.state, &o); err != nil {
 		return st.Head, err
 	}
-	return b.processRootLocked(ctx, &o, id, generation)
+	head, err := b.processRootLocked(ctx, &o, id, generation)
+	if err != nil && ctx.Err() == nil && library.RelayUnavailable(err) {
+		// Resuming a pending publication rechecks every file. Coalesce the
+		// watcher and simultaneous native retries even on a bare gateway error.
+		if retry := library.RelayRetryAt(err); !retry.IsZero() {
+			b.rootBackoff, b.rootRetryAt = err, retry
+		} else if _, statErr := os.Lstat(b.state + ".pending"); statErr == nil {
+			b.rootBackoff, b.rootRetryAt = err, time.Now().Add(time.Second)
+		}
+	}
+	return head, err
 }
 
 // The caller holds the tablet identity's writer lock, including during setup.

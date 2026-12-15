@@ -238,11 +238,16 @@ func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBa
 			// The first successful check after an outage must notify xochitl even
 			// if the website queue has not changed since the last successful sync.
 			cursor = ""
+			wait, wake := delay, service.Rechecks()
+			if hold := time.Until(library.RelayRetryAt(err)); hold > 0 {
+				// Reconnects may wake a network retry, but must respect a busy relay.
+				wait, wake = max(wait, hold), nil
+			}
 			select {
 			case <-ctx.Done():
 				return
-			case <-service.Rechecks():
-			case <-time.After(delay):
+			case <-wake:
+			case <-time.After(wait):
 			}
 			delay = min(2*delay, time.Minute)
 			continue

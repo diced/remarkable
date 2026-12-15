@@ -3,14 +3,14 @@ import { base64url } from '../lib/base64';
 // credential is presented to storage. No WebAuthn PRF result leaves this origin.
 import type { Identity } from '../protocol/types';
 import { isRecord } from '../protocol/types';
-import { portableIdentity } from '../protocol/crypto';
+import { passkeyIdentity } from '../protocol/crypto';
 import { hex, relayURL } from '../protocol/transport';
 
 const utf8 = new TextEncoder();
 const prfInput = utf8.encode('rmcsv/v2/passkey/reader-prf');
 const keyInfo = utf8.encode('rmcsv/v2/passkey/reader-seed');
 const unsupported =
-  'This browser or passkey provider cannot unlock an encrypted reader. Use the saved sign-in key instead.';
+  'This browser or passkey provider cannot unlock an encrypted reader. Use your username and password.';
 
 export type PasskeyLogin = { identity: Identity; token: string; tokenHash: string; vault: string };
 
@@ -84,7 +84,7 @@ async function validateCeremony(
 function passkeyError(error: unknown) {
   if (!(error instanceof Error) && !(isRecord(error) && typeof error.name === 'string')) return error;
   if (error.name === 'NotAllowedError' || error.name === 'AbortError') {
-    return new Error('Passkey sign-in was canceled or unavailable. Try again or use the saved sign-in key.');
+    return new Error('Passkey sign-in was canceled or unavailable. Try again or use your password.');
   }
   if (error.name === 'NotSupportedError' || error.name === 'SecurityError') return new Error(unsupported);
   return error;
@@ -144,7 +144,7 @@ async function unlock(
         256,
       ),
     );
-    const { identity, token, tokenHash } = await portableIdentity(hex(seed));
+    const { identity, token, tokenHash } = await passkeyIdentity(seed);
     return { identity, token, tokenHash, vault: hex(handle.subarray(0, 32)) };
   } finally {
     output.fill(0);

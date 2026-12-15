@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button';
 import type { LibraryChange, LibraryDocument } from './types';
 
 export type Edit =
-  | { action: 'folder' }
+  | { action: 'folder'; parent: string }
   | { action: 'rename' | 'move' | 'restore' | 'trash'; doc: LibraryDocument };
 const title = {
   folder: 'New folder',
@@ -75,8 +75,26 @@ export function ChangeDialog({
   const choices = folders.filter(
     (f) => !query || f.path.toLocaleLowerCase().includes(query) || f.id === destination,
   );
+  // A sync can move or rename the item while its dialog is open.
+  const current = entry && docs.get(entry.id);
+  const changed =
+    edit.action === 'folder'
+      ? edit.parent !== parent
+      : !current ||
+        current.title !== edit.doc.title ||
+        current.parent !== edit.doc.parent ||
+        current.trash !== edit.doc.trash ||
+        current.inheritedTrash !== edit.doc.inheritedTrash ||
+        current.kind !== edit.doc.kind;
+  const missingDestination = moving && !folders.some((folder) => folder.id === destination);
+  const blocked =
+    busy ||
+    changed ||
+    missingDestination ||
+    (named && !name.trim()) ||
+    (edit.action === 'move' && destination === edit.doc.parent);
   function submit() {
-    if (busy) return;
+    if (blocked) return;
     if (edit.action === 'folder') onSubmit({ action: 'folder', parent, name: name.trim() });
     else if (edit.action === 'rename')
       onSubmit({ action: 'rename', document: edit.doc.id, name: name.trim() });
@@ -90,7 +108,7 @@ export function ChangeDialog({
       aria-labelledby='change-title'
       onCancel={(e) => {
         e.preventDefault();
-        if (!busy) onClose();
+        onClose();
       }}
     >
       <form
@@ -135,6 +153,11 @@ export function ChangeDialog({
                 size={Math.min(6, Math.max(2, choices.length))}
                 onChange={(e) => setDestination(e.target.value)}
               >
+                {missingDestination && (
+                  <option disabled value={destination}>
+                    Unavailable folder
+                  </option>
+                )}
                 {choices.map((f) => (
                   <option key={f.id} value={f.id}>
                     {f.path}
@@ -144,18 +167,18 @@ export function ChangeDialog({
             </label>
           </>
         )}
-        {notice && <output>{notice}</output>}
+        {changed ? (
+          <output>This item changed during sync. Close this dialog and try again.</output>
+        ) : missingDestination ? (
+          <output>That folder is unavailable. Choose another destination.</output>
+        ) : notice ? (
+          <output>{notice}</output>
+        ) : null}
         <div className='flex justify-end gap-2'>
-          <Button variant='outline' type='button' disabled={busy} onClick={onClose}>
+          <Button variant='outline' type='button' onClick={onClose}>
             Cancel
           </Button>
-          <Button
-            variant='outline'
-            type='submit'
-            disabled={
-              busy || (named && !name.trim()) || (edit.action === 'move' && destination === edit.doc.parent)
-            }
-          >
+          <Button variant='outline' type='submit' disabled={blocked}>
             {busy
               ? 'Saving…'
               : edit.action === 'folder'

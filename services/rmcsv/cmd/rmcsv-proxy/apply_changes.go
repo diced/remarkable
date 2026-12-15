@@ -86,16 +86,18 @@ func (v changeSource) checkAncestors(ctx context.Context, parent, moving string,
 	return nil
 }
 
-func (v changeSource) checkTrashFolder(ctx context.Context, base map[string]string) error {
+func (v changeSource) checkTrashFolder(base map[string]string) error {
 	found := 0
-	for name := range v.files {
+	for name, ref := range v.files {
 		id, ok := strings.CutSuffix(name, ".metadata")
 		if !ok || !documentUUID.MatchString(id) {
 			continue
 		}
 		found++
-		if _, err := v.checkedFields(ctx, id, base); err != nil {
-			return err
+		// These references come from the signed snapshot or a previously
+		// validated change. Comparing their hashes requires no per-file GET.
+		if ref.Hash != base[name] {
+			return errors.New("folder membership changed; sync and review the folder again")
 		}
 	}
 	expected := 0
@@ -160,7 +162,7 @@ func (v changeSource) stageChange(ctx context.Context, dir, document string, p t
 		m.set("deleted", false)
 	case "trash":
 		if kind == "CollectionType" {
-			if err := v.checkTrashFolder(ctx, base); err != nil {
+			if err := v.checkTrashFolder(base); err != nil {
 				return err
 			}
 		}

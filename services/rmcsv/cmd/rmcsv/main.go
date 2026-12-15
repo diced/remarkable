@@ -66,7 +66,19 @@ func run(ctx context.Context) error {
 		return err
 	}
 	defer ln.Close()
-	server := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 10 * time.Minute, WriteTimeout: 10 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 16 << 10, TLSConfig: &tls.Config{MinVersion: tls.VersionTLS13}, ErrorLog: log.New(io.Discard, "", 0)}
+	server := &http.Server{
+		Handler: handler,
+		// Release active sync watches and screen streams before the shutdown
+		// deadline. Ordinary uploads can still finish their atomic writes.
+		BaseContext:       func(net.Listener) context.Context { return ctx },
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Minute,
+		WriteTimeout:      10 * time.Minute,
+		IdleTimeout:       90 * time.Second,
+		MaxHeaderBytes:    16 << 10,
+		TLSConfig:         &tls.Config{MinVersion: tls.VersionTLS13},
+		ErrorLog:          log.New(io.Discard, "", 0),
+	}
 	exited := make(chan error, 1)
 	go func() {
 		if cert != "" {

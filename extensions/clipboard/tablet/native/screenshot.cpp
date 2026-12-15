@@ -1,8 +1,9 @@
 #include "screenshot.h"
 
+#include <QBuffer>
+#include <QColorSpace>
 #include <QHash>
 #include <QImageWriter>
-#include <QSaveFile>
 #ifdef __linux__
 #include <dlfcn.h>
 #endif
@@ -41,7 +42,7 @@ QImage rgbImage(const QImage &frame) {
 QRgb opaqueColor(quint16 raw) { return rgb565(raw); }
 QRgb opaqueColor(quint32 raw) { return raw | 0xff000000; }
 
-template<typename Pixel>
+template<typename Pixel, bool preserveAlpha = false>
 QImage indexedImage(const QImage &frame) {
     QImage indexed(frame.size(), QImage::Format_Indexed8);
     if (indexed.isNull()) return {};
@@ -55,14 +56,18 @@ QImage indexedImage(const QImage &frame) {
         const auto *row = reinterpret_cast<const Pixel *>(frame.constScanLine(y));
         auto *out = indexed.scanLine(y);
         for (int x = 0; x < frame.width(); ++x) {
-            const quint32 key = row[x] & 0x00ffffff; // rm-shot ignores the fourth byte on BGRA surfaces.
+            // Framebuffer padding is not alpha. Native captures may have real transparency.
+            const quint32 key = preserveAlpha ? row[x] : row[x] & 0x00ffffff;
             if (key != previous || index < 0) {
                 const auto it = indices.constFind(key);
                 if (it == indices.constEnd()) {
                     if (colors.size() == 256) return {};
                     index = int(colors.size());
                     indices.insert(key, index);
-                    colors.append(opaqueColor(Pixel(key)));
+                    if constexpr (preserveAlpha)
+                        colors.append(frame.format() == QImage::Format_ARGB32_Premultiplied ? qUnpremultiply(key) : key);
+                    else
+                        colors.append(opaqueColor(Pixel(key)));
                 } else {
                     index = it.value();
                 }
@@ -72,6 +77,7 @@ QImage indexedImage(const QImage &frame) {
         }
     }
     indexed.setColorTable(colors);
+    indexed.setColorSpace(frame.colorSpace());
     return indexed;
 }
 
@@ -87,6 +93,26 @@ QImage pngImage(const QImage &frame) {
     }
     return {};
 }
+
+QByteArray encodePng(const QImage &image) {
+    if (image.isNull()) return {};
+    QByteArray png;
+    QBuffer buffer(&png);
+    buffer.open(QIODevice::WriteOnly);
+    QImageWriter writer(&buffer, "png");
+    writer.setCompression(12); // Qt maps 0..100 to zlib 0..9. This selects level 1.
+    if (!writer.write(image)) return {};
+    return png;
+}
+}
+
+QByteArray Screenshot::encodePage(const QImage &page) {
+    QImage indexed;
+    if (page.format() == QImage::Format_RGB32)
+        indexed = indexedImage<quint32>(page);
+    else if (page.format() == QImage::Format_ARGB32 || page.format() == QImage::Format_ARGB32_Premultiplied)
+        indexed = indexedImage<quint32, true>(page);
+    return encodePng(indexed.isNull() ? page : indexed);
 }
 
 QImage Screenshot::snapshot() {
@@ -114,12 +140,6 @@ QImage Screenshot::snapshot() {
 #endif
 }
 
-bool Screenshot::writePng(const QImage &frame, const QString &path) {
-    const auto image = pngImage(frame);
-    if (image.isNull()) return false;
-    QSaveFile file(path);
-    if (!file.open(QIODevice::WriteOnly)) return false;
-    QImageWriter writer(&file, "png");
-    writer.setCompression(12); // Qt maps 0..100 to zlib 0..9. This selects level 1.
-    return writer.write(image) && file.commit();
+QByteArray Screenshot::encodeFrame(const QImage &frame) {
+    return encodePng(pngImage(frame));
 }

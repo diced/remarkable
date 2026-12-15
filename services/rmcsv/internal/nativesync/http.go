@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"rmcsv/internal/library"
 	"rmcsv/internal/wire"
 )
 
@@ -135,15 +136,18 @@ func failure(w http.ResponseWriter, err error) {
 		status = http.StatusPreconditionFailed
 	case errors.Is(err, ErrNotReady):
 		status = http.StatusServiceUnavailable
-		w.Header().Set("Retry-After", "5")
+		if w.Header().Get("Retry-After") == "" {
+			w.Header().Set("Retry-After", "5")
+		}
 	}
 	http.Error(w, http.StatusText(status), status)
 }
 
 func (s *Service) backendFailure(w http.ResponseWriter, err error) {
-	var op *net.OpError
-	var timeout net.Error
-	if errors.As(err, &op) || (errors.As(err, &timeout) && timeout.Timeout()) {
+	if library.RelayUnavailable(err) {
+		if hold := time.Until(library.RelayRetryAt(err)); hold > 0 {
+			w.Header().Set("Retry-After", strconv.Itoa(int((hold+time.Second-1)/time.Second)))
+		}
 		s.requestRecheck()
 		failure(w, ErrNotReady)
 		return

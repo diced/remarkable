@@ -1,13 +1,13 @@
 import AppKit
-import CryptoKit
 
 // The live test uses the paired transport and a private AppKit pasteboard.
 @main struct ScreenshotPeer {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
-        guard CommandLine.arguments.count == 3 else { exit(2) }
+        guard CommandLine.arguments.count == 4 else { exit(2) }
         let registry = Pairings()
         let address = CommandLine.arguments[1], pin = CommandLine.arguments[2]
+        let output = URL(fileURLWithPath: CommandLine.arguments[3])
         guard let profiles = try? registry.load() else { exit(3) }
         let matches = profiles.filter { peer in
             if !pin.isEmpty { return peer.pin == pin }
@@ -36,13 +36,12 @@ import CryptoKit
             case "clear": bridge.clearOwned()
             case "item":
                 guard armed, let item = try? JSONDecoder().decode(Clip.self, from: data), item.kind == "png",
-                      bridge.accept(item), let bytes = board.data(forType: .png),
-                      let image = NSBitmapImageRep(data: bytes),
+                      bridge.accept(item), let bytes = board.data(forType: .png), bytes == item.data,
+                      (try? bytes.write(to: output, options: .withoutOverwriting)) != nil,
                       let reply = try? JSONSerialization.data(withJSONObject: ["op": "ack", "id": item.id]),
                       channel.send(reply) else { return }
                 armed = false
-                let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
-                event("PNG \(image.pixelsWide) \(image.pixelsHigh) \(hash)")
+                event("PNG")
             default: break
             }
         }

@@ -10,18 +10,29 @@ Item {
     property var layoutModel
     property var notifications
     property var activeDocument
+    readonly property real noticeInset: activeDocument?.rmucNotificationInset ?? 0
     readonly property string quickSettings: "settings/window/quicksettings"
     property bool screenshotPending: false
     property int closeChecks: 0
     property int framesNeeded: 0
+    readonly property string pendingCopy: link.pendingCopyID
+    property string localNotice: ""
     Component.onCompleted: link.attachHost()
+    onPendingCopyChanged: {
+        progressDelay.stop()
+        progress.stop()
+        if (pendingCopy) {
+            toastTimer.stop()
+            if (link.macOnline) progressDelay.start()
+        }
+    }
     function feedback(message) {
-        if (activeDocument && activeDocument.visible) {
+        if (activeDocument && activeDocument.visible && !noticeInset) {
             activeDocument.showNotification({message: message}, 5000)
-        } else if (notifications) {
+        } else if (!noticeInset && notifications) {
             notifications.enqueue({text: message, timeout: 5000})
         } else {
-            toastLabel.text = message
+            localNotice = message
             toastTimer.restart()
         }
     }
@@ -37,7 +48,14 @@ Item {
         }
     }
     function requestScreenshot() {
-        if (screenshotPending || !navigator || !layoutModel) return
+        if (screenshotPending) return
+        if (!navigator || !layoutModel) {
+            feedback(qsTr("Screenshot capture unavailable"))
+            return
+        }
+        toastTimer.stop()
+        progressDelay.stop()
+        progress.stop()
         screenshotPending = true
         closeChecks = 0
         // Let the originating Quick Settings button finish dispatching its click.
@@ -65,10 +83,13 @@ Item {
         framesNeeded = 0
         repaintFallback.stop()
         screenshotPending = false
-        if (layoutModel.contains(quickSettings)) return
+        if (layoutModel.contains(quickSettings)) {
+            feedback(qsTr("Close Quick Settings to take a screenshot"))
+            return
+        }
+        if (camera.status === Loader.Error) camera.active = false
         if (!camera.active) camera.active = true
         else if (camera.status === Loader.Ready) camera.take()
-        else if (camera.status === Loader.Error) feedback(qsTr("Screenshot capture unavailable"))
     }
     Timer {
         id: closing
@@ -115,34 +136,55 @@ Item {
                 host.link.observeNotebookText(host.notebook.textString())
         }
     }
-    Timer { id: toastTimer; interval: 5000; repeat: false }
+    // Keep short transfers quiet. A transient overlay can disappear on ACK
+    // without replacing a notebook's native Paste or Capture action.
+    Timer {
+        id: progressDelay
+        interval: 650
+        onTriggered: if (host.pendingCopy && host.link.macOnline) progress.start()
+    }
+    Timer { id: progress; interval: 9000 }
+    Timer { id: toastTimer; interval: 5000 }
     Rectangle {
         parent: host.C.Overlay.overlay || host.Window.window?.contentItem || host
         z: 11000
-        visible: toastTimer.running
+        visible: !host.screenshotPending && (toastTimer.running ||
+                 (progress.running && !!host.pendingCopy && host.link.macOnline))
         anchors.horizontalCenter: parent.horizontalCenter
         anchors.bottom: parent.bottom
-        anchors.bottomMargin: 48
-        width: toastLabel.implicitWidth + 48
+        anchors.bottomMargin: 48 + host.noticeInset
+        width: Math.min(parent.width - 48, toastLabel.implicitWidth + 48)
         height: toastLabel.implicitHeight + 26
         color: "white"
         border.width: 2
         border.color: "black"
         radius: 8
-        Text { id: toastLabel; anchors.centerIn: parent; font.pixelSize: 29; color: "black" }
+        Text {
+            id: toastLabel
+            anchors.centerIn: parent
+            width: parent.width - 48
+            horizontalAlignment: Text.AlignHCenter
+            wrapMode: Text.WordWrap
+            font.pixelSize: 29
+            color: "black"
+            text: toastTimer.running ? host.localNotice :
+                  host.link.pendingScreenshot ? qsTr("Sending screenshot to PC…") : qsTr("Sending to PC…")
+        }
     }
     // Basic TextField and TextArea expose paste() even on a tablet without a keyboard.
     C.Button {
         id: fieldPaste
         parent: host.C.Overlay.overlay || host.Window.window?.contentItem || host
         readonly property var field: host.Window.window?.activeFocusItem
-        visible: !!field && typeof field.paste === "function" && !field.readOnly &&
+        visible: !!field && field.visible && field.enabled && typeof field.paste === "function" && !field.readOnly &&
                  !(field.inputMethodHints & (Qt.ImhHiddenText | Qt.ImhSensitiveData)) &&
                  (host.link.kind === "url" || host.link.kind === "text")
         z: 10000
         anchors.right: parent.right
         anchors.top: parent.top
         anchors.margins: 12
+        implicitHeight: 68
+        horizontalPadding: 22
         focusPolicy: Qt.NoFocus
         font.pixelSize: 26
         text: qsTr("Paste from PC")

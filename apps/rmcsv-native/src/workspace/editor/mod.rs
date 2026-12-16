@@ -311,6 +311,7 @@ impl Workspace {
         }
         self.error = None;
         self.editing = true;
+        self.pause_page_ink();
         cx.notify();
     }
 

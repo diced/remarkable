@@ -15,10 +15,11 @@ interface HeaderProps {
   browsing: boolean;
   section: Section;
   hash: string;
+  canLeave: () => boolean;
   forget: () => void;
 }
 
-export function Header({ canForget, browsing, section, hash, forget }: HeaderProps) {
+export function Header({ canForget, browsing, section, hash, canLeave, forget }: HeaderProps) {
   const { mode, change } = useColorMode();
   const colorControl = (
     <label className='flex items-center gap-2 text-xs text-muted-foreground'>
@@ -46,6 +47,10 @@ export function Header({ canForget, browsing, section, hash, forget }: HeaderPro
             <a
               key={id}
               href={'#' + id}
+              onClick={(event) => {
+                if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+                if (!canLeave()) event.preventDefault();
+              }}
               className='inline-flex items-center whitespace-nowrap border-b-2 border-transparent text-[.8rem] tracking-tight max-[350px]:text-xs text-muted-foreground hover:text-foreground aria-[current=page]:border-primary aria-[current=page]:text-foreground'
               aria-current={(hash === '#screen' ? id === 'screen' : section === id) ? 'page' : undefined}
             >

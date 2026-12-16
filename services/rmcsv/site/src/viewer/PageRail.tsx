@@ -8,6 +8,7 @@ import {
 } from 'react';
 import type { RenderedDocument } from '../render/pages';
 import { PageRenderQueue } from './pageRenderQueue';
+import { moveInGrid, revealThumbnail } from '../lib/grid';
 import { PageThumbnail } from './PageCanvas';
 
 export function PageRail({
@@ -45,13 +46,7 @@ export function PageRail({
       else if (previous.step && previous.step !== step) {
         viewport.scrollTop = (previous.top / previous.step) * step;
       }
-      if (reveal !== undefined) {
-        const top = (reveal - 1) * step;
-        if (top < viewport.scrollTop) viewport.scrollTop = top;
-        else if (top + step > viewport.scrollTop + viewport.clientHeight) {
-          viewport.scrollTop = top + step - viewport.clientHeight;
-        }
-      }
+      if (reveal !== undefined) revealThumbnail(viewport, reveal, 1, step);
       const top = viewport.scrollTop,
         bottom = top + viewport.clientHeight;
       position.current = { step, top };
@@ -101,29 +96,9 @@ export function PageRail({
 
   const key = (event: KeyboardEvent<HTMLButtonElement>, number: number) => {
     if (event.altKey || event.ctrlKey || event.metaKey) return;
-    let next: number;
-    switch (event.key) {
-      case 'ArrowDown':
-        next = Math.min(number + 1, count);
-        break;
-      case 'ArrowUp':
-        next = Math.max(number - 1, 1);
-        break;
-      case 'PageDown':
-      case 'PageUp': {
-        const rows = Math.max(1, Math.floor(list.current!.clientHeight / event.currentTarget.offsetHeight));
-        next = Math.max(1, Math.min(count, number + (event.key === 'PageDown' ? rows : -rows)));
-        break;
-      }
-      case 'Home':
-        next = 1;
-        break;
-      case 'End':
-        next = count;
-        break;
-      default:
-        return;
-    }
+    if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') return;
+    const next = moveInGrid(event.key, number, count, 1, list.current!.clientHeight / position.current.step);
+    if (next === undefined) return;
     event.preventDefault();
     event.stopPropagation();
     if (next === number) return;
@@ -166,7 +141,12 @@ export function PageRail({
               onKeyDown={(event) => key(event, number)}
               onClick={() => choose(number)}
             >
-              <PageThumbnail book={doc} number={number} queue={queue} />
+              <PageThumbnail
+                book={doc}
+                number={number}
+                queue={queue}
+                priority={number < visible.first || number > visible.last ? 1 : number === current ? -1 : 0}
+              />
               <span>{number}</span>
             </button>
           );

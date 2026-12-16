@@ -1,18 +1,17 @@
 import {
-  useCallback,
+  useMemo,
   useEffect,
   useRef,
   useState,
   type ComponentPropsWithoutRef,
   type KeyboardEvent,
-  type ReactNode,
 } from 'react';
 import { ArrowLeft, ChevronLeft, ChevronRight, PanelLeft, Maximize2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 
-import type { Download, Library, LibraryDocument } from '../library/types';
-import type { Page } from '../render/pages';
+import type { Library, LibraryDocument } from '../library/types';
+import CollectPage from '../pdf-tools/CollectPage';
 
 import { useReaderDocument } from './useReaderDocument';
 import ContinuousPages, { type PageNavigation } from './ContinuousPages';
@@ -24,11 +23,10 @@ const scales = [0.5, 0.75, 1, 1.25, 1.5, 2, 3];
 interface ViewerProps {
   library: Library;
   documentID: string;
+  sheet: string | null;
   back: () => void;
-  download: Download;
-  onExport?: (page: number) => void;
-  onTools?: (page: number, files: File[]) => void;
-  renderCollection?: (pages: readonly Page[], index: number) => ReactNode;
+  onExport: (page: number) => void;
+  onTools: (page: number, files: File[], collection?: boolean) => void;
 }
 function ReaderIconButton({
   label,
@@ -44,11 +42,10 @@ function ReaderIconButton({
 function Reader({
   library,
   doc,
+  sheet,
   back,
-  download,
   onExport,
   onTools,
-  renderCollection,
 }: Omit<ViewerProps, 'documentID'> & { doc: LibraryDocument }) {
   const root = useRef<HTMLElement>(null),
     stage = useRef<HTMLElement>(null),
@@ -56,8 +53,8 @@ function Reader({
   const { book, page, setPage, restored, savePosition, error, setError, reload } = useReaderDocument(
     library,
     doc,
+    sheet,
   );
-  const [draft, setDraft] = useState<string | null>(null);
   const [rail, showRail] = useState(() => preference('thumbnails') === 'true');
   const [zoom, setZoom] = useState<Zoom>(() => {
     const z = preference('zoom');
@@ -65,23 +62,20 @@ function Reader({
   });
   const [full, setFull] = useState(false);
   const count = book?.pages.length ?? 0;
-  const go = (n: number) => {
-    if (count && Number.isFinite(n)) {
-      setDraft(null);
-      navigation.current?.jump(Math.max(1, Math.min(count, Math.floor(n))));
-    }
-  };
-  const active = useCallback(
-    (n: number) => {
-      setPage(n);
-      setDraft(null);
-    },
-    [setPage],
+  const collected = useMemo(
+    () => ({
+      id: doc.id,
+      name: doc.title,
+      pages: book?.pages ?? [],
+    }),
+    [doc.id, doc.title, book],
   );
+  function go(n: number) {
+    if (n >= 1 && n <= count) navigation.current?.jump(n);
+  }
   useEffect(() => {
-    document.title = doc.title;
     stage.current?.focus({ preventScroll: true });
-  }, [doc.title]);
+  }, []);
   useEffect(() => {
     const change = () => setFull(document.fullscreenElement === root.current);
     document.addEventListener('fullscreenchange', change);
@@ -113,7 +107,7 @@ function Reader({
       e.altKey ||
       e.metaKey ||
       (e.target instanceof Element &&
-        e.target.closest('input,select,textarea,[contenteditable=true],dialog[open]'))
+        e.target.closest('input,select,textarea,[contenteditable=true],dialog[open],[popover]'))
     )
       return;
     switch (e.key) {
@@ -152,10 +146,6 @@ function Reader({
     }
     e.preventDefault();
   }
-  function submitPage() {
-    if (draft !== null && /^\d+$/.test(draft) && Number(draft) > 0) go(Number(draft));
-    else setDraft(null);
-  }
   return (
     <section className='rd-reader' id='viewer' ref={root} onKeyDown={keys}>
       <header className='rd-header'>
@@ -182,36 +172,48 @@ function Reader({
                 <ReaderIconButton label='Previous page' disabled={page === 1} onClick={() => go(page - 1)}>
                   <ChevronLeft />
                 </ReaderIconButton>
-                <form
-                  className='rd-pager'
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    submitPage();
-                    stage.current?.focus({ preventScroll: true });
-                  }}
-                >
+                <label className='rd-pager'>
                   <input
+                    key={page}
                     aria-label='Page number'
                     type='text'
                     inputMode='numeric'
                     autoComplete='off'
-                    value={draft ?? page}
-                    onFocus={(e) => e.target.select()}
-                    onChange={(e) => setDraft(e.target.value.replace(/\D/g, ''))}
-                    onBlur={submitPage}
+                    defaultValue={page}
+                    onFocus={(e) => e.currentTarget.select()}
+                    onBlur={(e) => {
+                      const input = e.currentTarget;
+                      const value = input.value.trim();
+                      input.value = String(page);
+                      if (/^\d+$/.test(value) && Number(value) !== page) go(Number(value));
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Escape') setDraft(null);
+                      if (e.nativeEvent.isComposing || (e.key !== 'Escape' && e.key !== 'Enter')) return;
+                      e.preventDefault();
+                      if (e.key === 'Escape') e.currentTarget.value = String(page);
+                      stage.current?.focus({ preventScroll: true });
                     }}
                   />
                   <span>of {count}</span>
-                </form>
+                </label>
                 <ReaderIconButton label='Next page' disabled={page === count} onClick={() => go(page + 1)}>
                   <ChevronRight />
                 </ReaderIconButton>
               </div>
             )}
             <div className='rd-control-group'>
-              {renderCollection?.(book.pages, page - 1)}
+              {!doc.trash && (
+                <CollectPage
+                  session={library}
+                  doc={collected}
+                  page={page}
+                  jump={(n) => {
+                    go(n);
+                    stage.current?.focus({ preventScroll: true });
+                  }}
+                  open={() => onTools(page, [], true)}
+                />
+              )}
               <select
                 aria-label='Zoom'
                 value={zoom}
@@ -237,15 +239,9 @@ function Reader({
           </fieldset>
         )}
         <div className='rd-actions'>
-          {onExport ? (
-            <Button variant='outline' onClick={() => onExport(page)}>
-              Export
-            </Button>
-          ) : (
-            <Button variant='outline' onClick={() => download(doc, false)}>
-              Export .rmdoc
-            </Button>
-          )}
+          <Button variant='outline' onClick={() => onExport(page)}>
+            Export
+          </Button>
         </div>
       </header>
       <div className='rd-body'>
@@ -254,19 +250,18 @@ function Reader({
           <div
             className='rd-drop-area'
             onDragOver={(e) => {
-              if (onTools && e.dataTransfer.types.includes('Files')) e.preventDefault();
+              if (!e.dataTransfer.types.includes('Files')) return;
+              e.preventDefault();
+              e.dataTransfer.dropEffect = book && !doc.trash ? 'copy' : 'none';
             }}
             onDrop={(e) => {
               const files = Array.from(e.dataTransfer.files);
-              if (
-                onTools &&
-                files.length &&
-                files.every((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name))
-              ) {
-                e.preventDefault();
-                e.stopPropagation();
+              if (!files.length) return;
+              e.preventDefault();
+              if (!book || doc.trash) return;
+              if (files.every((f) => f.type === 'application/pdf' || /\.pdf$/i.test(f.name)))
                 onTools(page, files);
-              }
+              else setError('Drop PDFs here to add pages. Upload other documents from the library.');
             }}
           >
             {book && count > 0 ? (
@@ -274,23 +269,24 @@ function Reader({
                 ref={navigation}
                 stage={stage}
                 doc={book}
+                onReload={book.originalUnavailable ? reload : undefined}
                 initialPage={page}
                 zoom={zoom}
                 restored={restored}
                 onPosition={savePosition}
-                onActive={active}
+                onActive={setPage}
               />
             ) : (
               <div className='rd-message'>
                 <output>
-                  {error ||
+                  {(!book && error) ||
                     (!book
                       ? 'Opening document…'
                       : doc.kind === 'epub'
                         ? 'No synced PDF pages. The original EPUB is available in Export.'
                         : 'No pages listed in this document.')}
                 </output>
-                {error && (
+                {!book && error && (
                   <Button variant='outline' onClick={reload}>
                     Try again
                   </Button>
@@ -300,12 +296,19 @@ function Reader({
           </div>
         </section>
       </div>
-      {book && error && <output className='rd-error'>{error}</output>}
+      {book && error && (
+        <div className='flex items-center justify-between gap-2 border-t bg-card px-3 py-1 text-xs'>
+          <output>{error}</output>
+          <Button type='button' size='sm' variant='ghost' onClick={() => setError('')}>
+            Dismiss
+          </Button>
+        </div>
+      )}
     </section>
   );
 }
 export function DocumentViewer({ documentID, ...props }: ViewerProps) {
   const doc = props.library.docs.get(documentID);
   if (!doc || doc.kind === 'folder') return null;
-  return <Reader key={props.library.head.signature + '/' + documentID} {...props} doc={doc} />;
+  return <Reader key={doc.version + '/' + documentID + '/' + (props.sheet ?? '')} {...props} doc={doc} />;
 }

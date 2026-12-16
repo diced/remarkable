@@ -1,10 +1,11 @@
-import { earlierRevisions, get, objectBatchReader, objectBatchSize } from './relayReads';
+import { earlierRevisions, get, objectBatchReader, objectBatchSize, readInParallel } from './relayReads';
 import { verifyHead } from '../protocol/crypto';
 import { parseJSON } from '../protocol/transport';
 import { isRecord, readSignedHead } from '../protocol/types';
 import type { Access, SignedHead } from '../protocol/types';
 import type { SignedLibrary, LibraryDocument, SaveCheckpoint } from './types';
 import { withWebChanges } from './pending';
+import { downloadBlob } from './download';
 import { storedZip } from './zip';
 import {
   chunkSize,
@@ -28,6 +29,7 @@ type Metadata = Pick<
 type CachedMetadata = { chunk: string | undefined; hash: string; size: number; value: Metadata };
 type CachedCatalog = {
   catalog: SignedLibrary;
+  members: ReadonlyMap<string, readonly Entry[]>;
   metadata: ReadonlyMap<string, CachedMetadata>;
   ownTrash: ReadonlySet<string>;
 };
@@ -181,6 +183,7 @@ function assignFolders(docs: Map<string, LibraryDocument>) {
 async function loadDocuments(
   access: Access,
   epoch: number,
+  version: string,
   entries: ReadonlyMap<string, Entry>,
   previousMetadata: ReadonlyMap<string, CachedMetadata> | undefined,
   signal?: AbortSignal,
@@ -201,35 +204,23 @@ async function loadDocuments(
 
   // Two overlapping batches hide relay latency. Each lane opens at most two
   // files at a time, including on older relays that only support single reads.
-  const stop = new AbortController();
-  const life = signal ? AbortSignal.any([signal, stop.signal]) : stop.signal;
-  const readBatch = objectBatchReader(access, life);
-  async function loadBatches(start: number) {
-    for (let i = start; i < missing.length; i += 2 * objectBatchSize) {
-      life.throwIfAborted();
-      const files = missing.slice(i, i + objectBatchSize);
-      const chunks = await readBatch(files);
-      for (let n = 0; n < files.length; n += 2) {
-        await Promise.all(
-          files.slice(n, n + 2).map(async (e) => {
-            const value = await readMetadata(access, epoch, e, life, chunks);
-            verifiedMetadata.set(e.path.slice(0, -9), {
-              chunk: e.chunks[0],
-              hash: e.hash,
-              size: e.size,
-              value,
-            });
-          }),
-        );
-      }
-    }
-  }
-  try {
-    await Promise.all([loadBatches(0), loadBatches(objectBatchSize)]);
-  } catch (error) {
-    stop.abort(error);
-    throw error;
-  }
+  const readBatch = objectBatchReader(access);
+  const batches = Math.ceil(missing.length / objectBatchSize);
+  await readInParallel(batches, 2, signal, async (batch, life) => {
+    const start = batch * objectBatchSize;
+    const files = missing.slice(start, start + objectBatchSize);
+    const chunks = await readBatch(files, life);
+    await readInParallel(files.length, 2, life, async (index, request) => {
+      const e = files[index];
+      const value = await readMetadata(access, epoch, e, request, chunks);
+      verifiedMetadata.set(e.path.slice(0, -9), {
+        chunk: e.chunks[0],
+        hash: e.hash,
+        size: e.size,
+        value,
+      });
+    });
+  });
 
   const docs = new Map<string, LibraryDocument>();
   for (const e of metadata) {
@@ -242,7 +233,7 @@ async function loadDocuments(
         : entries.has(id + '.pdf')
           ? 'pdf'
           : 'notebook';
-    docs.set(id, { id, title: title || id, kind, ...fields, folder: '', inheritedTrash: false });
+    docs.set(id, { id, version, title: title || id, kind, ...fields, folder: '', inheritedTrash: false });
   }
   assignFolders(docs);
 
@@ -256,6 +247,23 @@ function screenViewer(access: Access): SignedLibrary['liveScreen'] {
   };
 }
 
+// Both manifests are in verified path order. Only compare references within one access session.
+function sameFiles(files: readonly Entry[], previous: readonly Entry[]) {
+  return (
+    files.length === previous.length &&
+    files.every((file, i) => {
+      const old = previous[i];
+      if (old.path !== file.path) return false;
+      if (file.dir || old.dir) return old.dir === file.dir;
+      return (
+        file.hash === old.hash &&
+        file.size === old.size &&
+        file.chunks.every((chunk, index) => chunk === old.chunks[index])
+      );
+    })
+  );
+}
+
 async function signedLibrary(access: Access, signal?: AbortSignal): Promise<CachedCatalog> {
   const head = await authenticatedHead(access, signal);
   signal?.throwIfAborted();
@@ -263,7 +271,14 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
   if (previous?.catalog.head.signature === head.signature) return previous;
   const entries = await readManifest(access, head, signal);
   const epoch = access.epoch;
-  const { docs, verifiedMetadata } = await loadDocuments(access, epoch, entries, previous?.metadata, signal);
+  const { docs, verifiedMetadata } = await loadDocuments(
+    access,
+    epoch,
+    head.manifest,
+    entries,
+    previous?.metadata,
+    signal,
+  );
   signal?.throwIfAborted();
   // The manifest may hold hundreds of thousands of files. Build the document
   // index once so navigating or exporting a single notebook only visits its files.
@@ -277,6 +292,14 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
       documentMembers.set(id, members);
     }
     members.push(e);
+  }
+  if (previous) {
+    for (const [id, files] of documentMembers) {
+      const old = previous.members.get(id);
+      if (old && sameFiles(files, old)) {
+        docs.get(id)!.version = previous.catalog.docs.get(id)!.version;
+      }
+    }
   }
   const catalog: SignedLibrary = {
     // Screen Share belongs to the access grant and stays connected across notebook revisions.
@@ -297,14 +320,11 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
       signal?.throwIfAborted();
       const doc = docs.get(id);
       if (!doc || doc.kind === 'folder') throw Error('Select a document.');
-      if (format === true || format === 'epub') {
-        const suffix = format === true ? '.pdf' : '.epub';
-        const file = entries.get(id + suffix);
+      if (format !== 'rmdoc') {
+        const file = entries.get(id + '.' + format);
         if (!file || file.dir) throw Error('The original document is unavailable.');
         const bytes = await fileBytes(access, epoch, file, signal);
-        const blob = new Blob([bytes], { type: 'application/octet-stream' });
-        bytes.fill(0);
-        return blob;
+        return downloadBlob(bytes, format === 'pdf' ? 'application/pdf' : 'application/epub+zip');
       }
       const descriptor = entries.get(id + '.content');
       if (!descriptor || descriptor.dir) throw Error('The native document is incomplete.');
@@ -323,7 +343,7 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
   };
   const ownTrash = new Set<string>();
   for (const [id, metadata] of verifiedMetadata) if (metadata.value.trash) ownTrash.add(id);
-  const cached = { catalog, metadata: verifiedMetadata, ownTrash };
+  const cached = { catalog, members: documentMembers, metadata: verifiedMetadata, ownTrash };
   catalogs.set(access, cached);
   return cached;
 }

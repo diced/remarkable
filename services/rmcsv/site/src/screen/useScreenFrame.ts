@@ -45,7 +45,7 @@ export function useScreenFrame({ liveScreen }: Library, signal?: AbortSignal) {
           if (session.signal.aborted || decoder !== display) return;
           wasLive = true;
           setLive(true);
-          setStatus(path === 'direct' ? 'Live · WebRTC' : 'Live · encrypted relay');
+          setStatus('Live');
         });
         decoder = display;
       }
@@ -54,9 +54,9 @@ export function useScreenFrame({ liveScreen }: Library, signal?: AbortSignal) {
           session.signal,
           async (chunk) => {
             const display = decoder;
-            if (!display || session.signal.aborted) return false;
+            if (!display || session.signal.aborted) return;
             await display.receive(chunk);
-            return !session.signal.aborted && decoder === display && display.live;
+            if (!session.signal.aborted && decoder === display) return display.progress;
           },
           openDisplay,
         );
@@ -65,6 +65,9 @@ export function useScreenFrame({ liveScreen }: Library, signal?: AbortSignal) {
         if (result === 'unsupported') {
           setStatus('Update the server and tablet proxy to use native Screen Share.');
           delay = 15_000;
+        } else if (result === 'busy') {
+          setStatus('Viewer limit reached. Close another viewer to connect. Retrying…');
+          delay = 5000;
         } else if (result === 'ended' && wasLive) {
           setStatus('Reconnecting to tablet…');
           delay = 750;

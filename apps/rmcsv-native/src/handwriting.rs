@@ -55,6 +55,16 @@ pub(crate) struct Target {
     pub open: Option<Weak<Document>>,
 }
 
+impl From<&crate::protocol::Document> for Target {
+    fn from(doc: &crate::protocol::Document) -> Self {
+        Self {
+            id: doc.id.as_str().into(),
+            revision: doc.content_revision,
+            open: None,
+        }
+    }
+}
+
 pub(crate) fn searchable(doc: &crate::protocol::Document) -> bool {
     matches!(doc.kind.as_str(), "notebook" | "pdf")
         && !doc.trash
@@ -81,7 +91,8 @@ pub(crate) struct Hit {
 #[derive(Default, Clone)]
 pub(crate) struct Progress {
     pub query: String,
-    pub hits: Vec<Arc<Hit>>,
+    // Progress-only messages share the previous results with the UI.
+    pub hits: Arc<Vec<Arc<Hit>>>,
     pub scanned: usize,
     pub total: usize,
     pub partial: bool,
@@ -153,14 +164,24 @@ impl Progress {
             if self.hits.len() == limit {
                 self.limited = true;
             } else {
-                self.hits.push(Arc::new(hit));
+                Arc::make_mut(&mut self.hits).push(Arc::new(hit));
             }
         }
     }
 
-    fn search(&mut self, target: &Target, book: &Record, query: &Query, limit: usize) {
-        for page in book.candidates(query) {
-            if self.limited {
+    fn search(
+        &mut self,
+        target: &Target,
+        book: &Record,
+        query: &Query,
+        limit: usize,
+        input: &watch::Receiver<String>,
+    ) {
+        if self.limited {
+            return;
+        }
+        for (i, page) in book.candidates(query).enumerate() {
+            if self.limited || (i.is_multiple_of(32) && input.has_changed().unwrap_or(true)) {
                 break;
             }
             self.append(target, &book.pages[page], query, limit);
@@ -187,27 +208,27 @@ impl SearchBook {
         query: &Query,
         state: &mut Progress,
         limit: usize,
+        input: &watch::Receiver<String>,
     ) {
+        let mut search = |book: &Record| state.search(target, book, query, limit, input);
         match self {
-            Self::Open(book) => state.search(target, book, query, limit),
+            Self::Open(book) => search(book),
             Self::Indexed {
                 record,
                 source,
                 terms,
-            } => {
+            } if terms.may_match(query) => {
                 if let Some(book) = record.upgrade() {
-                    state.search(target, &book, query, limit);
-                } else if terms.may_match(query) {
-                    // A sync may have replaced the saved index while the
-                    // panel was open. Never apply its boxes to an older page.
+                    search(&book);
+                } else {
+                    // A sync may have changed the saved index while the panel was open.
                     match recognition::cached(client, target).await {
-                        Some(book) if book.complete && book.source == *source => {
-                            state.search(target, &book, query, limit);
-                        }
+                        Some(book) if book.complete && book.source == *source => search(&book),
                         _ => state.partial = true,
                     }
                 }
             }
+            Self::Indexed { .. } => {}
         }
     }
 }
@@ -239,16 +260,17 @@ async fn follow(
                 tokio::time::sleep(Duration::from_millis(22)).await;
                 state.query = input.borrow_and_update().clone();
                 query = Query::new(&state.query);
-                state.hits.clear();
+                state.hits = Arc::default();
                 state.limited = false;
                 for (n, (target, book)) in books.iter().enumerate() {
                     if n % 32 == 0 {
                         tokio::task::yield_now().await;
                     }
                     if input.has_changed().unwrap_or(true) || state.limited { break; }
-                    book.search(&client, target, &query, &mut state, limit).await;
+                    book.search(&client, target, &query, &mut state, limit, &input).await;
                 }
                 for (target, sheet) in &partial {
+                    if state.limited || input.has_changed().unwrap_or(true) { break; }
                     state.append(target, sheet, &query, limit);
                 }
                 publish = Instant::now();
@@ -260,13 +282,16 @@ async fn follow(
                     partial.push((target, sheet));
                 }
                 Some(Update::Book(target, book)) => {
+                    if !single {
+                        state.scanned += 1;
+                    }
                     if book.skipped {
                         state.warning.get_or_insert("Some pages don’t support handwriting search.");
                     }
                     if partial.last().is_some_and(|(t, _)| t.id == target.id) {
                         partial.retain(|(t, _)| t.id != target.id);
                     } else {
-                        state.search(&target, &book, &query, limit);
+                        state.search(&target, &book, &query, limit, &input);
                     }
                     if !book.pages.is_empty() {
                         let entry = if single {

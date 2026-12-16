@@ -231,6 +231,7 @@ impl Workspace {
                 self.editor = None;
                 self.previews.clear(cx);
                 self.editing = false;
+                self.search_page_ink(cx);
                 w.focus(&self.focus, cx);
                 cx.notify();
             }

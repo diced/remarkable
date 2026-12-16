@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { ArrowLeft, Maximize2, RotateCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
@@ -65,6 +65,34 @@ export function ScreenShare({
     if (display.isConnected) setExpanded(true);
   }
 
+  function rotateScreen() {
+    setRotate((r) => (r + 1) % 4);
+  }
+
+  function keys(event: KeyboardEvent<HTMLButtonElement>) {
+    if (expanded && (event.key === 'Escape' || event.key === 'Tab')) {
+      // The display is the only control in the expanded view.
+      event.preventDefault();
+      if (event.key === 'Escape') setExpanded(false);
+      return;
+    }
+    if (
+      event.defaultPrevented ||
+      event.repeat ||
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.nativeEvent.isComposing
+    )
+      return;
+    const key = event.key.toLowerCase();
+    if (key === 'r' && live) rotateScreen();
+    else if (key === 'f' && (live || expanded || document.fullscreenElement === stage.current))
+      void toggleFullscreen();
+    else return;
+    event.preventDefault();
+  }
+
   return (
     <section
       className='screen-view'
@@ -77,26 +105,32 @@ export function ScreenShare({
         hidden={expanded}
         className='flex items-center gap-2 border-b border-border bg-card px-2 py-1 sm:px-(--page-gutter)'
       >
-        <h1 className='sr-only'>Screen Share</h1>
         <Button
           variant='ghost'
           size='icon'
           type='button'
+          onKeyDown={keys}
+          autoFocus
           aria-label='Back to library'
           title='Back to library'
           onClick={onClose}
         >
           <ArrowLeft aria-hidden='true' />
         </Button>
-        <output className='min-w-0 flex-1 text-xs text-muted-foreground'>{status}</output>
+        <h1 className='min-w-0 flex-1 text-sm font-medium'>
+          Screen Share
+          {live && <span className='ml-2 text-xs font-normal text-muted-foreground'>Live</span>}
+        </h1>
         <Button
           variant='ghost'
           size='icon'
           type='button'
+          onKeyDown={keys}
           aria-label='Rotate screen clockwise'
-          title='Rotate screen clockwise'
+          aria-keyshortcuts='R'
+          title='Rotate screen clockwise (R)'
           disabled={!live}
-          onClick={() => setRotate((r) => (r + 1) % 4)}
+          onClick={rotateScreen}
         >
           <RotateCw aria-hidden='true' />
         </Button>
@@ -104,7 +138,9 @@ export function ScreenShare({
           variant='outline'
           size='sm'
           type='button'
-          title='Fullscreen (Esc or tap the display to exit)'
+          onKeyDown={keys}
+          aria-keyshortcuts='F'
+          title='Fullscreen (F) · Esc or tap the display to exit'
           disabled={!live}
           onClick={toggleFullscreen}
         >
@@ -114,31 +150,29 @@ export function ScreenShare({
       <button
         ref={stage}
         type='button'
+        onKeyDown={keys}
         className='screen-stage'
         tabIndex={live || expanded ? 0 : -1}
         data-sideways={turn % 2 === 1 || undefined}
         aria-label='Toggle fullscreen for the live reMarkable display'
+        aria-disabled={!live && !expanded}
         onClick={toggleFullscreen}
-        onKeyDown={(event) => {
-          if (!expanded) return;
-          if (event.key === 'Escape') {
-            event.preventDefault();
-            setExpanded(false);
-          } else if (event.key === 'Tab') {
-            // The display is the only control in the expanded view.
-            event.preventDefault();
-          }
-        }}
       >
         <span hidden={!live} className='screen-paper' style={{ transform: `rotate(${turn * 90}deg)` }}>
           <canvas ref={canvas} aria-label='Live reMarkable display' />
           <span ref={pen} className='screen-pen' hidden aria-hidden='true' />
         </span>
       </button>
-      {!expanded && waiting && (
-        <p className='pointer-events-none relative col-start-1 row-start-2 place-self-center px-4 text-center text-sm text-muted-foreground'>
-          On your reMarkable, open <strong>Quick Settings</strong> and tap <strong>Screen Share</strong>.
-        </p>
+      {!expanded && !live && (
+        <output className='pointer-events-none relative col-start-1 row-start-2 max-w-md place-self-center px-4 text-center text-sm text-muted-foreground'>
+          {waiting ? (
+            <>
+              On your reMarkable, open <strong>Quick Settings</strong> and tap <strong>Screen Share</strong>.
+            </>
+          ) : (
+            status
+          )}
+        </output>
       )}
     </section>
   );

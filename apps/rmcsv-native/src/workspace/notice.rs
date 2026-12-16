@@ -1,31 +1,52 @@
 use super::*;
 
 impl Workspace {
+    pub(super) fn dismiss_error(&mut self, cx: &mut Cx) {
+        if self.error.take().is_none() {
+            self.session.update(cx, |st, cx| {
+                st.dismiss_notice();
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
     pub(super) fn notice(&self, cx: &mut Cx) -> Option<Div> {
         let p = self.palette;
         let signed_in = self.signed_in;
         let picking = self.picking();
-        let error = self
-            .error
-            .clone()
-            .or_else(|| self.session.read(cx).notice().map(str::to_owned));
+        let state = self.session.read(cx);
+        let error = self.error.as_deref().or_else(|| state.notice());
         let failed = error.is_some();
-        let can_refresh = signed_in && failed && self.error.is_none() && {
-            let state = self.session.read(cx);
-            state.status.is_none() && !state.writable()
+        let waiting = !failed && self.pending_exit.is_some();
+        if !signed_in && !waiting {
+            return None;
+        }
+        let can_refresh =
+            failed && self.error.is_none() && state.status.is_none() && !state.verified_online();
+        let (text, action) = if let Some(error) = error {
+            (error.to_owned(), "Dismiss")
+        } else if waiting {
+            let status = state.status.as_deref().unwrap_or("Saving…");
+            (format!("{status}  Will close when finished."), "Keep open")
+        } else if !picking {
+            (self.progress.clone()?, "Cancel")
+        } else {
+            return None;
         };
-        let waiting = self.pending_exit.is_some() && !failed;
-        let notice = error.or_else(|| {
-            if self.pending_exit.is_some() {
-                let status = self.session.read(cx).status.as_deref().unwrap_or("Saving…");
-                Some(format!("{status}  Will close when finished."))
-            } else if picking {
-                None
-            } else {
-                self.progress.clone()
-            }
-        });
-        let text = notice.filter(|_| signed_in || waiting)?;
+        let close = focusable(glyph("dismiss", "X", action, p), p).on_click(cx.listener(
+            move |s, _, _, cx| {
+                if failed {
+                    return s.dismiss_error(cx);
+                }
+                if waiting {
+                    s.pending_exit = None;
+                } else {
+                    s.cancel();
+                }
+                cx.notify();
+            },
+        ));
         let bottom = if picking {
             54.
         } else if self.reader.is_none() && !self.editing && self.library.selected.len() > 1 {
@@ -53,44 +74,20 @@ impl Workspace {
                         .bg(rgb(p.panel))
                         .shadow_md()
                         .when(failed, |s| s.child(icon("CircleAlert", 16., p.warning)))
-                        .child(div().min_w_0().child(text))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .id("notice-text")
+                                .when(failed, |s| s.role(Role::Alert))
+                                .child(text),
+                        )
                         .when(can_refresh, |bar| {
                             bar.child(
-                                button("retry-refresh", "Refresh", false, p)
+                                focusable(button("retry-refresh", "Refresh", false, p), p)
                                     .on_click(cx.listener(|s, _, _, cx| s.refresh(cx))),
                             )
                         })
-                        .child(
-                            glyph(
-                                "dismiss",
-                                "X",
-                                if waiting {
-                                    "Keep open"
-                                } else if failed {
-                                    "Dismiss"
-                                } else {
-                                    "Cancel"
-                                },
-                                p,
-                            )
-                            .on_click(cx.listener(
-                                move |s, _, _, cx| {
-                                    if waiting {
-                                        s.pending_exit = None;
-                                    } else if failed {
-                                        if s.error.take().is_none() {
-                                            s.session.update(cx, |st, cx| {
-                                                st.dismiss_notice();
-                                                cx.notify()
-                                            });
-                                        }
-                                    } else {
-                                        s.cancel()
-                                    }
-                                    cx.notify()
-                                },
-                            )),
-                        ),
+                        .child(close),
                 ),
         )
     }

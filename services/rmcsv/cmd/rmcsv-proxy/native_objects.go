@@ -280,7 +280,45 @@ func (b *nativeBackend) verifyAlternateIndex(ctx context.Context, id string, inc
 	return nil
 }
 
-func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claimed string) (string, error) {
+// Keep small transfers in memory. Unknown lengths and large attachments
+// use an unlinked file. The native reader only sees fully verified bytes.
+func (b *nativeBackend) stage(size int64, fill func(io.Writer) (int64, error)) (nativesync.Blob, error) {
+	var dst io.Writer
+	var src io.ReaderAt
+	var release func()
+	var buf bytes.Buffer
+	if size >= 0 && size <= wire.MaxBatchObjectBytes {
+		buf.Grow(int(size))
+		dst = &buf
+		release = func() { clear(buf.Bytes()) }
+	} else {
+		file, err := os.CreateTemp(b.dir, "transfer-")
+		if err != nil {
+			return nativesync.Blob{}, err
+		}
+		if err = os.Remove(file.Name()); err != nil {
+			file.Close()
+			return nativesync.Blob{}, err
+		}
+		dst, src = file, file
+		release = func() { file.Close() }
+	}
+	crc := crc32.New(nativeCRC)
+	n, err := fill(io.MultiWriter(dst, crc))
+	if err == nil && size >= 0 && n != size {
+		err = nativesync.ErrInvalid
+	}
+	if err != nil {
+		release()
+		return nativesync.Blob{}, err
+	}
+	if src == nil {
+		src = bytes.NewReader(buf.Bytes())
+	}
+	return nativesync.Blob{File: io.NewSectionReader(src, 0, n), CRC: nativesync.CRCText(crc.Sum32()), Close: release}, nil
+}
+
+func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, size int64, claimed string) (string, error) {
 	if !wire.ValidID(id) {
 		return "", nativesync.ErrInvalid
 	}
@@ -294,30 +332,30 @@ func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claim
 	if err := vault.Load(b.state, &owner); err != nil {
 		return "", err
 	}
-	f, err := os.CreateTemp(b.dir, "transfer-")
+	limit := int64(nativeFileLimit)
+	if size >= 0 {
+		limit = min(size, limit)
+	}
+	sum := sha256.New()
+	blob, err := b.stage(size, func(dst io.Writer) (int64, error) {
+		return io.Copy(io.MultiWriter(dst, sum), io.LimitReader(src, limit+1))
+	})
 	if err != nil {
 		return "", err
 	}
-	// Linux and macOS keep an unlinked transfer readable only by its open handle.
-	defer os.Remove(f.Name())
-	defer f.Close()
-	_ = os.Remove(f.Name())
-	sum, crc := sha256.New(), crc32.New(nativeCRC)
-	length, err := io.Copy(io.MultiWriter(f, sum, crc), io.LimitReader(src, nativeFileLimit+1))
-	if err != nil {
-		return "", err
-	}
+	defer blob.Close()
+	length := blob.File.Size()
 	if length > nativeFileLimit {
 		return "", nativesync.ErrLimit
 	}
-	actual := nativesync.CRCText(crc.Sum32())
+	actual := blob.CRC
 	if err = nativesync.CheckCRC(claimed, actual); err != nil {
 		return "", err
 	}
 	sha := hex.EncodeToString(sum.Sum(nil))
 	var uploadedIndex []nativeEntry
 	if sha != id {
-		entries, e := parseNativeIndex(io.NewSectionReader(f, 0, length), length)
+		entries, e := parseNativeIndex(io.NewSectionReader(blob.File, 0, length), length)
 		if e != nil || nativeLogical(entries) != id {
 			return "", nativesync.ErrInvalid
 		}
@@ -347,7 +385,7 @@ func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, claim
 	if !errors.Is(err, os.ErrNotExist) {
 		return "", err
 	}
-	ref, err := library.StoreNativeObject(ctx, &owner, io.NewSectionReader(f, 0, length))
+	ref, err := library.StoreNativeObject(ctx, &owner, blob.File)
 	if err == nil {
 		err = b.remember(id, ref)
 		if err == nil && uploadedIndex != nil {
@@ -372,23 +410,11 @@ func (b *nativeBackend) Open(ctx context.Context, id string) (nativesync.Blob, e
 	if err = vault.Load(b.state, &owner); err != nil {
 		return blob, err
 	}
-	f, err := os.CreateTemp(b.dir, "download-")
-	if err != nil {
-		return blob, err
-	}
-	if err = os.Remove(f.Name()); err != nil {
-		f.Close()
-		return blob, err
-	}
-	crc := crc32.New(nativeCRC)
-	if err = library.FetchNativeObject(ctx, &owner, ref, io.MultiWriter(f, crc)); err == nil {
-		_, err = f.Seek(0, io.SeekStart)
-	}
-	if err != nil {
-		f.Close()
-		return blob, err
-	}
-	return nativesync.Blob{File: f, CRC: nativesync.CRCText(crc.Sum32()), SHA: ref.Hash}, nil
+	blob, err = b.stage(ref.Size, func(dst io.Writer) (int64, error) {
+		return ref.Size, library.FetchNativeObject(ctx, &owner, ref, dst)
+	})
+	blob.SHA = ref.Hash
+	return blob, err
 }
 
 func (b *nativeBackend) writeIndex(ctx context.Context, entries []nativeEntry, root bool) (nativeEntry, error) {
@@ -439,7 +465,7 @@ func (b *nativeBackend) writeIndex(ctx context.Context, entries []nativeEntry, r
 	} else if !errors.Is(e, os.ErrNotExist) {
 		return out, e
 	}
-	_, err := b.Put(ctx, out.Hash, &payload, "")
+	_, err := b.Put(ctx, out.Hash, &payload, int64(payload.Len()), "")
 	if err == nil {
 		b.indexes.save(out.Hash, serializedSHA, entries)
 	}

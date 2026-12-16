@@ -10,6 +10,12 @@ mod sidebar;
 mod toolbar;
 mod view;
 
+// Catalog labels and queries are already lowercase. Split once per edit, not per row.
+pub(super) fn word_filter(query: &str) -> impl Fn(&str) -> bool {
+    let words: Vec<_> = query.split_whitespace().collect();
+    move |label| words.iter().all(|word| label.contains(word))
+}
+
 const ROW_HEIGHT: f32 = 30.;
 pub(super) const SELECTION_HEIGHT: f32 = 36.;
 const FAVORITES: &str = ":favorites";

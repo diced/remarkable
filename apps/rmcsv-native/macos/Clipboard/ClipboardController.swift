@@ -7,7 +7,7 @@ struct ClipboardStatus: Encodable, Equatable {
     let tabletReady: Bool
     let devices: [String]
     let selected: Int?
-    let connected: Bool, canSend: Bool, busy: Bool, automatic: Bool, paused: Bool
+    let connected: Bool, canReconnect: Bool, canSend: Bool, busy: Bool, automatic: Bool, paused: Bool
     let ttl: Int?
 }
 
@@ -101,13 +101,18 @@ final class ClipboardController: NSObject {
     private var feedbackSymbol: String?
     private var feedbackTimer: Timer?
 
+    private var canReconnect: Bool {
+        current != nil && channel == nil && !busy && !asleep && !displaysAsleep && lastPath?.status != .unsatisfied
+    }
+
     var clipboardStatus: ClipboardStatus {
         let id = policy.activeID
         return ClipboardStatus(
             status: status, feedback: feedback, feedbackSymbol: feedbackSymbol,
             tabletReady: state?.tablet == true, devices: peers.map(deviceName),
             selected: peers.firstIndex { $0.id == id }, connected: state != nil,
-            canSend: canShare, busy: busy, automatic: policy.automaticSelection, paused: policy.paused, ttl: state?.ttl)
+            canReconnect: canReconnect, canSend: canShare, busy: busy,
+            automatic: policy.automaticSelection, paused: policy.paused, ttl: state?.ttl)
     }
 
     func perform(_ action: String, value: Int = 0, version: Int? = nil) {
@@ -126,16 +131,9 @@ final class ClipboardController: NSObject {
                 return
             }
             sendClipboard(manual: true, version: currentVersion)
-        case "reconnect" where state == nil && current != nil:
-            guard lastPath?.status != .unsatisfied else {
-                showFeedback("Waiting for a network connection", symbol: "wifi.slash")
-                return
-            }
-            if channel == nil {
-                failures = 0
-                connectIfNeeded()
-            }
-            showFeedback("Connecting…", symbol: "arrow.clockwise")
+        case "reconnect" where canReconnect:
+            failures = 0
+            connectIfNeeded()
         case "pause": togglePause()
         case "automatic": toggleAuto()
         case "ttl": setTTL(seconds: value)
@@ -278,6 +276,7 @@ final class ClipboardController: NSObject {
             try c.start(storage.arguments("sync", route, pin: peer.pin))
             connectedEndpoint = route
             connectionTimer = timer(after: 12, selector: #selector(handshakeTimedOut))
+            notifyChange()
         } catch {
             failed()
         }
@@ -402,7 +401,8 @@ final class ClipboardController: NSObject {
                 command(["op": "clear", "id": clip.id])
                 return
             }
-            switch board.accept(verified, at: version) {
+            let receipt = board.accept(verified, at: version)
+            switch receipt {
             case .copied:
                 showFeedback(Self.copyMessage, symbol: "checkmark.circle")
                 transfers.cancelSend("Tablet copy interrupted the send")
@@ -412,13 +412,12 @@ final class ClipboardController: NSObject {
             case .ownedReplay:
                 // A replay can need another receipt, never another banner.
                 command(["op": "ack", "id": clip.id])
-            case .discardedReplay:
+            case .discardedReplay, .superseded, .failed:
+                board.discard(clip)
                 command(["op": "clear", "id": clip.id])
-            case .superseded:
-                command(["op": "clear", "id": clip.id])
-                if clip.manual { showFeedback("Kept your newer clipboard item") }
-            case .failed:
-                if clip.manual { showFeedback("Couldn’t copy the item. Send it again.") }
+                guard clip.manual else { return }
+                if receipt == .superseded { showFeedback("Kept your newer clipboard item") }
+                if receipt == .failed { showFeedback("Couldn’t copy the item. Send it again.") }
             }
         case .clear:
             board.clearOwned()
@@ -453,6 +452,7 @@ final class ClipboardController: NSObject {
     private var status: String {
         if let operation = pairing.status { return operation }
         if current == nil { return "No paired reMarkable" }
+        if state == nil && channel != nil { return "Connecting to reMarkable…" }
         if state == nil && lastPath?.status == .unsatisfied { return "Waiting for a network connection" }
         guard let state else { return policy.paused ? "Paused · waiting for tablet" : "Waiting for reMarkable" }
         if let pending = policy.pendingPause, pending != state.paused {

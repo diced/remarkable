@@ -28,6 +28,7 @@ pub(super) struct Reader {
     layout: Layout,
     widest: f32,
     pinch: Option<Point<Pixels>>,
+    initial_offset: [f32; 2],
     pending_match: Option<Point<f32>>,
     quick_match: Option<Arc<handwriting::Hit>>,
     preview_settle: Option<Debounce>,
@@ -79,10 +80,14 @@ impl Reader {
         prefs: &crate::session::Preferences,
     ) -> Self {
         let n = book.pages.len();
-        let page = prefs
+        let saved = prefs
             .positions
             .get(&item.id)
-            .and_then(|page| book.pages.iter().position(|p| &p.id == page))
+            .and_then(|page| book.pages.iter().position(|p| &p.id == page));
+        let initial_offset = saved
+            .map(|_| prefs.page_offset(&item.id))
+            .unwrap_or_default();
+        let page = saved
             .or(book.initial)
             .or(item.last_opened_page)
             .unwrap_or(0)
@@ -114,6 +119,7 @@ impl Reader {
                 .fold(0., f32::max),
             layout: Layout::default(),
             pinch: None,
+            initial_offset,
             pending_match: None,
             quick_match: None,
             preview_settle: None,
@@ -280,8 +286,9 @@ impl Workspace {
         let Some(reader) = &self.reader else { return };
         if let Some(page) = reader.doc.pages.get(reader.page) {
             self.session.update(cx, |s, cx| {
-                if s.prefs.positions.get(&reader.id) != Some(&page.id) {
-                    s.prefs.positions.insert(reader.id.clone(), page.id.clone());
+                if s.prefs
+                    .record_position(&reader.id, &page.id, reader.page_offset())
+                {
                     s.save_settings(cx);
                 }
             });
@@ -332,9 +339,7 @@ impl Workspace {
                 if e.is_held {
                     r.defer_detail(cx);
                 }
-                if page != r.page {
-                    self.record_page(cx);
-                }
+                self.record_page(cx);
                 cx.notify();
             }
             _ => return,

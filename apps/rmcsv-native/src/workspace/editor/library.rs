@@ -46,15 +46,16 @@ impl SourceList {
             return;
         }
         self.index = Arc::downgrade(index);
-        let query = self.search.read(cx).value().trim().to_lowercase();
+        let query = search_text(self.search.read(cx).value().trim());
         self.rows = if query.is_empty() {
             index.documents.clone()
         } else {
+            let matches = crate::workspace::library::word_filter(&query);
             index
                 .documents
                 .iter()
                 .copied()
-                .filter(|&i| index.labels[i].contains(&query))
+                .filter(|&i| matches(&index.labels[i].text))
                 .collect()
         };
         self.cursor = None;
@@ -78,7 +79,7 @@ impl Workspace {
         }
     }
 
-    pub(super) fn source_key(&mut self, key: &str, cx: &mut Cx) {
+    pub(super) fn source_key(&mut self, key: &str, w: &mut Window, cx: &mut Cx) {
         let Some(editor) = &mut self.editor else {
             return;
         };
@@ -87,6 +88,7 @@ impl Workspace {
         if key == "enter" {
             if let Some(row) = list.cursor {
                 let id = self.library.docs[list.rows[row]].id.clone();
+                w.focus(&self.focus, cx);
                 self.add_book(id, cx);
             }
             return;

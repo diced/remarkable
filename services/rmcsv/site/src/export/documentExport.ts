@@ -1,4 +1,4 @@
-import { fileStem } from '../library/download';
+import { downloadBlob, fileStem } from '../library/download';
 import {
   degrees,
   PDFDocument,
@@ -14,6 +14,7 @@ import {
 import { storedZip } from '../library/zip';
 import type { Library, LibraryDocument } from '../library/types';
 import { bindLinks, sourceLinks } from '../pdf-tools/pdfToolsLinks';
+import { takePNG, withPDFBackground } from '../render/png';
 import type { Artwork, RenderedDocument } from '../render/pages';
 import { drawVectorPage, embedArtworkImages, vectorArtwork } from './vectorPage';
 
@@ -22,33 +23,6 @@ export type ExportFormat = 'pdf' | 'zip' | 'png' | 'svg' | 'rmdoc' | 'original-p
 export type ExportResult = { blob: Blob; filename: string; warnings: string[] };
 const limit = 256 << 20;
 const rasterWidth = 2560;
-
-async function imageBytes(canvas: HTMLCanvasElement): Promise<Uint8Array<ArrayBuffer>> {
-  try {
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (value) => (value ? resolve(value) : reject(Error('The browser could not encode this page.'))),
-        'image/png',
-      );
-    });
-    return new Uint8Array(await blob.arrayBuffer());
-  } finally {
-    canvas.width = 0;
-    canvas.height = 0;
-  }
-}
-
-async function dataURL(bytes: Uint8Array<ArrayBuffer>) {
-  const blob = new Blob([bytes], { type: 'image/png' });
-  bytes.fill(0);
-  return new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () =>
-      typeof reader.result === 'string' ? resolve(reader.result) : reject(Error('Invalid PDF page image.'));
-    reader.onerror = () => reject(Error('Could not encode the PDF background.'));
-    reader.readAsDataURL(blob);
-  });
-}
 
 // Place a display-oriented transparent overlay in the PDF's unrotated user space.
 // PDF.js displays the intersection of CropBox and MediaBox, including box offsets.
@@ -153,9 +127,9 @@ async function pdfBytes(
     signal.throwIfAborted();
     const index = number - 1,
       sheet = book.pages[index];
-    const art = sheet.annotated || sheet.sourcePage === null ? await readArtwork(book, index, signal) : null;
+    const art = sheet.scene || sheet.sourcePage === null ? await readArtwork(book, index, signal) : null;
     let page: PDFPage | undefined;
-    if (source && copier && sheet.sourcePage !== null && (!sheet.annotated || art?.documentVisible)) {
+    if (source && copier && sheet.sourcePage !== null && (!sheet.scene || art?.documentVisible)) {
       const original = sheet.sourcePage + 1;
       source.prepare(original);
       const node = copier.copy(source.input.getPage(sheet.sourcePage).node);
@@ -163,7 +137,7 @@ async function pdfBytes(
       copies.push(page);
       sourceNumbers.push(original);
     }
-    if (!page || sheet.annotated) {
+    if (!page || sheet.scene) {
       if (art) {
         warn(art.warnings);
         if (page) extendSheet(page, art);
@@ -188,7 +162,8 @@ async function pdfBytes(
       warn(['Complex page artwork is rasterized in this PDF.']);
       const result = await book.render(index, rasterWidth, signal, { overlayOnly: !!page });
       warn(result.warnings);
-      const bytes = await imageBytes(result.canvas);
+      const image = await takePNG(result.canvas, signal);
+      const bytes = new Uint8Array(await image.arrayBuffer());
       try {
         signal.throwIfAborted();
         embeddedSize += bytes.length;
@@ -224,23 +199,8 @@ async function svgBytes(
   if (book.pages[index].sourcePage === null || !art.documentVisible) return new TextEncoder().encode(art.svg);
   const background = await book.render(index, rasterWidth, signal, { backgroundOnly: true });
   warn(background.warnings);
-  const url = await dataURL(await imageBytes(background.canvas));
-  signal.throwIfAborted();
-  const xml = new DOMParser().parseFromString(art.svg, 'image/svg+xml');
-  const svg = xml.documentElement;
-  if (svg.localName !== 'svg' || svg.namespaceURI !== 'http://www.w3.org/2000/svg')
-    throw Error('The page artwork could not be exported.');
-  const box = (svg.getAttribute('viewBox') ?? '')
-    .trim()
-    .split(/[\s,]+/)
-    .map(Number);
-  const [x, y, width, height] =
-    box.length === 4 && box.every(Number.isFinite) ? box : [0, 0, art.width, art.height];
-  const image = xml.createElementNS(svg.namespaceURI, 'image');
-  for (const [key, value] of Object.entries({ x, y, width, height, href: url, preserveAspectRatio: 'none' }))
-    image.setAttribute(key, String(value));
-  svg.prepend(image);
-  return new TextEncoder().encode(new XMLSerializer().serializeToString(xml));
+  const image = await takePNG(background.canvas, signal);
+  return new TextEncoder().encode(await withPDFBackground(art.svg, image, signal));
 }
 
 export async function exportDocument(
@@ -255,10 +215,13 @@ export async function exportDocument(
   signal.throwIfAborted();
   const title = fileStem(doc.title);
   if (format === 'rmdoc' || format === 'original-pdf' || format === 'epub') {
-    const original = format === 'original-pdf' ? true : format === 'epub' ? 'epub' : false;
-    const blob = await library.download(doc.id, original, signal);
+    const ext = format === 'original-pdf' ? 'pdf' : format;
+    const blob =
+      ext === 'pdf' && book
+        ? downloadBlob(await book.originalPDF(signal), 'application/pdf')
+        : await library.download(doc.id, ext, signal);
     signal.throwIfAborted();
-    return { blob, filename: title + '.' + (format === 'original-pdf' ? 'pdf' : format), warnings: [] };
+    return { blob, filename: title + '.' + ext, warnings: [] };
   }
   if (
     !book ||
@@ -278,8 +241,7 @@ export async function exportDocument(
   try {
     if (format === 'pdf') {
       const bytes = await pdfBytes(book, pages, source, signal, warn, progress);
-      const blob = new Blob([bytes], { type: 'application/pdf' });
-      bytes.fill(0);
+      const blob = downloadBlob(bytes, 'application/pdf');
       return { blob, filename: title + '.pdf', warnings: [...messages] };
     }
     const suffix = format === 'zip' ? 'pdf' : format;
@@ -292,27 +254,29 @@ export async function exportDocument(
       done = 0;
     const render = async ({ number }: { number: number }) => {
       signal.throwIfAborted();
-      let bytes: Uint8Array<ArrayBuffer>;
-      if (format === 'zip') bytes = await pdfBytes(book, [number], source, signal, warn, () => {});
-      else if (format === 'svg') bytes = await svgBytes(book, number - 1, signal, warn);
+      let data: Uint8Array<ArrayBuffer> | Blob;
+      if (format === 'zip') data = await pdfBytes(book, [number], source, signal, warn, () => {});
+      else if (format === 'svg') data = await svgBytes(book, number - 1, signal, warn);
       else {
         const result = await book.render(number - 1, rasterWidth, signal);
         warn(result.warnings);
-        bytes = await imageBytes(result.canvas);
+        data = await takePNG(result.canvas, signal);
       }
       signal.throwIfAborted();
-      total += bytes.length;
+      total += data instanceof Blob ? data.size : data.length;
       if (total > limit) throw Error('This selection exceeds the 256 MiB browser export limit.');
       progress(++done, pages.length);
-      return bytes;
+      return data;
     };
     if (members.length === 1 && format !== 'zip') {
-      const bytes = await render(members[0]);
-      const blob = new Blob([bytes], { type: format === 'svg' ? 'image/svg+xml' : 'image/png' });
-      bytes.fill(0);
+      const data = await render(members[0]);
+      const blob = data instanceof Blob ? data : downloadBlob(data, 'image/svg+xml');
       return { blob, filename: members[0].path, warnings: [...messages] };
     }
-    const blob = await storedZip(members, render);
+    const blob = await storedZip(members, async (member) => {
+      const data = await render(member);
+      return data instanceof Blob ? new Uint8Array(await data.arrayBuffer()) : data;
+    });
     return {
       blob: blob.slice(0, blob.size, 'application/zip'),
       filename: title + '-' + suffix + '.zip',

@@ -13,4 +13,4 @@ python3 scripts/build-tablet.py
 python3 scripts/device.py install
 ```
 
-Use `update` for a later build. To restore the stock Share menu, run `python3 scripts/device.py uninstall` and reload xochitl. The other extensions stay installed.
+Use `update` for a later build or `rollback` to restore the previous one. To restore the stock Share menu, run `python3 scripts/device.py uninstall`. Reload xochitl through XOVI after a change.

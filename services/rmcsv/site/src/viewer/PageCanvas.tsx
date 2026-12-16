@@ -1,8 +1,30 @@
 import { Button } from '@/components/ui/button';
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RenderedDocument } from '../render/pages';
-import type { PageRenderQueue } from './pageRenderQueue';
+import type { DrawPage, PageRenderQueue } from './pageRenderQueue';
 import type { Size } from './pageLayout';
+
+// Scrolling changes a pending job's priority. It never invalidates a finished image.
+function usePageRequest(queue: PageRenderQueue, priority: number) {
+  const job = useRef<ReturnType<PageRenderQueue['request']> | null>(null);
+  const rank = useRef(priority);
+  useEffect(() => {
+    rank.current = priority;
+    job.current?.setPriority(priority);
+  }, [priority]);
+
+  return useCallback(
+    (draw: DrawPage) => {
+      const work = queue.request(rank.current, draw);
+      job.current = work;
+      return () => {
+        job.current = null;
+        work.cancel();
+      };
+    },
+    [queue],
+  );
+}
 
 export function PageCanvas({
   book,
@@ -12,6 +34,7 @@ export function PageCanvas({
   queue,
   priority,
   onMeasure,
+  onReload,
 }: {
   book: RenderedDocument;
   number: number;
@@ -20,26 +43,24 @@ export function PageCanvas({
   queue: PageRenderQueue;
   priority: number;
   onMeasure: (n: number, size: Size) => void;
+  onReload?: () => void;
 }) {
   const target = useRef<HTMLDivElement>(null);
-  const [notice, setNotice] = useState(''),
-    [failed, setFailed] = useState(''),
-    [attempt, retry] = useState(0);
-  const [ready, setReady] = useState(false);
-  const job = useRef<ReturnType<PageRenderQueue['request']> | null>(null);
-  const rank = useRef(priority);
+  const [status, setStatus] = useState<{ error?: string; notice?: string; preview?: boolean }>();
+  const [attempt, setAttempt] = useState(0);
+  function retry() {
+    if (onReload) return onReload();
+    setStatus(undefined);
+    setAttempt((n) => n + 1);
+  }
+  const request = usePageRequest(queue, priority);
   useEffect(() => {
-    rank.current = priority;
-    job.current?.setPriority(priority);
-  }, [priority]);
-  useEffect(() => {
-    const stop = new AbortController(),
-      el = target.current;
+    const el = target.current;
     if (!el) return;
-    const request = queue.request(rank.current, async () => {
+    return request(async (signal) => {
       try {
-        const painted = await book.render(number - 1, width * ratio, stop.signal);
-        if (stop.signal.aborted) {
+        const painted = await book.render(number - 1, width * ratio, signal);
+        if (signal.aborted) {
           painted.canvas.width = 0;
           return;
         }
@@ -47,20 +68,13 @@ export function PageCanvas({
         const old = el.firstElementChild;
         el.replaceChildren(painted.canvas);
         if (old instanceof HTMLCanvasElement) old.width = 0;
-        setReady(true);
-        setFailed('');
-        setNotice(painted.warnings.join(' '));
+        setStatus({ notice: painted.warnings.join(' '), preview: painted.preview });
       } catch (error) {
-        if (!stop.signal.aborted)
-          setFailed(error instanceof Error ? error.message : 'Could not draw this sheet.');
+        if (!signal.aborted)
+          setStatus({ error: error instanceof Error ? error.message : 'Could not draw this sheet.' });
       }
     });
-    job.current = request;
-    return () => {
-      stop.abort();
-      request.cancel();
-    };
-  }, [book, number, width, ratio, queue, onMeasure, attempt]);
+  }, [book, number, width, ratio, request, onMeasure, attempt]);
   useEffect(() => {
     const el = target.current;
     return () => {
@@ -71,19 +85,24 @@ export function PageCanvas({
   return (
     <>
       <div ref={target} className='rd-paint' />
-      {!ready && !failed && <span className='rd-sheet-loading'>Opening page…</span>}
-      {failed && (
+      {!status && <span className='rd-sheet-loading'>Opening page…</span>}
+      {status?.error && (
         <div className='rd-page-error rd-message'>
-          <output>{failed}</output>
-          <Button variant='outline' onClick={() => retry((n) => n + 1)}>
-            Retry page
+          <output>{status.error}</output>
+          <Button type='button' variant='outline' onClick={retry}>
+            {onReload ? 'Retry PDF' : 'Retry page'}
           </Button>
         </div>
       )}
-      {notice && (
+      {status?.notice && (
         <details className='rd-warning'>
-          <summary>Page rendering notice</summary>
-          <p>{notice}</p>
+          <summary>{status.preview ? 'Tablet preview' : 'Page rendering notice'}</summary>
+          <p>{status.notice}</p>
+          {status.preview && (
+            <Button type='button' size='sm' variant='outline' onClick={retry}>
+              {onReload ? 'Retry PDF' : 'Retry full page'}
+            </Button>
+          )}
         </details>
       )}
     </>
@@ -103,35 +122,26 @@ export function PageThumbnail({
   priority?: number;
   detailWidth?: number;
 }) {
-  const [src, setSrc] = useState('');
+  const [src, setSrc] = useState<string | null>('');
+  const request = usePageRequest(queue, priority);
   useEffect(() => {
-    const stop = new AbortController();
     let url = '';
-    const work = queue.request(priority, async () => {
+    const cancel = request(async (signal) => {
       try {
-        let blob: Blob;
-        if (detailWidth) {
-          const { canvas } = await book.render(number - 1, detailWidth, stop.signal);
-          try {
-            blob = await new Promise<Blob>((resolve, reject) =>
-              canvas.toBlob((b) => (b ? resolve(b) : reject(Error('Preview unavailable.')))),
-            );
-          } finally {
-            canvas.width = 0;
-          }
-        } else blob = await book.thumbnail(number - 1, stop.signal);
-        if (stop.signal.aborted) return;
+        const blob = await book.thumbnail(number - 1, signal, detailWidth);
+        if (signal.aborted) return;
         url = URL.createObjectURL(blob);
         setSrc(url);
       } catch {
-        /* The page number still navigates when its thumb is unavailable. */
+        if (!signal.aborted) setSrc(null);
       }
     });
     return () => {
-      stop.abort();
-      work.cancel();
+      cancel();
       if (url) URL.revokeObjectURL(url);
     };
-  }, [book, number, queue, priority, detailWidth]);
-  return <span className='rd-thumb-image'>{src && <img alt='' src={src} />}</span>;
+  }, [book, number, request, detailWidth]);
+  return (
+    <span className='rd-thumb-image'>{src === null ? 'No preview' : src && <img alt='' src={src} />}</span>
+  );
 }

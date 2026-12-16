@@ -48,14 +48,15 @@ impl EditRequest {
     }
 
     fn filter_folders(&mut self, index: &crate::session::Index, query: &str, edited: bool) {
-        let query = query.trim().to_lowercase();
+        let query = search_text(query.trim());
         self.choices = if query.is_empty() {
             self.eligible.clone()
         } else {
+            let matches = crate::workspace::library::word_filter(&query);
             self.eligible
                 .iter()
                 .copied()
-                .filter(|&row| index.folders[row].search.contains(&query))
+                .filter(|&row| matches(&index.folders[row].search))
                 .collect()
         };
         self.cursor = self.destination.as_ref().and_then(|dest| {

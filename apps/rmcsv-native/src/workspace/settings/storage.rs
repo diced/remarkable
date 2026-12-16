@@ -206,21 +206,26 @@ impl Workspace {
         let changes = usage.pending;
         let pending_limit = usage.pending_limit;
         let pending_note = if usage.conflicts > 0 {
-            format!("{} need attention", usage.conflicts)
+            if usage.conflicts == 1 {
+                "1 needs attention".to_owned()
+            } else {
+                format!("{} need attention", usage.conflicts)
+            }
         } else {
             format!("{} of {} slots", changes.count, pending_limit.count)
         };
         let ink = usage.handwriting;
         let versions = usage.revisions.count;
-        let description = format!(
-            "{} objects · {versions} {}",
-            usage.objects.count,
-            if versions == 1 {
+        let description = if state.storage.measuring_server {
+            "Updating…".to_owned()
+        } else {
+            let unit = if versions == 1 {
                 "revision"
             } else {
                 "revisions"
-            }
-        );
+            };
+            format!("{} objects · {versions} {unit}", usage.objects.count)
+        };
         let same_revision = snapshot.revision == usage.revisions.count;
         let objects = usage.objects.bytes.saturating_add(usage.revisions.bytes);
         let retained = if same_revision {
@@ -295,22 +300,12 @@ impl Workspace {
     }
 
     fn remove_shared_prompt(&self, w: &mut Window, cx: &mut Cx) {
-        let generation = self.generation;
-        let result=w.prompt(PromptLevel::Warning,"Remove synced handwriting?",
-            Some("This turns off sync here and removes the server copy. Notebooks and local results stay intact. Other computers with sync enabled can upload their results again."),
-            &[PromptButton::cancel("Cancel"),PromptButton::new("Remove from server")],cx);
-        cx.spawn(async move |owner, cx| {
-            if matches!(result.await, Ok(1)) {
-                let _ = owner.update(cx, |s, cx| {
-                    s.session.update(cx, |state, cx| {
-                        if state.generation == generation {
-                            state.clear_shared_ink(cx)
-                        }
-                    })
-                });
-            }
-        })
-        .detach();
+        self.confirm_removal(
+            "Remove synced handwriting?",
+            "This turns off sync here and removes the server copy. Notebooks and local results stay intact. Other computers with sync enabled can upload their results again.",
+            "Remove from server",
+            w, cx, Session::clear_shared_ink,
+        );
     }
 
     fn local_storage(&self, info: StorageUsage, status: Option<&'static str>, cx: &Cx) -> Div {
@@ -429,26 +424,9 @@ impl Workspace {
             return button.opacity(0.45).cursor_default();
         }
         focusable(button, p).on_click(cx.listener(move |s, _, w, cx| {
-            let generation = s.generation;
-            let result = w.prompt(
-                PromptLevel::Warning,
-                title,
-                Some(&detail),
-                &[PromptButton::cancel("Cancel"), PromptButton::new(action)],
-                cx,
-            );
-            cx.spawn(async move |owner, cx| {
-                if matches!(result.await, Ok(1)) {
-                    let _ = owner.update(cx, |s, cx| {
-                        s.session.update(cx, |state, cx| {
-                            if state.generation == generation {
-                                state.clear_local(data, cx);
-                            }
-                        })
-                    });
-                }
-            })
-            .detach();
+            s.confirm_removal(title, &detail, action, w, cx, move |st, cx| {
+                st.clear_local(data, cx)
+            });
         }))
     }
 }

@@ -15,6 +15,10 @@ export function save(key: string, value: string) {
     /* Storage may be disabled. */
   }
 }
+export function positionKey(vault: string, id: string) {
+  return 'position/' + vault + '/' + id;
+}
+
 export function position(key: string, book: RenderedDocument): { page: number; anchor?: ReadingAnchor } {
   try {
     const data: unknown = JSON.parse(preference(key));

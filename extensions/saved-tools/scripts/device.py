@@ -1,8 +1,6 @@
 #!/usr/bin/env python3
 """Stage the Saved Tools notebook extension for the next xochitl launch."""
-import argparse
 import hashlib
-import os
 from pathlib import Path
 import re
 import shlex
@@ -10,26 +8,16 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT.parents[1] / "tools"))
-from tablet_compat import TARGET_CHECK, run_on_tablet
-from tablet_package import archive, manifest
+from tablet_compat import TARGET_CHECK, device_args, run_on_tablet
+from tablet_package import archive, manifest, staged_files
 
 PATCH = "saved-tools.qmd"
 INSTALL_ROOT = "/home/root/.local/share/saved-tools"
 
 
 def package(root=ROOT):
-    ui = root / "tablet/ui"
-    build = root / "build/tablet"
-    source = {name: ui / name for name in (PATCH, "Store.qml", "SavedPen.qml")}
-    source["native/qmldir"] = root / "tablet/native/qmldir"
-    pieces = {}
-    for name, path in source.items():
-        data = (build / name).read_bytes()
-        if path.read_bytes() != data:
-            raise SystemExit(f"Stale {name}. Run scripts/build-tablet.py.")
-        pieces[name] = data
-    library = "native/libsavedtools.so"
-    pieces[library] = (build / library).read_bytes()
+    ui = (PATCH, "Store.qml", "SavedPen.qml")
+    pieces = staged_files(root, ui, binaries=["native/libsavedtools.so"])
 
     # Each patched scene keeps absolute URLs for the release it loaded. Updating
     # the published QMD does not move the assets used by an existing scene.
@@ -37,7 +25,7 @@ def package(root=ROOT):
     prefix = INSTALL_ROOT.encode()
     local_url = re.compile(re.escape(prefix) + rb"""(?=/|["'])""")
     versioned = prefix + b"/releases/" + key.encode()
-    for name in source:
+    for name in (*ui, "native/qmldir"):
         pieces[name] = local_url.sub(versioned, pieces[name])
     return key, archive(pieces)
 
@@ -157,10 +145,7 @@ echo "Saved Tools removed from the active QMDs. Presets and release files are re
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=ACTIONS)
-    parser.add_argument("--host", default=os.getenv("RM_HOST", "root@remarkable"))
-    args = parser.parse_args()
+    args = device_args(__doc__, ACTIONS)
     key, archive = package() if args.action in ("install", "update") else ("", None)
     script = BASE + f"key={shlex.quote(key)}\n" + ACTIONS[args.action]
     return run_on_tablet(args.host, script, archive)

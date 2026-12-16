@@ -119,25 +119,42 @@ impl Reader {
         self.page = found.unwrap_or(previous.page.min(last));
         self.thumbs.reveal(self.page, ScrollStrategy::Center);
 
-        let top = previous.pages.logical_scroll_top();
-        if found.is_none() || top.item_ix != previous.page || previous.layout.height == 0. {
-            return;
+        self.initial_offset = if found.is_some() {
+            previous.page_offset()
+        } else {
+            [0.; 2]
+        };
+    }
+
+    // Page widths keep the same line in view as a sheet grows, or when the
+    // viewport changes between a jump, a reload and reopening the notebook.
+    pub(super) fn page_offset(&self) -> [f32; 2] {
+        if self.layout.height == 0. {
+            return self.initial_offset;
         }
-        // Preserve the position in a long sheet as it grows. Re-clamp if
-        // the synced page is shorter or has a smaller horizontal extent.
+        let top = self.pages.logical_scroll_top();
+        let (width, height) = self.layout.page_size(&self.doc.pages[self.page]);
+        let width = width.max(1.);
+        let x = f32::from(self.horizontal.offset().x) - self.layout.center();
+        let y = if top.item_ix == self.page && height > self.layout.height + 0.5 {
+            f32::from(top.offset_in_item)
+        } else {
+            0.
+        };
+        [x / width, y / width]
+    }
+
+    pub(super) fn restore_offset(&self, [x, y]: [f32; 2]) {
         let page = &self.doc.pages[self.page];
-        self.layout = previous.layout;
-        let (old_width, _) = self.layout.page_size(old);
         let (width, height) = self.layout.page_size(page);
-        let y = (f32::from(top.offset_in_item) * width / old_width)
-            .min((height - self.layout.height).max(0.));
+        self.horizontal.set_offset(
+            self.layout
+                .horizontal_offset(page, self.layout.center() + x * width),
+        );
         self.pages.scroll_to(ListOffset {
             item_ix: self.page,
-            offset_in_item: px(y),
+            offset_in_item: px((y * width).clamp(0., (height - self.layout.height).max(0.))),
         });
-        let x = f32::from(previous.horizontal.offset().x);
-        self.horizontal
-            .set_offset(self.layout.horizontal_offset(page, x));
     }
 
     // An unmeasured GPUI list row has zero height. After a long page
@@ -211,6 +228,7 @@ impl Reader {
 
     pub(super) fn set_page(&mut self, index: usize) {
         if index != self.page {
+            self.initial_offset = [0.; 2];
             self.quick_match = None;
             self.pending_match = None;
         }
@@ -282,11 +300,12 @@ impl Reader {
         // the top, even when the page is dozens of screens tall.
         let from_fit = old.zoom == 0. && self.zoom == -1. && pinch.is_none();
         if old.height == 0. || self.zoom == 0. || from_fit || self.pending_match.is_some() {
-            self.horizontal.set_offset(point(px(next.center()), px(0.)));
-            self.pages.scroll_to(ListOffset {
-                item_ix: self.page,
-                offset_in_item: px(0.),
-            });
+            let offset = if old.height == 0. && self.pending_match.is_none() {
+                self.initial_offset
+            } else {
+                [0.; 2]
+            };
+            self.restore_offset(offset);
         } else {
             // Keep the paper under the pinch center stationary. Keyboard zoom
             // and window resizing use the center of the reading area instead.

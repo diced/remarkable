@@ -16,7 +16,6 @@ import Foundation
         var phase=0, passed=false, failed=false
         func send(_ clip:Clip?) {
             guard let clip, let bytes=try? JSONEncoder().encode(clip), link.send(bytes) else {failed=true;return}
-            clipboard.didSend(clip)
         }
         func settings(_ obj:[String:Any]) {
             guard let bytes=try? JSONSerialization.data(withJSONObject:obj),link.send(bytes) else {failed=true;return}

@@ -3,6 +3,7 @@
 use super::{Line, Query, Target, Word};
 use serde::{Deserialize, Serialize};
 use std::{
+    borrow::Cow,
     collections::HashMap,
     sync::{Arc, Mutex, OnceLock},
 };
@@ -16,15 +17,22 @@ pub(super) struct Sheet {
     pub skipped: bool,
 }
 
+pub(super) fn sheet_text(lines: &[Line]) -> Cow<'_, str> {
+    match lines {
+        [line] => Cow::Borrowed(&line.text),
+        _ => Cow::Owned(
+            lines
+                .iter()
+                .map(|l| l.text.as_str())
+                .collect::<Vec<_>>()
+                .join(" "),
+        ),
+    }
+}
+
 impl Sheet {
     pub fn new(page: usize, key: [u8; 32], lines: Arc<[Line]>) -> Self {
-        let folded = lines
-            .iter()
-            .map(|l| l.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase()
-            .into_boxed_str();
+        let folded = sheet_text(&lines).to_lowercase().into_boxed_str();
         Self {
             page,
             key,
@@ -64,6 +72,8 @@ pub(super) struct Record {
     postings: Vec<u32>,
     #[serde(skip)]
     bytes: OnceLock<usize>,
+    #[serde(skip)]
+    presence: OnceLock<Presence>,
 }
 
 // Adjacent sorted postings differ by very little. Postcard encodes these
@@ -111,6 +121,7 @@ impl Record {
 
     pub fn build(&mut self) {
         self.bytes.take();
+        self.presence.take();
         self.postings.clear();
         for (id, sheet) in self.pages.iter().enumerate() {
             let mut add = |text: &str| {
@@ -133,17 +144,21 @@ impl Record {
         &self.postings[start..start + len]
     }
 
-    pub fn candidates(&self, query: &Query) -> Vec<usize> {
+    pub fn candidates(&self, query: &Query) -> impl Iterator<Item = usize> {
         let grams = &query.grams;
-        let ids = |list: &[u32]| {
-            list.iter()
-                .map(|p| (p & 0xffff) as usize)
-                .collect::<Vec<_>>()
-        };
-        if grams.is_empty() {
-            return (0..self.pages.len()).collect();
-        }
-        if !query.fuzzy {
+        let mut all = 0;
+        let (a, b) = if grams.is_empty() {
+            all = self.pages.len();
+            (&[][..], &[][..])
+        } else if query.fuzzy {
+            // One edit cannot destroy both of two disjoint trigrams.
+            grams
+                .iter()
+                .zip(&grams[3..])
+                .map(|(&left, &right)| (self.list(left), self.list(right)))
+                .min_by_key(|(l, r)| l.len() + r.len())
+                .expect("fuzzy queries have at least six letters")
+        } else {
             let mut best = self.list(grams[0]);
             for &key in &grams[1..] {
                 if best.is_empty() {
@@ -154,22 +169,18 @@ impl Record {
                     best = list;
                 }
             }
-            return ids(best);
-        }
-        // A single edit cannot destroy both of two disjoint trigrams.
-        // Pick the least frequent pair so a common suffix doesn't force
-        // fuzzy comparisons against every word in the document.
-        let (a, b) = grams
-            .iter()
-            .zip(&grams[3..])
-            .map(|(&left, &right)| (self.list(left), self.list(right)))
-            .min_by_key(|(l, r)| l.len() + r.len())
-            .expect("fuzzy queries have at least six letters");
-        let mut matches = ids(a);
-        matches.extend(b.iter().map(|p| (p & 0xffff) as usize));
-        matches.sort_unstable();
-        matches.dedup();
-        matches
+            (best, &[][..])
+        };
+        // Each list is already unique and in sheet order. Merge only as
+        // far as the caller needs, including for capped Quick Open results.
+        let [mut left, mut right] =
+            [a, b].map(|list| list.iter().map(|p| (p & 0xffff) as usize).peekable());
+        (0..all).chain(std::iter::from_fn(move || {
+            let page = left.peek().into_iter().chain(right.peek()).copied().min()?;
+            left.next_if_eq(&page);
+            right.next_if_eq(&page);
+            Some(page)
+        }))
     }
 
     fn index_bytes(&self) -> usize {
@@ -195,24 +206,35 @@ pub(super) fn keys(text: &str, fuzzy: bool) -> Vec<u32> {
 
 // Compact per-document presence map for an open library search. Hash
 // collisions can cause an extra disk read, never an omitted match.
-pub(super) struct Presence(Box<[u8]>);
+#[derive(Clone, Default)]
+pub(super) struct Presence(Arc<[u8]>);
 
 impl Presence {
-    pub fn new(record: &Record, budget: &mut usize) -> Self {
-        // At most one bit per possible trigram hash, less for short books.
-        let len = (record.postings.len() / 4)
+    fn size(record: &Record) -> usize {
+        (record.postings.len() / 4)
             .clamp(32, 8192)
-            .next_power_of_two();
+            .next_power_of_two()
+    }
+
+    pub fn new(record: &Record, budget: &mut usize) -> Self {
+        let len = Self::size(record);
         if len > *budget {
-            return Self(Box::default());
+            return Self::default();
         }
         *budget -= len;
-        let mut bits = vec![0; len].into_boxed_slice();
-        for &posting in &record.postings {
-            let hash = (posting >> 16) as usize;
-            bits[(hash >> 3) & (len - 1)] |= 1 << (hash & 7);
-        }
-        Self(bits)
+        // All search windows can share this table while the book is cached.
+        // An open search only needs the table if the full record is evicted.
+        record
+            .presence
+            .get_or_init(|| {
+                let mut bits = vec![0; len];
+                for &posting in &record.postings {
+                    let hash = (posting >> 16) as usize;
+                    bits[(hash >> 3) & (len - 1)] |= 1 << (hash & 7);
+                }
+                Self(bits.into())
+            })
+            .clone()
     }
 
     pub fn may_match(&self, query: &Query) -> bool {
@@ -267,7 +289,7 @@ impl Catalog {
     }
 
     pub(super) fn insert(&self, target: &Target, record: Arc<Record>) {
-        let size = record.bytes() + size_of::<Entry>() + target.id.len();
+        let size = record.bytes() + Presence::size(&record) + size_of::<Entry>() + target.id.len();
         if !record.complete || size > BUDGET {
             return;
         }

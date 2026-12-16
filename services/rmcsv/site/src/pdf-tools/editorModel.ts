@@ -3,7 +3,7 @@ import type { LocalPDF, OutputPage } from './pdfToolsEngine';
 
 export type Source = { name: string } & ({ doc: Notebook } | { file: File; pdf: LocalPDF });
 export type Page = OutputPage & { key: number; split?: 'left' | 'right'; bounds?: Crop };
-export type SourceGroup = { id: string; source: Source; keys: string[]; pages: Page[] };
+export type SourceGroup = { id: string; source: Source; pages: Page[] };
 export type Crop = NonNullable<OutputPage['crop']>;
 export type Tool = 'arrange' | 'crop' | 'notes' | 'split' | 'interleave' | 'annotated';
 export type Selection = { keys: Set<number>; anchor: number };
@@ -12,7 +12,8 @@ const cleanCrop: Crop = { top: 0, right: 0, bottom: 0, left: 0 };
 export const defaultCrop: Crop = { top: 5, right: 5, bottom: 5, left: 5 };
 export const sides = ['top', 'right', 'bottom', 'left'] as const;
 const nothingSelected: Selection = { keys: new Set(), anchor: 0 };
-export const remoteKey = (doc: Notebook) => 'document/' + doc.id + '/' + doc.version;
+// All sources in a draft belong to one pinned library revision.
+export const remoteKey = (id: string) => 'document/' + id;
 // Keep the bounds of a split separate so later margin edits stay inside that half.
 export function fullCrop(page: Page, crop = cleanCrop): Crop {
   const bounds = page.bounds ?? cleanCrop;
@@ -40,11 +41,11 @@ export function arrange(pages: Page[], keys: Set<number>, start: number) {
 }
 
 type Snapshot = { pages: Page[]; selection: Selection };
-type Draft = Snapshot & { undo: Snapshot | null };
+type Draft = Snapshot & { undo: Snapshot[]; redo: Snapshot[] };
 type Edit =
-  | { type: 'replace'; pages: Page[]; selection: Selection }
+  | { type: 'replace'; pages: Page[]; selection: Selection; retained?: ReadonlySet<string> }
   | { type: 'select'; selection: Selection }
-  | { type: 'undo' };
+  | { type: 'undo' | 'redo' };
 
 export function initialDraft({
   doc,
@@ -55,7 +56,7 @@ export function initialDraft({
   current: number;
   empty: boolean;
 }): Draft {
-  const source = remoteKey(doc);
+  const source = remoteKey(doc.id);
   const pages = empty
     ? []
     : Array.from({ length: doc.pageCount }, (_, i) => ({ source, page: i + 1, key: i + 1 }));
@@ -63,37 +64,42 @@ export function initialDraft({
   return {
     pages,
     selection: page ? { keys: new Set([page.key]), anchor: page.key } : nothingSelected,
-    undo: null,
+    undo: [],
+    redo: [],
   };
 }
 
 export function editDraft(state: Draft, action: Edit): Draft {
-  switch (action.type) {
-    case 'select':
-      return { ...state, selection: action.selection };
-    case 'replace':
-      return {
-        pages: action.pages,
-        selection: action.selection,
-        undo: { pages: state.pages, selection: state.selection },
-      };
-    case 'undo':
-      return state.undo ? { ...state.undo, undo: null } : state;
+  if (action.type === 'select') return { ...state, selection: action.selection };
+  const current = { pages: state.pages, selection: state.selection };
+  if (action.type === 'replace') {
+    // Page objects are immutable. Bound history by both edits and page references.
+    // Never keep an extra PDF worker alive just for older undo steps.
+    const { retained } = action;
+    const undo = [current];
+    let count = current.pages.length;
+    for (const step of state.undo) {
+      count += step.pages.length;
+      if (undo.length >= 24 || count > 80_000) break;
+      if (retained && step.pages.some((p) => !retained.has(p.source))) break;
+      undo.push(step);
+    }
+    return { pages: action.pages, selection: action.selection, undo, redo: [] };
   }
+  const [next, ...remaining] = state[action.type];
+  if (!next) return state;
+  return action.type === 'undo'
+    ? { ...next, undo: remaining, redo: [current, ...state.redo] }
+    : { ...next, redo: remaining, undo: [current, ...state.undo] };
 }
 
 export function groupSources(pages: Page[], sources: Map<string, Source>) {
-  const groups = new Map<string, SourceGroup>(),
-    byVersion = new Map<string, SourceGroup>();
+  const groups = new Map<string, SourceGroup>();
   for (const page of pages) {
-    let group = byVersion.get(page.source);
+    let group = groups.get(page.source);
     if (!group) {
-      const source = sources.get(page.source)!;
-      const id = 'doc' in source ? 'document/' + source.doc.id : page.source;
-      group = groups.get(id) ?? { id, source, keys: [], pages: [] };
-      groups.set(id, group);
-      byVersion.set(page.source, group);
-      group.keys.push(page.source);
+      group = { id: page.source, source: sources.get(page.source)!, pages: [] };
+      groups.set(page.source, group);
     }
     group.pages.push(page);
   }

@@ -35,11 +35,12 @@ type Head struct {
 }
 
 // Blob contains a native object at offset zero. SHA is its byte digest, which
-// can differ from its address for a native manifest. The handler closes File.
+// can differ from its address for a native manifest. The handler releases its backing storage after the response.
 type Blob struct {
-	File *os.File
-	CRC  string
-	SHA  string
+	File  *io.SectionReader
+	Close func()
+	CRC   string
+	SHA   string
 }
 
 const MaxObjectSize = 1 << 30
@@ -48,7 +49,7 @@ type Backend interface {
 	Head(context.Context) (Head, error)
 	Commit(context.Context, string, int64) (Head, error)
 	Open(context.Context, string) (Blob, error)
-	Put(context.Context, string, io.Reader, string) (string, error)
+	Put(context.Context, string, io.Reader, int64, string) (string, error)
 	// A nil argument requests the missing objects reachable from the committed head.
 	Missing(context.Context, []string) ([]string, error)
 }
@@ -232,7 +233,7 @@ func (s *Service) file(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		body := http.MaxBytesReader(w, r.Body, MaxObjectSize)
-		crc, err := s.backend.Put(r.Context(), id, body, strings.Join(r.Header.Values("x-goog-hash"), ","))
+		crc, err := s.backend.Put(r.Context(), id, body, r.ContentLength, strings.Join(r.Header.Values("x-goog-hash"), ","))
 		if err != nil {
 			s.backendFailure(w, err)
 			return
@@ -246,7 +247,7 @@ func (s *Service) file(w http.ResponseWriter, r *http.Request) {
 		s.backendFailure(w, err)
 		return
 	}
-	defer obj.File.Close()
+	defer obj.Close()
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("x-goog-hash", obj.CRC)
 	w.Header().Set("x-goog-generation", "1")

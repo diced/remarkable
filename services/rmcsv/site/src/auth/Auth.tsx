@@ -1,5 +1,3 @@
-import { useEffect } from 'react';
-
 import { Button } from '@/components/ui/button';
 
 import { LoginForm } from './LoginForm';
@@ -8,9 +6,6 @@ import type { ReaderSession } from './useReaderSession';
 type AuthProps = { session: ReaderSession };
 export function Auth({ session }: AuthProps) {
   const { phase, title, hint } = session;
-  useEffect(() => {
-    if (title) document.title = title + ' · rmcsv';
-  }, [title]);
   if (phase === 'loading' || phase === 'library') return null;
   const pairing = phase === 'pair' || phase === 'approval';
   return (

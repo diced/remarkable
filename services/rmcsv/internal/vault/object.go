@@ -62,13 +62,15 @@ func seal(key []byte, kind string, plaintext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	padded := make([]byte, CiphertextSize(len(plaintext))-saltSize-gcmOverhead)
-	defer clear(padded)
+	// The length and padding share the output buffer. Seal overwrites them
+	// in place, so a tablet needn't hold a second copy of each file chunk.
+	out := make([]byte, saltSize, CiphertextSize(len(plaintext)))
+	copy(out, salt)
+	padded := out[saltSize : cap(out)-a.Overhead()]
 	binary.BigEndian.PutUint32(padded, uint32(len(plaintext)))
 	copy(padded[4:], plaintext)
-	out := make([]byte, saltSize, saltSize+len(padded)+a.Overhead())
-	copy(out, salt)
-	return a.Seal(out, nil, padded, nil), nil
+	sealed := a.Seal(padded[:0], nil, padded, nil)
+	return append(out, sealed...), nil
 }
 
 func Open(key []byte, kind string, ciphertext []byte) ([]byte, error) {

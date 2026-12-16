@@ -115,6 +115,7 @@ export function projectDocuments(
       const kind = c.action === 'folder' ? 'folder' : c.format === 'rmdoc' ? 'notebook' : c.format;
       docs.set(target, {
         id: target,
+        version: entry.id,
         title: c.name,
         parent: c.parent,
         kind,

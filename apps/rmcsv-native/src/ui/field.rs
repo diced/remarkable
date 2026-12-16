@@ -83,8 +83,15 @@ impl Drop for TextInput {
 
 fn single_line(text: &str) -> Option<String> {
     text.contains(['\r', '\n']).then(|| {
-        text.trim_end_matches(['\r', '\n'])
-            .replace(['\r', '\n'], " ")
+        // A Windows line break should leave one space, just like a Unix newline.
+        let mut line = String::with_capacity(text.len());
+        for (index, part) in text.trim_end_matches(['\r', '\n']).lines().enumerate() {
+            if index != 0 {
+                line.push(' ');
+            }
+            line.extend(part.chars().map(|c| if c == '\r' { ' ' } else { c }));
+        }
+        line
     })
 }
 
@@ -121,6 +128,9 @@ impl TextInput {
     }
     pub fn value(&self) -> &str {
         &self.buffer
+    }
+    pub fn caret(&self) -> usize {
+        self.caret
     }
     pub fn take_secret(&mut self, cx: &mut Context<Self>) -> Zeroizing<String> {
         debug_assert!(self.secret);

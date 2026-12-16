@@ -17,21 +17,24 @@ impl Workspace {
         let v = &mut self.library;
         let filtered = v.location.filtered();
         let previous = std::mem::replace(&mut v.location.query, query);
+        let previous = search_text(previous.trim());
+        let next = search_text(v.location.query.trim());
+        if next == previous {
+            cx.notify();
+            return;
+        }
         v.location.filters_changed(filtered);
         v.clear_selection();
         // Refining a search can only remove hits. Keep the existing order
         // and skip a catalog scan until the scope or query broadens.
-        let previous = previous.trim().to_lowercase();
-        let next = v.location.query.trim().to_lowercase();
         let session = self.session.read(cx);
         if !previous.is_empty()
             && next.contains(&previous)
             && self.catalog_revision == session.revision
             && !v.offline_changed(session)
         {
-            if next != previous {
-                v.rows.retain(|&i| v.index.labels[i].contains(&next));
-            }
+            let matches = word_filter(&next);
+            v.rows.retain(|&i| matches(&v.index.labels[i].text));
         } else {
             self.rebuild(cx);
         }
@@ -373,20 +376,21 @@ impl Workspace {
         if doc.kind == "folder" {
             self.visit(doc.id.clone(), cx);
         } else if other {
-            self.open_in_window(doc.id.clone(), cx);
+            self.open_in_window(quick_open::Destination::file(doc), cx);
         } else {
             self.open_doc(doc.id.clone(), quick, cx)
         }
     }
 
-    pub(in crate::workspace) fn open_in_window(&mut self, id: String, cx: &mut Cx) {
+    pub(super) fn open_in_window(&mut self, target: quick_open::Destination, cx: &mut Cx) {
         // The active window must be back in GPUI before it can position a sibling.
         let session = self.session.clone();
         let generation = self.generation;
         let owner = cx.weak_entity();
         cx.defer(move |cx| {
             if session.read(cx).generation == generation
-                && let Err(error) = crate::open_window(session, Some(id), cx)
+                && let Err(error) = crate::open_window(session, cx)
+                    .and_then(|window| window.update(cx, |s, _, cx| target.open(s, cx)))
             {
                 let _ = owner.update(cx, |s, cx| {
                     s.error = Some(error.to_string());

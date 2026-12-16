@@ -54,13 +54,15 @@ function straightRun(points: RmPoint[], widths: number[], start: number, end: nu
     b = points[end],
     dx = b.x - a.x,
     dy = b.y - a.y;
-  const len = Math.hypot(dx, dy);
-  if (!len) return false;
+  const lengthSquared = dx * dx + dy * dy;
+  if (lengthSquared < 1e-8) return false;
   for (let i = start + 1; i < end; i++) {
     const x = points[i].x - a.x,
       y = points[i].y - a.y;
-    if (Math.abs(dx * y - dy * x) > 0.1 * len) return false;
-    const t = Math.min(1, Math.max(0, (x * dx + y * dy) / (len * len)));
+    // A sample beyond either end is a pen reversal, even on a perfectly straight line.
+    const t = (x * dx + y * dy) / lengthSquared;
+    const cross = dx * y - dy * x;
+    if (t < 0 || t > 1 || cross * cross > 0.01 * lengthSquared) return false;
     if (Math.abs(widths[i] - (widths[start] + t * (widths[end] - widths[start]))) > 0.25) return false;
   }
   return true;

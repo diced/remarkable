@@ -53,7 +53,7 @@ impl Workspace {
         let target = picker.rows.get(i)?.clone();
         let doc = picker.document(&target)?;
         let (shape, kind) = file_row::kind(doc);
-        let active = picker.cursor == Some(i);
+        let active = picker.active_row() == Some(i);
         let name = path(doc);
         let (caption, detail, description) = if let Some(hit) = &target.page {
             let suffix = if hit.approximate {
@@ -173,20 +173,18 @@ impl Workspace {
             "Some pages couldn’t be searched.".into()
         } else if empty {
             "No matches".into()
-        } else if let Some(doc) = picker.selected_file() {
-            match (cfg!(windows), doc.kind == "folder") {
+        } else {
+            let folder = picker
+                .selection()
+                .and_then(|t| picker.document(t))
+                .is_some_and(|d| d.kind == "folder");
+            match (cfg!(windows), folder) {
                 (true, true) => "Shift+Enter   Show in folder",
                 (true, false) => "Shift+Enter   Show in folder     Ctrl+Enter   New window",
                 (false, true) => "⇧↩   Show in folder",
                 (false, false) => "⇧↩   Show in folder     ⌘↩   New window",
             }
             .into()
-        } else if picker.cursor.is_none() {
-            "Select a result".into()
-        } else if cfg!(windows) {
-            "Enter   Open page".into()
-        } else {
-            "↩   Open page".into()
         };
         if empty {
             search_hint()
@@ -201,10 +199,9 @@ impl Workspace {
                 focusable(button("retry-ink", "Retry", false, p).h(px(23.)), p).on_click(
                     cx.listener(|s, _, w, cx| {
                         if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
-                            let selected = picker.selection().cloned();
                             picker.ink = InkSearch::default();
                             picker.update_ink(&s.library, &s.session, cx);
-                            picker.merge(selected);
+                            picker.merge();
                             w.focus(&s.value.focus_handle(cx), cx);
                             cx.notify();
                         }

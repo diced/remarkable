@@ -37,9 +37,7 @@ impl Workspace {
                     {
                         reader.defer_detail(cx);
                     }
-                    if previous.0 != reader.page {
-                        s.record_page(cx);
-                    }
+                    s.record_page(cx);
                     cx.notify();
                 }
             }))
@@ -50,7 +48,8 @@ impl Workspace {
     pub(in crate::workspace) fn viewer(&mut self, w: &mut Window, cx: &mut Cx) -> Div {
         let p = self.palette;
         let r = self.reader.as_mut().unwrap();
-        let previous = r.page;
+        let previous = r.layout;
+        let matching = r.pending_match.is_some();
         let count = r.doc.pages.len();
         let rail = r.rail && r.find.is_none() && !r.quick && count > 1;
         let sidebar = if r.find.is_some() {
@@ -62,7 +61,7 @@ impl Workspace {
         };
         r.resize(w.viewport_size(), sidebar);
         r.reveal_match();
-        if previous != r.page {
+        if matching || (previous != Layout::default() && previous != r.layout) {
             self.record_page(cx);
         }
         let r = self.reader.as_ref().unwrap();
@@ -71,7 +70,7 @@ impl Workspace {
         let horizontal = r.horizontal.clone();
         let mut contents = row().flex_1().min_h_0().min_w_0().bg(rgb(p.canvas));
         if let Some(find) = &r.find {
-            contents = contents.child(self.find_panel(find, cx));
+            contents = contents.child(self.find_panel(find, r.page, cx));
         } else if rail {
             contents = contents.child(self.thumbnails(r, cx));
         }
@@ -91,7 +90,7 @@ impl Workspace {
                     .child(label(message.to_owned(), p))
                     .when(available, |s| {
                         s.child(
-                            button("export-original", "Export…", false, p)
+                            focusable(button("export-original", "Export…", false, p), p)
                                 .on_click(cx.listener(|s, _, w, cx| s.export(w, cx))),
                         )
                     }),

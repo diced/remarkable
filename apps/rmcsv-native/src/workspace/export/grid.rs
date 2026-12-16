@@ -58,21 +58,19 @@ impl Picker {
             v.partition_point(|&n| n < self.cursor).min(v.len() - 1)
         })
     }
-    fn scroll_y(&self) -> f32 {
-        (-f32::from(self.scroll.0.borrow().base_handle.offset().y)).max(0.)
-    }
     fn visible_position(&self, grid: Grid) -> usize {
         let cursor = self.position();
         if self.reveal {
             return cursor;
         }
-        // Keep the cursor on the same page while its row's center is in view.
-        // A scroll to the bottom often leaves a fractional row at the top.
-        let y = self.scroll_y();
-        let first = (y / grid.row_height - 0.5).ceil() as usize;
-        let last = ((y + grid.viewport) / grid.row_height - 0.5).floor() as usize;
-        let visible = (cursor / grid.columns).clamp(first, last.max(first));
-        (visible * grid.columns + cursor % grid.columns).min(self.visible_count() - 1)
+        visible_grid_cursor(
+            cursor,
+            self.visible_count(),
+            grid.columns,
+            grid.row_height,
+            (-f32::from(self.scroll.0.borrow().base_handle.offset().y)).max(0.),
+            grid.viewport,
+        )
     }
     pub(in crate::workspace) fn zoom(&mut self, factor: f32) {
         if self.whole() {

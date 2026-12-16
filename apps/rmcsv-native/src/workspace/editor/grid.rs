@@ -1,6 +1,7 @@
 //! Virtual sheet grid and drag reordering.
 mod navigation;
 use super::*;
+use std::collections::BTreeSet;
 
 const CELL: f32 = 144.;
 const ROW: f32 = 196.;
@@ -57,24 +58,27 @@ impl Workspace {
         let Some(editor) = &mut self.editor else {
             return;
         };
-        let mut draft = editor.draft.clone();
+        let draft = &editor.draft;
         if drag.index >= draft.pages.len() || target > draft.pages.len() {
             return;
         }
-        if !draft.selected.contains(&drag.index) {
-            draft.pick(drag.index, Modifiers::default());
-        }
-        let position = target - draft.selected.range(..target).count();
-        if draft
-            .selected
+        let single;
+        let selection = if draft.selected.contains(&drag.index) {
+            &draft.selected
+        } else {
+            single = BTreeSet::from([drag.index]);
+            &single
+        };
+        let position = target - selection.range(..target).count();
+        if selection
             .iter()
             .copied()
-            .eq(position..position + draft.selected.len())
+            .eq(position..position + selection.len())
         {
             return;
         }
-        if draft.move_to(position).is_ok() {
-            editor.replace(draft);
+        if let Ok(next) = draft.with_moved(selection, position) {
+            editor.replace(next);
             cx.notify();
         }
     }
@@ -187,6 +191,7 @@ impl Workspace {
                 .child(label("Add PDFs…", p));
         };
         let selected = editor.draft.selected.contains(&index);
+        let cursor = editor.draft.cursor == Some(index) && self.focus.is_focused(window);
         if selected
             && editor.panel == Panel::Crop
             && let Ok(crop) = editor.crop_input
@@ -238,6 +243,8 @@ impl Workspace {
                     .child(
                         div()
                             .font_weight(FontWeight::SEMIBOLD)
+                            .flex_shrink_0()
+                            .when(cursor, |n| n.text_color(rgb(p.accent)).underline())
                             .child((index + 1).to_string()),
                     )
                     .child(label(caption, p).truncate().min_w_0().flex_1())

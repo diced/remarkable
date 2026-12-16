@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState } from 'react';
+import { useCallback, useLayoutEffect, useState } from 'react';
 import { PageRenderQueue } from '../viewer/pageRenderQueue';
 import type { LocalPDF } from './pdfToolsEngine';
 
@@ -23,6 +23,11 @@ export class LocalPreviews {
 
   forgetSource(source: string) {
     const prefix = source + '/';
+    for (const [key, job] of this.jobs) {
+      if (!key.startsWith(prefix)) continue;
+      job.cancel();
+      this.jobs.delete(key);
+    }
     for (const [key, image] of this.images) if (key.startsWith(prefix)) this.evict(key, image);
   }
 
@@ -49,17 +54,16 @@ export class LocalPreviews {
     } else {
       if (!job) {
         const listeners = new Set<Listener>();
-        const controller = new AbortController();
-        const task = this.queue.request(0, async () => {
+        const task = this.queue.request(0, async (signal) => {
           let image: Image | null = null;
           try {
-            const blob = await pdf.thumbnail(number, controller.signal);
-            if (controller.signal.aborted) return;
+            const blob = await pdf.thumbnail(number, signal);
+            if (signal.aborted) return;
             image = { url: URL.createObjectURL(blob), size: blob.size, users: 0, cached: true };
             this.images.set(key, image);
             this.bytes += image.size;
           } catch {
-            if (controller.signal.aborted) return;
+            if (signal.aborted) return;
           }
           this.jobs.delete(key);
           for (const listener of listeners) listener(image);
@@ -69,13 +73,7 @@ export class LocalPreviews {
             this.evict(...oldest);
           }
         });
-        job = {
-          listeners,
-          cancel: () => {
-            task.cancel();
-            controller.abort();
-          },
-        };
+        job = { listeners, cancel: task.cancel };
         this.jobs.set(key, job);
       }
       job.listeners.add(deliver);
@@ -100,12 +98,20 @@ export default function LocalPDFPreview({
   source,
   number,
   queue,
+  onAspect,
 }: {
   pdf: LocalPDF;
   source: string;
   number: number;
   queue: LocalPreviews;
+  onAspect: (aspect: number) => void;
 }) {
+  const measure = useCallback(
+    (image: HTMLImageElement | null) => {
+      if (image?.naturalWidth && image.naturalHeight) onAspect(image.naturalWidth / image.naturalHeight);
+    },
+    [onAspect],
+  );
   const [shown, setShown] = useState<{ source: string; number: number; url: string | null }>();
   useLayoutEffect(
     () => queue.watch(source, number, pdf, (url) => setShown({ source, number, url })),
@@ -113,7 +119,7 @@ export default function LocalPDFPreview({
   );
   const url = shown?.source === source && shown.number === number ? shown.url : undefined;
   return url ? (
-    <img alt='' draggable={false} src={url} />
+    <img alt='' draggable={false} ref={measure} onLoad={(e) => measure(e.currentTarget)} src={url} />
   ) : (
     <span>{url === null ? 'Preview unavailable' : number}</span>
   );

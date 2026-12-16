@@ -2,7 +2,7 @@ import type { Access, SignedHead } from '../protocol/types';
 import { isRecord } from '../protocol/types';
 import { openObject, sha256Hex } from '../protocol/crypto';
 import { parseJSON } from '../protocol/transport';
-import { get, objectBatchReader, objectBatchSize } from './relayReads';
+import { get, objectBatchReader, objectBatchSize, readInParallel } from './relayReads';
 
 export const chunkSize = 1 << 20;
 export const maxExport = 256 * chunkSize;
@@ -107,15 +107,8 @@ export async function fileBytes(
 ) {
   signal?.throwIfAborted();
   if (e.size > maxExport) throw Error('Browser downloads support up to 256 MiB per document.');
-  const readChunk = async (index: number) => {
-    const content = await object(
-      access,
-      e.chunks[index],
-      'chunk',
-      epoch,
-      signal,
-      chunks?.get(e.chunks[index]),
-    );
+  const readChunk = async (index: number, life = signal) => {
+    const content = await object(access, e.chunks[index], 'chunk', epoch, life, chunks?.get(e.chunks[index]));
     if (content.length !== Math.min(chunkSize, e.size - index * chunkSize)) {
       content.fill(0);
       throw Error('Invalid document chunk length.');
@@ -125,31 +118,23 @@ export async function fileBytes(
 
   // Small metadata files and most previews already fit in one decrypted buffer.
   const result = e.chunks.length === 1 ? await readChunk(0) : new Uint8Array(e.size);
-  if (e.chunks.length > 1) {
-    for (let first = 0; first < e.chunks.length; first += 4) {
-      const reads = e.chunks.slice(first, first + 4).map(async (_, offset) => {
-        const index = first + offset;
-        const content = await readChunk(index);
+  try {
+    if (e.chunks.length > 1) {
+      await readInParallel(e.chunks.length, 4, signal, async (index, life) => {
+        const content = await readChunk(index, life);
         result.set(content, index * chunkSize);
         content.fill(0);
       });
-      const failed = (await Promise.allSettled(reads)).find((r) => r.status === 'rejected');
-      if (failed) {
-        result.fill(0);
-        throw failed.reason;
-      }
     }
-  }
-  const digest = await sha256Hex(result);
-  if (signal?.aborted) {
+    signal?.throwIfAborted();
+    const digest = await sha256Hex(result);
+    signal?.throwIfAborted();
+    if (digest !== e.hash) throw Error('Document checksum failed.');
+    return result;
+  } catch (error) {
     result.fill(0);
-    signal.throwIfAborted();
+    throw error;
   }
-  if (digest !== e.hash) {
-    result.fill(0);
-    throw Error('Document checksum failed.');
-  }
-  return result;
 }
 
 export async function readManifest(access: Access, head: SignedHead, signal?: AbortSignal) {
@@ -169,7 +154,7 @@ export function archiveFileReader(
   members: readonly Entry[],
   signal?: AbortSignal,
 ) {
-  const readBatch = objectBatchReader(access, signal);
+  const readBatch = objectBatchReader(access);
   let end = 0;
   let chunks: ReadonlyMap<string, Uint8Array<ArrayBuffer>> | undefined;
   return async (file: FileEntry, index: number) => {
@@ -177,7 +162,7 @@ export function archiveFileReader(
     if (index >= end) {
       end = index + objectBatchSize;
       const files = members.slice(index, end).filter((e) => !e.dir);
-      chunks = await readBatch(files);
+      chunks = await readBatch(files, signal);
     }
     return fileBytes(access, epoch, file, signal, chunks);
   };

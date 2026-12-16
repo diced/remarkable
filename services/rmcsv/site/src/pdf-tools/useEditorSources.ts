@@ -1,7 +1,7 @@
 import { useState, useRef, useEffect } from 'react';
 
 import type { Notebook, ToolsSession } from './sources';
-import { readCollection, resolveCollectedPage } from './pageCollection';
+import { resolveCollectedPage } from './pageCollection';
 import { LocalPreviews } from './LocalPDFPreview';
 import { openLocalPDF, type LocalPDF } from './pdfToolsEngine';
 import { remoteKey, maxPages, type Source, type Page } from './editorModel';
@@ -17,7 +17,7 @@ type Props = {
 };
 export function useEditorSources({ doc, session, pageCount, allocateKey, insert, run, setStatus }: Props) {
   const [sources, setSources] = useState(
-    () => new Map<string, Source>([[remoteKey(doc), { name: doc.name, doc }]]),
+    () => new Map<string, Source>([[remoteKey(doc.id), { name: doc.name, doc }]]),
   );
   const [previewQueue] = useState(() => new LocalPreviews());
   const locals = useRef(new Set<LocalPDF>());
@@ -30,21 +30,23 @@ export function useEditorSources({ doc, session, pageCount, allocateKey, insert,
     [previewQueue],
   );
   function pruneSources(nextPages: Page[], undoPages: Page[]) {
-    const keep = new Set([...nextPages, ...undoPages].map((p) => p.source));
+    if (sources.size === 1) return;
+    const keep = new Set([remoteKey(doc.id)]);
+    for (const page of nextPages) keep.add(page.source);
+    for (const page of undoPages) keep.add(page.source);
     const next = new Map(sources);
     for (const [id, source] of sources) {
       if (keep.has(id)) continue;
       next.delete(id);
+      previewQueue.forgetSource(id);
       if ('pdf' in source) {
-        previewQueue.forgetSource(id);
         source.pdf.dispose();
         locals.current.delete(source.pdf);
-      } else if (source.doc !== doc) {
-        previewQueue.forgetSource(id);
-        session.release(source.doc.id);
-      }
+      } else source.doc.book.close();
     }
-    if (next.size !== sources.size) setSources(next);
+    if (next.size === sources.size) return;
+    setSources(next);
+    return keep;
   }
   function addFiles(files: File[]) {
     if (!files.length) return;
@@ -78,35 +80,48 @@ export function useEditorSources({ doc, session, pageCount, allocateKey, insert,
   }
   function addCollection() {
     run(async (signal) => {
-      const collection = readCollection(session.library);
+      const collection = session.library.collection.read();
       if (!collection.length) {
         setStatus('No collected pages.');
         return;
       }
       setStatus('Opening collected pages');
       const added = new Map<string, Source>();
-      const documents = new Map<string, Notebook | null>();
+      const opened = new Map<string, Notebook>();
       const add: Page[] = [];
       const missing: string[] = [];
-      for (const entry of collection) {
-        let book = documents.get(entry.id);
-        if (book === undefined) {
-          const item = session.library.docs.get(entry.id);
-          book = item && !item.trash && item.kind !== 'folder' ? await session.open(entry.id) : null;
-          signal.throwIfAborted();
-          documents.set(entry.id, book);
+      try {
+        for (const entry of collection) {
+          const key = remoteKey(entry.id);
+          const existing = sources.get(key);
+          let book = existing && 'doc' in existing ? existing.doc : opened.get(key);
+          if (!book) {
+            const item = session.library.docs.get(entry.id);
+            if (item && !item.trash && item.kind !== 'folder') {
+              book = await session.open(entry.id, signal);
+              opened.set(key, book);
+              signal.throwIfAborted();
+            }
+          }
+          const number = book && resolveCollectedPage(entry, book);
+          if (!number || !book) {
+            missing.push(
+              (session.library.docs.get(entry.id)?.title ?? 'Unavailable document') + ' p. ' + entry.page,
+            );
+            continue;
+          }
+          if (!existing) added.set(key, { name: book.name, doc: book });
+          add.push({ key: allocateKey(), source: key, page: number });
         }
-        const number = book && resolveCollectedPage(entry, book);
-        if (!number || !book) {
-          missing.push(entry.name + ' p. ' + entry.page);
-          continue;
+        if (add.length && !insert(add)) return;
+        if (added.size) {
+          setSources((current) => new Map([...current, ...added]));
+          for (const key of added.keys()) opened.delete(key);
         }
-        const source = remoteKey(book);
-        added.set(source, { name: book.name, doc: book });
-        add.push({ key: allocateKey(), source, page: number });
+      } finally {
+        // A cancelled import or a removed page must not keep its PDF worker alive.
+        for (const notebook of opened.values()) notebook.book.close();
       }
-      if (add.length && !insert(add)) return;
-      setSources((current) => new Map([...current, ...added]));
       setStatus(
         missing.length
           ? 'Unavailable: ' +

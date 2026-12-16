@@ -65,8 +65,7 @@ impl Editor {
             }
             Interleave => {
                 let sources = &self.interleave_sources;
-                let mut next = d.clone();
-                next.interleave(
+                let next = d.interleaved(
                     sources.get(self.front).context("Choose a front source.")?,
                     sources
                         .get(self.back)
@@ -87,8 +86,7 @@ impl Editor {
                     .parse::<usize>()
                     .context("Enter a page number.")?;
                 ensure!(position > 0, "Page numbers start at 1.");
-                let mut next = d.clone();
-                next.move_to(position - 1)?;
+                let next = d.with_moved(&d.selected, position - 1)?;
                 self.target.update(cx, |input, cx| input.set("", cx));
                 self.replace(next);
             }
@@ -98,20 +96,23 @@ impl Editor {
                 let next = d.duplicate_selection()?;
                 self.replace(next);
             }
-            Remove | Keep | ReverseSelection | Split | Note(_) => {
-                if d.selected.is_empty()
-                    || (matches!(action, ReverseSelection) && d.selected.len() < 2)
-                {
-                    return Ok(());
-                }
+            Remove | Keep | ReverseSelection | Split | Note(_) if d.selected.is_empty() => {}
+            Split => {
+                let next = d.expanded(None)?;
+                self.replace(next);
+            }
+            Note(paper) => {
+                let next = d.expanded(Some(paper))?;
+                self.replace(next);
+            }
+            ReverseSelection if d.selected.len() == 1 => {}
+            Remove | Keep => {
+                let next = d.retained(matches!(action, Keep));
+                self.replace(next);
+            }
+            ReverseSelection => {
                 let mut next = d.clone();
-                match action {
-                    Remove | Keep => next.retain_selection(matches!(action, Keep)),
-                    ReverseSelection => next.reverse_selection(),
-                    Split => next.expand(None)?,
-                    Note(paper) => next.expand(Some(paper))?,
-                    _ => unreachable!(),
-                }
+                next.reverse_selection();
                 self.replace(next);
             }
             AddReader(_) => unreachable!(),

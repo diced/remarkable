@@ -105,78 +105,62 @@ func checkNative(root *os.Root, items []sourceItem) error {
 		}
 		return nil
 	}
-	return checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
-		return descriptorTypes(names, content, readDescriptor)
-	})
-}
-
-var errNoNativeDocuments = errors.New("source has no complete native document; publication is on hold")
-
-// Only these two fields are needed, even for large native page descriptors.
-func descriptorTypes(names []string, content bool, read func(string, any) error) ([]string, error) {
-	types := make([]string, len(names))
-	for i, name := range names {
-		if content {
-			var desc struct {
-				FileType string `json:"fileType"`
-			}
-			if err := read(name, &desc); err != nil {
-				return nil, err
-			}
-			types[i] = desc.FileType
-		} else {
-			var meta struct {
-				Type string `json:"type"`
-			}
-			if err := read(name, &meta); err != nil {
-				return nil, err
-			}
-			types[i] = meta.Type
-		}
-	}
-	return types, nil
-}
-
-func checkNativeDescriptors(have map[string]int64, readTypes func([]string, bool) ([]string, error)) error {
-	var metadata []string
-	for name := range have {
-		if !strings.Contains(name, "/") && strings.HasSuffix(name, ".metadata") {
-			metadata = append(metadata, name)
-		}
-	}
+	present := func(name string) bool { return have[name] > 0 }
 	documents := 0
-	for batch := range slices.Chunk(metadata, wire.MaxBatchObjects) {
-		kinds, err := readTypes(batch, false)
+	for name := range have {
+		if !isMetadata(name) {
+			continue
+		}
+		content, err := documentContent(name, present, readDescriptor)
 		if err != nil {
 			return err
 		}
-		var contents []string
-		for i, kind := range kinds {
-			if kind == "CollectionType" {
-				continue
-			}
-			name := strings.TrimSuffix(batch[i], ".metadata") + ".content"
-			if kind != "DocumentType" || have[name] <= 0 {
-				return errors.New("incomplete or unsupported native document")
-			}
-			contents = append(contents, name)
-		}
-		formats, err := readTypes(contents, true)
-		if err != nil {
-			return err
-		}
-		for i, format := range formats {
-			original := strings.TrimSuffix(contents[i], ".content") + "." + format
-			if err := CheckNativeContent(format, have[original] > 0); err != nil {
+		if content != "" {
+			if err := checkContent(content, present, readDescriptor); err != nil {
 				return err
 			}
+			documents++
 		}
-		documents += len(contents)
 	}
 	if documents == 0 {
 		return errNoNativeDocuments
 	}
 	return nil
+}
+
+var errNoNativeDocuments = errors.New("source has no complete native document; publication is on hold")
+
+func isMetadata(name string) bool {
+	return strings.HasSuffix(name, ".metadata") && !strings.Contains(name, "/")
+}
+
+// Only decode the discriminator needed for each descriptor, even on long notebooks.
+func documentContent(name string, present func(string) bool, read func(string, any) error) (string, error) {
+	var meta struct {
+		Type string `json:"type"`
+	}
+	if err := read(name, &meta); err != nil {
+		return "", err
+	}
+	if meta.Type == "CollectionType" {
+		return "", nil
+	}
+	content := strings.TrimSuffix(name, ".metadata") + ".content"
+	if meta.Type != "DocumentType" || !present(content) {
+		return "", errors.New("incomplete or unsupported native document")
+	}
+	return content, nil
+}
+
+func checkContent(name string, present func(string) bool, read func(string, any) error) error {
+	var desc struct {
+		FileType string `json:"fileType"`
+	}
+	if err := read(name, &desc); err != nil {
+		return err
+	}
+	original := strings.TrimSuffix(name, ".content") + "." + desc.FileType
+	return CheckNativeContent(desc.FileType, present(original))
 }
 
 // CheckNativeContent applies the same source-file rules to an individual web
@@ -259,21 +243,22 @@ func sourceMatches(ctx context.Context, root *os.Root, item sourceItem, buf []by
 	return sum == prior.Hash, err
 }
 
-func uploadEntry(ctx context.Context, o *vault.Owner, root *os.Root, item sourceItem, buf []byte, chunkVerified func(int64)) (entry, error) {
-	e := entry{Path: item.name, Dir: item.info.IsDir()}
-	if e.Dir {
-		return e, nil
+func uploadEntry(ctx context.Context, o *vault.Owner, root *os.Root, item sourceItem, buf []byte, batch bool, progress func(int64)) (entry, error) {
+	e := entry{Path: item.name, Size: item.info.Size()}
+	put := putVerified
+	if batch {
+		put = putObject
 	}
-	e.Size = item.info.Size()
 	sum, err := readSource(ctx, root, item, buf, func(b []byte) error {
-		id, err := putVerified(ctx, o, "chunk", b)
-		if err == nil {
-			e.Chunks = append(e.Chunks, id)
-			if chunkVerified != nil {
-				chunkVerified(int64(len(b)))
-			}
+		id, err := put(ctx, o, "chunk", b)
+		if err != nil {
+			return err
 		}
-		return err
+		e.Chunks = append(e.Chunks, id)
+		if !batch {
+			progress(int64(len(b)))
+		}
+		return nil
 	})
 	e.Hash = sum
 	return e, err
@@ -445,31 +430,28 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 	buf := sourceBuffer(items)
 	defer clear(buf)
 	var progress PublishProgress
-	var chunkVerified func(int64)
-	if report != nil {
-		chunkVerified = func(size int64) {
-			progress.Bytes += size
+	chunkVerified := func(size int64) {
+		progress.Bytes += size
+		if report != nil {
 			report(progress)
 		}
 	}
 	fileVerified := func() {
+		progress.Files++
 		if report != nil {
-			progress.Files++
 			report(progress)
 		}
 	}
-	// Unchanged plaintext still needs a complete ciphertext read-back before
-	// signing. Verify small objects together; stream large chunks as usual.
-	reused := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
+	// Verify small files together, whether newly uploaded or reused. The
+	// batch reader checks each digest and falls back to individual reads.
+	checks := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
 		for i, id := range e.Chunks {
 			if _, verified := chunks[id]; !verified {
 				if err := verifyObject(ctx, &o.Access, id); err != nil {
 					return err
 				}
 			}
-			if chunkVerified != nil {
-				chunkVerified(min(int64(chunkSize), e.Size-int64(i)*chunkSize))
-			}
+			chunkVerified(min(int64(chunkSize), e.Size-int64(i)*chunkSize))
 		}
 		fileVerified()
 		return nil
@@ -479,6 +461,10 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 		if old.Path != "" && old.Dir != item.info.IsDir() {
 			return errors.New("source entry type changed; review the export")
 		}
+		if item.info.IsDir() {
+			next.Entries = append(next.Entries, entry{Path: item.name, Dir: true})
+			continue
+		}
 		if previous != nil && previous.Epoch != o.Epoch {
 			old = entry{}
 		}
@@ -486,23 +472,24 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 		if err != nil {
 			return err
 		}
-		if same {
-			if err := reused.add(ctx, old); err != nil {
+		batch := same || item.info.Size() <= wire.MaxBatchObjectBytes
+		e := old
+		if !same {
+			e, err = uploadEntry(ctx, o, root, item, buf, batch, chunkVerified)
+			if err != nil {
 				return err
 			}
-			next.Entries = append(next.Entries, old)
-			continue
 		}
-		e, err := uploadEntry(ctx, o, root, item, buf, chunkVerified)
-		if err != nil {
-			return err
-		}
-		next.Entries = append(next.Entries, e)
-		if !e.Dir {
+		if batch {
+			if err := checks.add(ctx, e); err != nil {
+				return err
+			}
+		} else {
 			fileVerified()
 		}
+		next.Entries = append(next.Entries, e)
 	}
-	if err := reused.flush(ctx); err != nil {
+	if err := checks.flush(ctx); err != nil {
 		return err
 	}
 	end, err := inventory(ctx, root)
@@ -512,9 +499,7 @@ func PublishWithProgress(ctx context.Context, o *vault.Owner, stateFile, source 
 	if !equalInventory(items, end) {
 		return errors.New("source inventory changed; retry from a stable export")
 	}
-	if previous != nil && next.Epoch == previous.Epoch && slices.EqualFunc(next.Entries, previous.Entries, func(a, b entry) bool {
-		return a.Path == b.Path && a.Dir == b.Dir && a.Size == b.Size && a.Hash == b.Hash && slices.Equal(a.Chunks, b.Chunks)
-	}) {
+	if next.sameFiles(previous) {
 		return nil
 	}
 	if err = next.validate(); err != nil {

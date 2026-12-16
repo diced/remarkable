@@ -3,7 +3,7 @@
 
 import type { Access, Grant, Identity, SignedHead, WrappedReaderKey } from './types';
 import { isRecord, readSignedHead } from './types';
-import { relayURL } from './transport';
+import { hex, relayURL } from './transport';
 
 const utf8 = new TextEncoder();
 const text = new TextDecoder('utf-8', { fatal: true });
@@ -20,10 +20,6 @@ function check(ok: unknown, message: string): asserts ok {
 function fromID(id: unknown): Uint8Array<ArrayBuffer> {
   check(typeof id === 'string' && id.length === 64 && /^[0-9a-f]+$/.test(id), 'Invalid vault identifier');
   return Uint8Array.from({ length: 32 }, (_, index) => parseInt(id.slice(2 * index, 2 * index + 2), 16));
-}
-
-function hex(bytes: Uint8Array): string {
-  return Array.from(bytes, (n) => n.toString(16).padStart(2, '0')).join('');
 }
 
 function fromBase64(s: unknown, min: number, max = min): Uint8Array<ArrayBuffer> {

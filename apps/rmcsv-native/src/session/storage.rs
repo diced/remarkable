@@ -23,8 +23,12 @@ impl Storage {
         self.clearing == Some(LocalData::Handwriting)
     }
 
+    fn local_busy(&self) -> bool {
+        self.reading || self.clearing.is_some() || self.removing_shared
+    }
+
     pub fn busy(&self) -> bool {
-        self.reading || self.measuring_server || self.clearing.is_some() || self.removing_shared
+        self.local_busy() || self.measuring_server
     }
 }
 
@@ -38,14 +42,15 @@ impl Session {
         let Some(client) = self.client.clone() else {
             return;
         };
-        if self.storage.busy() {
+        if self.storage.local_busy() {
             return;
         }
         self.storage.reading = true;
         let generation = self.generation;
-        self.storage.remote = None;
-        // Local controls should still appear promptly on a slow connection.
-        if self.library().is_some_and(|l| !l.offline) {
+        // Keep the last measurements visible until each side finishes.
+        if !self.verified_online() {
+            self.storage.remote = None;
+        } else if !self.storage.measuring_server {
             self.storage.measuring_server = true;
             let remote = client.clone();
             let task = self
@@ -93,8 +98,7 @@ impl Session {
     pub fn can_clear_shared_ink(&self) -> bool {
         !self.storage.busy()
             && !self.saving()
-            && self.status.is_none()
-            && self.library().is_some_and(|l| !l.offline)
+            && self.writable()
             && self
                 .storage
                 .remote
@@ -132,7 +136,10 @@ impl Session {
     }
 
     pub fn can_clear(&self, data: LocalData) -> bool {
-        if self.storage.busy() || self.saving() || self.status.is_some() || self.library().is_none()
+        if self.storage.local_busy()
+            || self.saving()
+            || self.status.is_some()
+            || self.library().is_none()
         {
             return false;
         }
@@ -173,6 +180,7 @@ impl Session {
                 if result.is_ok() {
                     s.storage.message = Some(match data {
                         LocalData::OfflineFiles => {
+                            s.offline.clear_inventory();
                             s.check_cache(cx);
                             "Offline copies removed."
                         }

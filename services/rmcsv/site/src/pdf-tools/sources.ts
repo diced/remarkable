@@ -7,7 +7,6 @@ import type { LocalPDF } from './pdfToolsEngine';
 export interface CollectionDocument {
   id: string;
   name: string;
-  version: string;
   pages: readonly Page[];
 }
 
@@ -15,20 +14,18 @@ export interface Notebook extends CollectionDocument {
   entry: LibraryDocument;
   book: RenderedDocument;
   pageCount: number;
-  annotated: (index: number, signal: AbortSignal) => Promise<boolean>;
   preview: LocalPDF;
 }
 
 export function toolsSession(library: Library, signal: AbortSignal, requireCurrent: () => Promise<void>) {
-  const sources = new Map<string, Promise<Notebook>>();
-  async function load(id: string): Promise<Notebook> {
-    signal.throwIfAborted();
+  async function open(id: string, request = signal): Promise<Notebook> {
+    request.throwIfAborted();
     const entry = library.docs.get(id);
     if (!entry || entry.kind === 'folder' || entry.trash) throw Error('This document is unavailable.');
-    const document = await openDocument(library, entry, signal);
-    if (signal.aborted) {
+    const document = await openDocument(library, entry, request);
+    if (request.aborted) {
       document.close();
-      signal.throwIfAborted();
+      request.throwIfAborted();
     }
     const count = document.pages.length;
     return {
@@ -36,28 +33,12 @@ export function toolsSession(library: Library, signal: AbortSignal, requireCurre
       book: document,
       id,
       name: entry.title,
-      version: library.head.signature,
       pages: document.pages,
       pageCount: count,
-      annotated: document.hasAnnotations,
       preview: {
         count,
         dispose: () => document.close(),
-        async thumbnail(page, request) {
-          const lifetime = AbortSignal.any([signal, request]);
-          const { canvas } = await document.render(page - 1, 320, lifetime);
-          try {
-            lifetime.throwIfAborted();
-            return await new Promise<Blob>((resolve, reject) =>
-              canvas.toBlob(
-                (blob) => (blob ? resolve(blob) : reject(Error('Page preview unavailable.'))),
-                'image/png',
-              ),
-            );
-          } finally {
-            canvas.width = canvas.height = 0;
-          }
-        },
+        thumbnail: (page, request) => document.thumbnail(page - 1, request, 320),
       },
     };
   }
@@ -65,25 +46,7 @@ export function toolsSession(library: Library, signal: AbortSignal, requireCurre
     library,
     signal,
     requireCurrent,
-    open(id: string) {
-      let pending = sources.get(id);
-      if (!pending) {
-        pending = load(id).catch((error) => {
-          sources.delete(id);
-          throw error;
-        });
-        sources.set(id, pending);
-      }
-      return pending;
-    },
-    release(id: string) {
-      const pending = sources.get(id);
-      sources.delete(id);
-      void pending?.then(
-        (notebook) => notebook.book.close(),
-        () => {},
-      );
-    },
+    open,
     upload: (file: File, parent: string, request: AbortSignal) =>
       saveLibraryPDF(library.submitChange, file, parent, AbortSignal.any([signal, request])),
   };

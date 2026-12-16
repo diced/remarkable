@@ -34,7 +34,7 @@ pub(super) fn now() -> u64 {
         .as_secs()
 }
 
-#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq)]
 pub(super) struct Policy {
     pub paired: bool,
     pub paused: bool,
@@ -43,7 +43,7 @@ pub(super) struct Policy {
     pub ttl: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 enum Frame {
     State(Policy),
@@ -246,7 +246,6 @@ async fn transmit(
     tx: &mpsc::Sender<Update>,
     epoch: &Arc<AtomicU64>,
 ) -> Result<()> {
-    let mut last: Option<(String, u64)> = None;
     let deadline = Duration::from_secs(30);
     loop {
         tokio::select! {
@@ -259,7 +258,6 @@ async fn transmit(
             changed = copies.changed()=>changed?,
         }
         let Some(req) = *copies.borrow_and_update() else {
-            last = None;
             continue;
         };
         let guard = epoch.clone();
@@ -273,15 +271,8 @@ async fn transmit(
                 "Clipboard changed before sending."
             }
             Ok(packet) => {
-                if !req.manual
-                    && last
-                        .as_ref()
-                        .is_some_and(|(hash, end)| *hash == packet.hash && *end > now())
-                {
-                    continue;
-                }
+                // Only the tablet knows whether another copy has replaced this hash.
                 timeout(deadline, transport::write(&mut w, &packet.bytes)).await??;
-                last = Some((packet.hash, packet.expires));
                 "Sent to reMarkable"
             }
         };
@@ -292,7 +283,6 @@ async fn transmit(
 }
 
 struct Packet {
-    hash: String,
     expires: u64,
     sequence: u32,
     bytes: Vec<u8>,
@@ -320,20 +310,9 @@ fn encode(hwnd: isize, request: Upload, epoch: &AtomicU64) -> Result<Packet> {
         manual: request.manual,
         data: STANDARD.encode(bytes),
     };
-    #[derive(Serialize)]
-    struct Out<'a> {
-        op: &'a str,
-        #[serde(flatten)]
-        item: &'a Item,
-    }
-    let raw = serde_json::to_vec(&Out {
-        op: "item",
-        item: &item,
-    })?;
     Ok(Packet {
-        hash: item.hash,
         expires: item.expires,
         sequence: seq,
-        bytes: raw,
+        bytes: serde_json::to_vec(&Frame::Item(item))?,
     })
 }

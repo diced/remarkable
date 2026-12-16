@@ -1,11 +1,11 @@
 import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
+import { snapshotPNG } from '../render/png';
 import { openPDFData } from '../render/pdfData';
 import { waitForSignal } from '../lib/waitForSignal';
 
 export interface OutputPage {
   source: string;
   page: number;
-  half?: 'left' | 'right';
   crop?: { top: number; right: number; bottom: number; left: number };
   note?: 'blank' | 'lined';
 }
@@ -58,14 +58,7 @@ export async function openLocalPDF(file: File, signal: AbortSignal): Promise<Loc
         signal.addEventListener('abort', cancel, { once: true });
         try {
           await render.promise;
-          const preview = await new Promise<Blob>((resolve, reject) =>
-            canvas.toBlob(
-              (blob) => (blob ? resolve(blob) : reject(new Error('Could not preview this page.'))),
-              'image/png',
-            ),
-          );
-          signal.throwIfAborted();
-          return preview;
+          return await snapshotPNG(canvas, signal);
         } finally {
           signal.removeEventListener('abort', cancel);
           canvas.width = canvas.height = 0;
@@ -83,42 +76,25 @@ export async function openLocalPDF(file: File, signal: AbortSignal): Promise<Loc
   }
 }
 
-// Set transferInputs when whole source buffers can be consumed by the worker.
 export async function buildPDF(
-  sources: ReadonlyMap<string, Blob | Uint8Array>,
+  sources: ReadonlyMap<string, Blob>,
   pages: OutputPage[],
   signal: AbortSignal,
-  transferInputs = false,
 ): Promise<Blob> {
   signal.throwIfAborted();
   const worker = new Worker(new URL('./pdfTools.worker.ts', import.meta.url), { type: 'module' });
-  let cancel: (() => void) | undefined;
   try {
-    return await new Promise<Blob>((resolve, reject) => {
-      cancel = () => reject(signal.reason);
-      signal.addEventListener('abort', cancel, { once: true });
+    const result = new Promise<Blob>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<Blob | { error: string }>) => {
         if (data instanceof Blob) resolve(data);
         else reject(new Error(data.error));
       };
       worker.onerror = () => reject(new Error('Could not assemble the PDF.'));
       worker.onmessageerror = () => reject(new Error('Could not receive the assembled PDF.'));
-      const inputs = new Map<string, Blob | Uint8Array>();
-      const transfer = new Set<ArrayBuffer>();
-      for (const [id, bytes] of sources) {
-        if (bytes instanceof Blob) {
-          inputs.set(id, bytes);
-          continue;
-        }
-        const whole = bytes.buffer instanceof ArrayBuffer && bytes.byteLength === bytes.buffer.byteLength;
-        const input = whole ? bytes : new Uint8Array(bytes);
-        inputs.set(id, input);
-        if (transferInputs || !whole) transfer.add(input.buffer as ArrayBuffer);
-      }
-      worker.postMessage({ sources: inputs, pages }, [...transfer]);
+      worker.postMessage({ sources, pages });
     });
+    return await waitForSignal(result, signal);
   } finally {
-    if (cancel) signal.removeEventListener('abort', cancel);
     worker.terminate();
   }
 }

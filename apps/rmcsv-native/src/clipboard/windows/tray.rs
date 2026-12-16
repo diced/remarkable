@@ -63,7 +63,7 @@ fn menu(hwnd: HWND) {
             } else if s.selected.is_some() {
                 if s.connected {
                     add(3, "Send clipboard", s.can_send);
-                } else {
+                } else if s.can_reconnect {
                     add(4, "Connect now", true);
                 }
                 add(

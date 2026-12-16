@@ -221,6 +221,12 @@ func (s *Store) publishScreen(w http.ResponseWriter, r *http.Request, key viewer
 			}
 			recheck = time.Now().Add(8 * time.Second)
 		}
+		// Most packets fit immediately. Start a timer only for a slow viewer.
+		select {
+		case v.packets <- packet:
+			continue
+		default:
+		}
 		select {
 		case v.packets <- packet:
 		case <-v.done:

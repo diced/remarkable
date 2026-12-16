@@ -27,13 +27,7 @@ function visibleBox(page: PDFPage, selection: OutputPage) {
 
   // Start in the rendered page's coordinates, then rotate its four margins
   // back into PDF space, whose origin is at the lower left.
-  const span = selection.half ? 0.5 : 1;
-  const visual = [
-    (selection.half === 'right' ? 0.5 : 0) + (span * left) / 100,
-    bottom / 100,
-    (selection.half === 'left' ? 0.5 : 0) + (span * right) / 100,
-    top / 100,
-  ];
+  const visual = [left / 100, bottom / 100, right / 100, top / 100];
   const shift = rotation / 90;
   const inset = (side: number) => visual[(side + 4 - shift) % 4];
   const x = box.x + box.width * inset(0),
@@ -72,7 +66,7 @@ function makeNote(output: PDFDocument, original: PDFPage, spec: OutputPage) {
   return page;
 }
 
-type Sources = Map<string, Blob | Uint8Array>;
+type Sources = Map<string, Blob>;
 
 async function compose(sources: Sources, pages: OutputPage[]) {
   if (!pages.length || pages.length > 20000) throw new Error('Choose between 1 and 20,000 output pages.');
@@ -88,7 +82,7 @@ async function compose(sources: Sources, pages: OutputPage[]) {
     const file = sources.get(source);
     if (!file) throw new Error('A source PDF is missing.');
     // Read each file in the worker only when its pages are being copied.
-    const input = await PDFDocument.load(file instanceof Blob ? await file.arrayBuffer() : file, {
+    const input = await PDFDocument.load(await file.arrayBuffer(), {
       updateMetadata: false,
     });
     const form = input.catalog.AcroForm();
@@ -118,7 +112,7 @@ async function compose(sources: Sources, pages: OutputPage[]) {
     content.forEach((index, j) => {
       const page = copies[j],
         spec = pages[index];
-      if (spec.half || (spec.crop && Object.values(spec.crop).some((value) => value !== 0))) {
+      if (spec.crop && Object.values(spec.crop).some((value) => value !== 0)) {
         const { x, y, width, height } = visibleBox(page, spec);
         cropped.set(page, { x, y, width, height });
         page.setCropBox(x, y, width, height);

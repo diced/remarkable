@@ -1,6 +1,7 @@
 """Report tablet compatibility over SSH without installing anything."""
 import argparse
 import os
+from pathlib import Path
 import shlex
 import subprocess
 
@@ -51,8 +52,33 @@ def run_on_tablet(host, script, data=None):
     return subprocess.run([*ssh, "sh -c " + shlex.quote(script)], input=data).returncode
 
 
-if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+def device_args(description, actions=()):
+    parser = argparse.ArgumentParser(description=description)
+    if actions:
+        parser.add_argument("action", choices=actions)
     parser.add_argument("--host", default=os.getenv("RM_HOST", "root@remarkable"))
-    args = parser.parse_args()
+    return parser.parse_args()
+
+
+def manage_extension(description, name, title, package, *, requires=":", inspect=":"):
+    """Manage a QMD package with one install directory and no daemon."""
+    args = device_args(description, ("inspect", "install", "update", "rollback", "uninstall"))
+    data = package() if args.action in ("install", "update") else None
+    config = f"""
+name={shlex.quote(name)}
+title={shlex.quote(title)}
+action={args.action}
+check_dependencies() {{
+{requires}
+}}
+inspect_extra() {{
+{inspect}
+}}
+"""
+    script = Path(__file__).with_name("tablet_extension.sh").read_text()
+    return run_on_tablet(args.host, TARGET_CHECK + config + script, data)
+
+
+if __name__ == "__main__":
+    args = device_args(__doc__)
     raise SystemExit(run_on_tablet(args.host, TARGET_CHECK + REPORT))

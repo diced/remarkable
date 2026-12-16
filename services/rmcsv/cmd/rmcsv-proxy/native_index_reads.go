@@ -31,12 +31,8 @@ func (b *nativeBackend) fetchIndex(ctx context.Context, id string) ([]nativeEntr
 	if err != nil {
 		return nil, err
 	}
-	defer blob.File.Close()
-	info, err := blob.File.Stat()
-	if err != nil {
-		return nil, err
-	}
-	return b.parseIndex(id, blob.SHA, blob.File, info.Size())
+	defer blob.Close()
+	return b.parseIndex(id, blob.SHA, blob.File, blob.File.Size())
 }
 
 func (b *nativeBackend) parseIndex(id, sha string, data io.Reader, size int64) ([]nativeEntry, error) {

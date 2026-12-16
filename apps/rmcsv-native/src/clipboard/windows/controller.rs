@@ -31,11 +31,12 @@ pub(super) struct Controller {
     reply: Option<oneshot::Sender<String>>,
     retry: Option<Instant>,
     backoff: u64,
+    connected_since: Option<Instant>,
     feedback: Option<Instant>,
     baseline: u32,
     owned: Option<Owned>,
     seen: HashMap<String, u64>,
-    pending: Option<Delivery>,
+    pending: Option<(Instant, Delivery)>,
 }
 
 impl Controller {
@@ -57,6 +58,7 @@ impl Controller {
             reply: None,
             retry: None,
             backoff: 1,
+            connected_since: None,
             feedback: None,
             baseline: 0,
             owned: None,
@@ -123,14 +125,15 @@ impl Controller {
             return s;
         }
         s.connected = self.policy.is_some();
+        s.can_reconnect = self.retry.is_some();
         s.can_send = self.ready();
         s.automatic = self.auto.unwrap_or_else(|| self.automatic());
         s.ttl = self.policy.map(|p| p.ttl);
         s.status = match self.policy {
             _ if s.selected.is_none() => "No paired reMarkable",
+            None if self.link.is_some() => "Connecting to reMarkable…",
             None if s.paused => "Paused · waiting for tablet",
-            None if self.retry.is_some() => "Waiting for reMarkable",
-            None => "Connecting to reMarkable…",
+            None => "Waiting for reMarkable",
             Some(_) if self.pause == Some(false) => "Resuming synchronization…",
             Some(_) if self.pause == Some(true) => "Pausing synchronization…",
             Some(_) if s.paused => "Synchronization paused",
@@ -162,6 +165,7 @@ impl Controller {
         self.link = None;
         self.reply = None;
         self.policy = None;
+        self.connected_since = None;
         self.invalidate();
         self.retry = None;
         if self.auto == Some(true) {
@@ -218,7 +222,7 @@ impl Controller {
         }
         self.baseline = version();
         self.feedback("");
-        if let Some(item) = self.pending.take() {
+        if let Some((_, item)) = self.pending.take() {
             self.discard(item);
         }
     }
@@ -249,7 +253,8 @@ impl Controller {
             Action::Select(i) if (i as usize) < self.store.peers.len() => {
                 self.select(Some(i as usize))
             }
-            Action::Reconnect if self.policy.is_none() => {
+            Action::Reconnect if self.retry.is_some() => {
+                self.feedback("");
                 self.backoff = 1;
                 self.connect();
             }
@@ -284,7 +289,13 @@ impl Controller {
             {
                 self.control(json!({"op":"settings","ttl":ttl}));
             }
-            Action::Send if self.ready() => self.send(sequence, true),
+            Action::Send if self.ready() => {
+                // A queued clipboard notification must not replace a manual send.
+                if sequence == version() {
+                    self.baseline = sequence;
+                }
+                self.send(sequence, true);
+            }
             _ => (),
         }
     }
@@ -305,7 +316,7 @@ impl Controller {
         if self.policy.is_none() || changed {
             self.baseline = version();
         }
-        self.backoff = 1;
+        self.connected_since.get_or_insert_with(Instant::now);
         self.policy = Some(p);
         if let Some(desired) = self.pause {
             if desired == p.paused {
@@ -422,7 +433,7 @@ impl Controller {
                     self.feedback("Copied from reMarkable · Ctrl+V to paste");
                 }
             }
-            Ok(None) => self.pending = Some(item),
+            Ok(None) => self.pending = Some((Instant::now() + Duration::from_millis(125), item)),
             _ => {
                 self.feedback("Couldn’t update the Windows clipboard.");
                 self.discard(item);
@@ -456,6 +467,13 @@ impl Controller {
                 self.feedback(message);
             }
             None => {
+                // A tablet waking up can accept a connection and immediately drop it.
+                if self
+                    .connected_since
+                    .is_some_and(|t| t.elapsed() >= Duration::from_secs(30))
+                {
+                    self.backoff = 1;
+                }
                 self.disconnect();
                 self.retry = Some(Instant::now() + Duration::from_secs(self.backoff));
                 self.backoff = (self.backoff * 2).min(60);
@@ -474,7 +492,7 @@ impl Controller {
         if self.owned.as_ref().is_some_and(|o| o.expires <= now()) {
             self.clear();
         }
-        if let Some(item) = self.pending.take() {
+        if let Some((_, item)) = self.pending.take_if(|(at, _)| *at <= time) {
             self.deliver(item);
         }
     }
@@ -485,10 +503,7 @@ impl Controller {
                 + Duration::from_secs(o.expires.saturating_sub(now()))
                     .max(Duration::from_millis(250))
         });
-        let retry_write = self
-            .pending
-            .as_ref()
-            .map(|_| Instant::now() + Duration::from_millis(125));
+        let retry_write = self.pending.as_ref().map(|(at, _)| *at);
         let deadline = [self.retry, self.feedback, expiry, retry_write]
             .into_iter()
             .flatten()

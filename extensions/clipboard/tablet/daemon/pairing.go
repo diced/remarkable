@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -53,16 +54,34 @@ func (h *hub) openEnrollmentLocked() {
 		defer h.Unlock()
 		h.endEnrollmentLocked(w)
 	})
-	go func() {
+	go h.followPairingAddresses(w)
+	h.changed()
+}
+
+// Wi-Fi may still be coming up when Pair PC opens. Track changes only
+// during this window, even when Bonjour advertising has been disabled.
+func (h *hub) followPairingAddresses(w *enrollment) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	changes := systemChanges(ctx, watchNetwork, 10*time.Second)
+	for {
+		select {
+		case <-w.done:
+			return
+		case <-changes:
+		}
 		addresses := pairingAddresses()
 		h.Lock()
-		defer h.Unlock()
-		if h.enrollment == w && addresses != "" {
+		if h.enrollment != w || w.pin != "" {
+			h.Unlock()
+			return
+		}
+		if w.address != addresses {
 			w.address = addresses
 			h.changed()
 		}
-	}()
-	h.changed()
+		h.Unlock()
+	}
 }
 
 func (h *hub) endEnrollmentLocked(w *enrollment) {

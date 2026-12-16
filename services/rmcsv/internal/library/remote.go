@@ -322,7 +322,9 @@ func verifyObject(ctx context.Context, a *vault.Access, id string) error {
 	return nil
 }
 
-func putVerified(ctx context.Context, o *vault.Owner, kind string, plaintext []byte) (string, error) {
+// The caller must read back the ciphertext, individually or in a batch,
+// before the object can be referenced from a signed revision.
+func putObject(ctx context.Context, o *vault.Owner, kind string, plaintext []byte) (string, error) {
 	b, err := vault.Seal(o.Key, kind, plaintext)
 	if err != nil {
 		return "", err
@@ -331,7 +333,14 @@ func putVerified(ctx context.Context, o *vault.Owner, kind string, plaintext []b
 	if _, _, err = request(ctx, &o.Access, o.WriteToken, "PUT", "/objects/"+id, b, 4096); err != nil {
 		return "", err
 	}
-	// Read back the exact ciphertext before a signed head can reference it.
+	return id, nil
+}
+
+func putVerified(ctx context.Context, o *vault.Owner, kind string, plaintext []byte) (string, error) {
+	id, err := putObject(ctx, o, kind, plaintext)
+	if err != nil {
+		return "", err
+	}
 	return id, verifyObject(ctx, &o.Access, id)
 }
 

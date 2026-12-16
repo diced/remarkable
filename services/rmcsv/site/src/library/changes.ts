@@ -7,7 +7,10 @@ import type { SubmitChange, LibraryChange } from './types';
 
 const encoder = new TextEncoder();
 const maxUpload = 64 << 20;
+const maxQueueBytes = 512 << 20;
+export const maxChanges = 32;
 const maxHeader = 8192;
+const maxOverhead = 64 + maxHeader;
 const label = 'rmcsv/v2/proposal';
 const identifier = /^[a-f0-9]{64}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -53,19 +56,18 @@ async function seal(
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await keyFor(access, context, salt, 'encrypt');
-  const plain = new Uint8Array(4 + header.length + (file?.size ?? 0));
+  const prefix = new Uint8Array(4 + header.length);
+  new DataView(prefix.buffer).setUint32(0, header.length);
+  prefix.set(header, 4);
+  // Combine the selected file with its header before reading it into memory.
+  let plain = prefix;
   try {
-    new DataView(plain.buffer).setUint32(0, header.length);
-    plain.set(header, 4);
-    if (file) {
-      const data = new Uint8Array(await file.arrayBuffer());
-      plain.set(data, 4 + header.length);
-      data.fill(0);
-    }
+    if (file) plain = new Uint8Array(await new Blob([prefix, file]).arrayBuffer());
     const box = await crypto.subtle.encrypt(cryptParameters(access, id, context, iv), key, plain);
     return new Blob([salt, iv, box], { type: 'application/octet-stream' });
   } finally {
     plain.fill(0);
+    if (file) prefix.fill(0);
   }
 }
 
@@ -128,7 +130,7 @@ async function open(
           !Number.isFinite(new Date(v.created).getTime()))) ||
       (v.dependsOn !== undefined &&
         (!Array.isArray(v.dependsOn) ||
-          v.dependsOn.length > 32 ||
+          v.dependsOn.length > maxChanges ||
           !v.dependsOn.every((key) => typeof key === 'string' && identifier.test(key))))
     ) {
       throw Error('Invalid encrypted library change.');
@@ -161,7 +163,7 @@ export async function getChangeIndex(access: Access, signal?: AbortSignal): Prom
   const seen = new Set<string>();
   if (
     !Array.isArray(values) ||
-    values.length > 32 ||
+    values.length > maxChanges ||
     !values.every((v) => {
       if (
         !isRecord(v) ||
@@ -188,12 +190,56 @@ export async function getChange(access: Access, item: IndexEntry, keepFile: bool
   const res = await fetchRelay(endpoint(access, item.id), access.readToken, {}, signal);
   if (res.status === 404) return null; // Incorporated into a signed revision since the list was read.
   if (!res.ok) throw Error('Could not open the encrypted library change.');
-  return open(access, item.id, await readBytes(res, maxUpload + maxHeader + 64), false, keepFile);
+  return open(access, item.id, await readBytes(res, maxUpload + maxOverhead), false, keepFile);
 }
 
 export async function dismissConflict(access: Access, id: string, signal: AbortSignal) {
   const res = await fetchRelay(endpoint(access, id), access.readToken, { method: 'DELETE' }, signal);
   if (res.status !== 204 && res.status !== 404) throw Error('Could not dismiss the sync conflict.');
+}
+
+async function validateChange(change: LibraryChange, file?: Blob) {
+  if ((change.action === 'upload') !== Boolean(file)) throw Error('An upload requires a file.');
+  if (file && (!file.size || file.size > maxUpload)) throw Error('Choose a file between 1 byte and 64 MiB.');
+  if (
+    'name' in change &&
+    (!change.name.trim() || encoder.encode(change.name).length > 512 || /[/\\\p{Cc}]/u.test(change.name))
+  )
+    throw Error('Choose a name without slashes or control characters, up to 512 UTF-8 bytes.');
+  if (file && change.action === 'upload' && change.format === 'pdf') {
+    const [first, last] = await Promise.all([file.slice(0, 1024).text(), file.slice(-65536).text()]);
+    if (!first.includes('%PDF-') || !last.includes('%%EOF')) throw Error('Choose a complete PDF file.');
+  }
+}
+
+export async function prepareUploads(files: File[], parent: string, room: number, signal: AbortSignal) {
+  if (files.length > room) {
+    if (!room) throw Error('The change queue is full. Wait for the tablet to sync.');
+    throw Error(`Choose up to ${room} ${room === 1 ? 'file' : 'files'} or wait for the tablet to sync.`);
+  }
+  if (files.reduce((sum, file) => sum + file.size + maxOverhead, 0) > maxQueueBytes)
+    throw Error('Choose a smaller batch. The sync queue holds 512 MiB including file details.');
+  const batch: { change: LibraryChange; file: File }[] = [];
+  for (const file of files) {
+    signal.throwIfAborted();
+    const format = /\.([^.]+)$/.exec(file.name)?.[1].toLowerCase();
+    if (format !== 'pdf' && format !== 'epub' && format !== 'rmdoc')
+      throw Error(`Cannot upload “${file.name}”. Choose a PDF, EPUB, or .rmdoc file.`);
+    const name = file.name.slice(0, -format.length - 1) || 'Document';
+    const change: LibraryChange = { action: 'upload', format, parent, name };
+    // Check the whole selection before sending the first file. The actual send
+    // still validates the bytes, since a selected file can change on disk.
+    if (files.length > 1) {
+      try {
+        await validateChange(change, file);
+      } catch (error) {
+        const why = error instanceof Error ? error.message : 'Could not read this file.';
+        throw Error(`Cannot upload “${file.name}”. ${why}`);
+      }
+    }
+    batch.push({ change, file });
+  }
+  return batch;
 }
 
 export async function sendChange(
@@ -208,17 +254,8 @@ export async function sendChange(
   signal.throwIfAborted();
   await requireCurrent();
   signal.throwIfAborted();
-  if ((change.action === 'upload') !== Boolean(file)) throw Error('An upload requires a file.');
-  if (file && (!file.size || file.size > maxUpload)) throw Error('Choose a file between 1 byte and 64 MiB.');
-  if (
-    'name' in change &&
-    (!change.name.trim() || encoder.encode(change.name).length > 512 || /[/\\\p{Cc}]/u.test(change.name))
-  )
-    throw Error('Choose a name without slashes or control characters, up to 512 UTF-8 bytes.');
-  if (file && change.action === 'upload' && change.format === 'pdf') {
-    const [first, last] = await Promise.all([file.slice(0, 1024).text(), file.slice(-65536).text()]);
-    if (!first.includes('%PDF-') || !last.includes('%%EOF')) throw Error('Choose a complete PDF file.');
-  }
+  await validateChange(change, file);
+  signal.throwIfAborted();
   const created = Date.now();
   const header = encoder.encode(
     JSON.stringify({ ...change, version: 1, base, created, ...(dependsOn.length ? { dependsOn } : {}) }),

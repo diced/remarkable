@@ -50,7 +50,7 @@ pub(in crate::workspace) struct RenderCache {
     bytes: usize,
     stamp: u64,
     frame_start: u64,
-    hidden: bool,
+    pub(super) hidden: bool,
     trim_timer: Option<Task<()>>,
     idle_trim: Option<Debounce>,
 }

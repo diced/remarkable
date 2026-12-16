@@ -114,8 +114,13 @@ impl EditRequest {
         self.destination.as_ref().map(|(id, _)| id.as_str())
     }
 
-    fn ready(&self) -> bool {
-        !matches!(self.op, Operation::Move | Operation::Restore) || self.destination.is_some()
+    fn ready(&self, input: &str) -> bool {
+        match self.op {
+            Operation::New => !input.is_empty(),
+            Operation::Rename => !input.is_empty() && input != self.targets[0].title,
+            Operation::Move | Operation::Restore => self.destination.is_some(),
+            Operation::Trash | Operation::Page => true,
+        }
     }
 
     fn target_label(&self) -> String {
@@ -309,10 +314,10 @@ impl Workspace {
             return;
         };
         let op = request.op;
-        if !request.ready() {
+        let value = self.value.read(cx).value().trim().to_owned();
+        if !request.ready(&value) {
             return;
         }
-        let value = self.value.read(cx).value().trim().to_owned();
         if op == Operation::Page {
             if let Some(reader) = &self.reader
                 && let Some(page) = page_index(&value, reader.doc.pages.len())
@@ -322,11 +327,6 @@ impl Workspace {
             } else {
                 w.focus(&self.value.focus_handle(cx), cx);
             }
-            return;
-        }
-        if matches!(op, Operation::New | Operation::Rename) && value.is_empty() {
-            request.error = Some("Enter a name.".into());
-            cx.notify();
             return;
         }
         let state = self.session.read(cx);

@@ -76,20 +76,17 @@ impl Query {
         };
         // A phrase may span several handwritten lines. Map each occurrence
         // back to the original UTF-8 word offsets before drawing any boxes.
-        if let Some(start) = sheet.folded.find(&self.text) {
-            let original = sheet
-                .lines
-                .iter()
-                .map(|l| l.text.as_str())
-                .collect::<Vec<_>>()
-                .join(" ");
+        let mut matches = sheet.folded.match_indices(&self.text);
+        if let Some(first) = matches.next() {
+            let start = first.0;
+            let original = index::sheet_text(&sheet.lines);
             let mut boxes = Vec::new();
             let mut lines = sheet.lines.iter();
             let mut current = lines.next()?;
             let mut offset = 0;
             let ascii = original.is_ascii();
             let mut consumed = (0, 0);
-            for (at, _) in sheet.folded.match_indices(&self.text) {
+            for (at, _) in std::iter::once(first).chain(matches) {
                 let end = at + self.text.len();
                 let span = if ascii {
                     at..end

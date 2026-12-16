@@ -1,10 +1,12 @@
 import type { PDFDocumentLoadingTask, PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist';
 import type { Library, LibraryDocument } from '../library/types';
+import { readInParallel } from '../library/relayReads';
 import { waitForSignal } from '../lib/waitForSignal';
 import { parseJSON } from '../protocol/transport';
 import { isRecord } from '../protocol/types';
 import { documentPages, thumbnailBlob, type Page } from '../viewer/pages';
 import { DocumentTemplates } from './templates';
+import { snapshotPNG, takePNG, withPDFBackground } from './png';
 import { SceneCache } from './sceneCache';
 
 export type { Page } from '../viewer/pages';
@@ -18,12 +20,14 @@ export interface Artwork {
   sourceY: number;
 }
 export interface PaintedPage {
+  preview?: boolean;
   canvas: HTMLCanvasElement;
   width: number;
   height: number;
   warnings: string[];
 }
 export interface RenderedDocument {
+  originalUnavailable: boolean;
   pages: readonly Page[];
   initialPage: number;
   originalPDF(signal: AbortSignal): Promise<Uint8Array>;
@@ -34,8 +38,15 @@ export interface RenderedDocument {
     options?: { overlayOnly?: boolean; backgroundOnly?: boolean },
   ): Promise<PaintedPage>;
   renderArtwork(index: number, signal: AbortSignal): Promise<Artwork>;
-  hasAnnotations(index: number, signal: AbortSignal): Promise<boolean>;
-  thumbnail(index: number, signal: AbortSignal): Promise<Blob>;
+  /** One-based page numbers in document order. */
+  annotatedPages(
+    signal: AbortSignal,
+    options?: {
+      within?: ReadonlySet<number>;
+      progress?: (checked: number, total: number) => void;
+    },
+  ): Promise<number[]>;
+  thumbnail(index: number, signal: AbortSignal, detailWidth?: number): Promise<Blob>;
   close(): void;
 }
 const pointsPerUnit = 0.317180616;
@@ -93,7 +104,7 @@ export async function openDocument(
   const life = AbortSignal.any([signal, stop.signal]);
   const paths = library.files(doc.id);
   const hasPDF = paths.includes(doc.id + '.pdf');
-  let loading: PDFDocumentLoadingTask | undefined, pdf: PDFDocumentProxy | undefined, pdfError: unknown;
+  let loading: PDFDocumentLoadingTask | undefined, pdf: PDFDocumentProxy | undefined;
   const scenes = new SceneCache(life);
   function close() {
     stop.abort();
@@ -140,14 +151,14 @@ export async function openDocument(
         } finally {
           if (bytes.byteLength) bytes.fill(0);
         }
-      } catch (error) {
+      } catch {
+        // Native pages can still have usable saved previews while the PDF is unavailable.
         life.throwIfAborted();
-        pdfError = error;
       }
     }
     life.throwIfAborted();
     const pages = documentPages(content, doc.id, paths, pdf?.numPages ?? 0, templates);
-    if (!pages.length && pdfError) throw Error('Could not open the original PDF.');
+    if (!pages.length && hasPDF && !pdf) throw Error('Could not open the original PDF.');
     const lastOpened = numberAt(isRecord(content.cPages) ? content.cPages.lastOpened : undefined);
     let initialPage = pages.findIndex((p) => p.id === lastOpened);
     if (initialPage < 0) {
@@ -223,7 +234,7 @@ export async function openDocument(
       s: AbortSignal,
       source: PDFPageProxy | null,
       onlyBackground = false,
-    ): Promise<Artwork & { hasMarks: boolean }> {
+    ): Promise<Artwork> {
       const page = resolvePage(index),
         view = source?.getViewport({ scale: 1 });
       const w = view ? view.width / pointsPerUnit : deviceWidth,
@@ -264,7 +275,6 @@ export async function openDocument(
         width: sheetWidth,
         height: sheetHeight,
         warnings,
-        hasMarks: native?.hasMarks ?? false,
         svg: `<svg xmlns="http://www.w3.org/2000/svg" width="${sheetWidth}" height="${sheetHeight}" viewBox="0 0 ${viewWidth} ${viewHeight}">${source ? '' : '<rect width="100%" height="100%" fill="white"/>'}${pattern}${source ? ink : `<g transform="translate(${(viewWidth - width) / 2} 0)">${ink}</g>`}</svg>`,
       };
     }
@@ -278,6 +288,7 @@ export async function openDocument(
       }
     }
     const reader: RenderedDocument = {
+      originalUnavailable: hasPDF && !pdf,
       pages,
       initialPage,
       close,
@@ -299,40 +310,40 @@ export async function openDocument(
         s.throwIfAborted();
         return artwork(index, s, await background(resolvePage(index)));
       },
-      async hasAnnotations(index, s) {
-        s = AbortSignal.any([life, s]);
-        const p = resolvePage(index);
-        if (!p.scene) return false;
-        const source = await background(p);
-        const view = source?.getViewport({ scale: 1 });
-        return (
-          (
-            await readNative(
-              p,
-              view ? view.width / pointsPerUnit : deviceWidth,
-              view ? view.height / pointsPerUnit : deviceHeight,
-              s,
-            )
-          )?.hasMarks ?? false
-        );
+      async annotatedPages(signal, { within, progress } = {}) {
+        signal.throwIfAborted();
+        life.throwIfAborted();
+        const candidates: number[] = [];
+        pages.forEach((page, i) => {
+          if (page.scene && (!within || within.has(i + 1))) candidates.push(i + 1);
+        });
+        const pending = candidates.filter((n) => scenes.hasMarks(pages[n - 1]) === undefined);
+        let checked = 0;
+        await readInParallel(pending.length, 2, AbortSignal.any([life, signal]), async (i, s) => {
+          const page = pages[pending[i] - 1];
+          const view = (await background(page))?.getViewport({ scale: 1 });
+          await readNative(
+            page,
+            view ? view.width / pointsPerUnit : deviceWidth,
+            view ? view.height / pointsPerUnit : deviceHeight,
+            s,
+          );
+          progress?.(++checked, pending.length);
+        });
+        // Page order matters when expanding matches to include neighboring pages.
+        return candidates.filter((n) => scenes.hasMarks(pages[n - 1]));
       },
-      async thumbnail(index, s) {
+      async thumbnail(index, s, detailWidth) {
         s = AbortSignal.any([life, s]);
         const page = resolvePage(index);
-        if (page.thumbnail)
+        if (!detailWidth && page.thumbnail)
           try {
             return await preview(page, s);
           } catch {
             s.throwIfAborted();
           }
-        const { canvas } = await reader.render(index, 128, s);
-        try {
-          return await new Promise<Blob>((res, rej) =>
-            canvas.toBlob((b) => (b ? res(b) : rej(Error('Could not draw the thumbnail.')))),
-          );
-        } finally {
-          canvas.width = 0;
-        }
+        const { canvas } = await reader.render(index, detailWidth ?? 128, s);
+        return takePNG(canvas, s);
       },
       async render(index, targetWidth, s, options = {}) {
         const page = resolvePage(index);
@@ -376,11 +387,7 @@ export async function openDocument(
               !options.overlayOnly &&
               svg.includes('style="mix-blend-mode:darken"')
             ) {
-              const url = canvas.toDataURL('image/png');
-              svg = svg.replace(
-                /^(<svg[^>]*>)/,
-                '$1<image width="100%" height="100%" preserveAspectRatio="none" href="' + url + '"/>',
-              );
+              svg = await withPDFBackground(svg, await snapshotPNG(canvas, s), s);
             }
             svg = svg.replace(
               /^(<svg [^>]*?)width="[^"]+" height="[^"]+"/,
@@ -403,6 +410,7 @@ export async function openDocument(
             await drawBlob(fallback, blob, s);
             return {
               canvas: fallback,
+              preview: true,
               width: w,
               height: h,
               warnings: ['This sheet is shown using its saved tablet preview.'],

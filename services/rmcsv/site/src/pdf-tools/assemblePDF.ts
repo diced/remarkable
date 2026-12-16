@@ -13,7 +13,7 @@ export async function assemblePDF(
 ) {
   const warnings = new Set<string>();
   const data = new Map<string, Blob>();
-  const remapped = new Map<string, { source: string; number: (original: number) => number }>();
+  const remapped = new Map<string, Map<number, number>>();
   for (const group of groups) {
     signal.throwIfAborted();
     if ('file' in group.source) {
@@ -26,15 +26,13 @@ export async function assemblePDF(
     const result = await exportDocument(library, book.entry, book.book, 'pdf', numbers, signal);
     data.set(group.id, result.blob);
     for (const warning of result.warnings) warnings.add(warning);
-    const compact = new Map(numbers.map((n, i) => [n, i + 1]));
-    for (const key of group.keys) remapped.set(key, { source: group.id, number: (n) => compact.get(n)! });
+    remapped.set(group.id, new Map(numbers.map((n, i) => [n, i + 1])));
   }
   setStatus('Building PDF');
   const plan: OutputPage[] = output.map((p) => {
-    const location = remapped.get(p.source);
     return {
-      source: location?.source ?? p.source,
-      page: location?.number(p.page) ?? p.page,
+      source: p.source,
+      page: remapped.get(p.source)?.get(p.page) ?? p.page,
       note: p.note,
       crop: p.bounds || p.crop ? fullCrop(p, p.crop) : undefined,
     };

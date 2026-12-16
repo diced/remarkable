@@ -6,18 +6,12 @@ use tokio::task::AbortHandle;
 
 #[derive(Default)]
 pub struct Offline {
-    inventory: Option<Inventory>,
+    inventory: Option<Arc<HashSet<String>>>,
     membership: u64,
     scan: Option<AbortHandle>,
     rescan: bool,
     observer: Option<gpui::Task<()>>,
     download: Option<(String, AbortHandle)>,
-}
-
-struct Inventory {
-    ids: Arc<HashSet<String>>,
-    bytes: u64,
-    budget: u64,
 }
 
 impl Offline {
@@ -35,11 +29,11 @@ impl Offline {
     }
 
     pub fn contains(&self, id: &str) -> bool {
-        self.inventory.as_ref().is_some_and(|i| i.ids.contains(id))
+        self.inventory.as_ref().is_some_and(|ids| ids.contains(id))
     }
 
     pub fn file_count(&self) -> Option<usize> {
-        self.inventory.as_ref().map(|info| info.ids.len())
+        self.inventory.as_ref().map(|ids| ids.len())
     }
 
     pub fn downloading(&self) -> Option<&str> {
@@ -69,7 +63,7 @@ impl Offline {
 }
 
 impl Session {
-    pub(super) fn check_cache(&mut self, cx: &mut Context<Self>) {
+    pub fn check_cache(&mut self, cx: &mut Context<Self>) {
         if self.standby || !self.remember {
             return;
         }
@@ -110,7 +104,7 @@ impl Session {
             self.offline.rescan = true;
             return;
         }
-        let previous = self.offline.inventory.as_ref().map(|i| i.ids.clone());
+        let previous = self.offline.inventory.clone();
         let worker = self.runtime.spawn(async move {
             let info = client.offline_files().await.ok()?;
             // Compare the snapshot's unique IDs off the UI thread. Partial
@@ -121,12 +115,7 @@ impl Session {
                         && info.documents.iter().all(|id| ids.contains(id))
                 })
                 .unwrap_or_else(|| Arc::new(info.documents.into_iter().collect()));
-            let inventory = Inventory {
-                ids,
-                bytes: info.bytes,
-                budget: info.budget,
-            };
-            Some((info.revision, inventory))
+            Some((info.revision, ids))
         });
         let ticket = worker.id();
         self.offline.scan = Some(worker.abort_handle());
@@ -149,15 +138,14 @@ impl Session {
                 if s.library().is_none_or(|l| l.revision != revision) {
                     return;
                 }
-                if let Some(previous) = &s.offline.inventory
-                    && Arc::ptr_eq(&previous.ids, &inventory.ids)
+                if s.offline
+                    .inventory
+                    .as_ref()
+                    .is_some_and(|ids| Arc::ptr_eq(ids, &inventory))
                 {
-                    if previous.bytes == inventory.bytes && previous.budget == inventory.budget {
-                        return;
-                    }
-                } else {
-                    s.offline.membership += 1;
+                    return;
                 }
+                s.offline.membership += 1;
                 s.offline.inventory = Some(inventory);
                 cx.notify();
             });

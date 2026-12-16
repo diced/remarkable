@@ -1,6 +1,7 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { GripVertical, Check } from 'lucide-react';
 
+import { moveInGrid, revealThumbnail } from '../lib/grid';
 import { pageGridInset, pageRowHeight as rowHeight, usePageDrag } from './usePageDrag';
 import { type Page, type Crop, type Selection, type Source, arrange, pageLabel } from './editorModel';
 import { PagePreview } from './PagePreview';
@@ -15,7 +16,8 @@ type Props = {
   previewQueue: LocalPreviews;
   revealRequest: { key: number };
   reveal: (key: number) => void;
-  choose: (page: Page, extend: boolean) => void;
+  anchorIndex: number;
+  onSelect: (selection: Selection) => void;
   onReorder: (pages: Page[], selection: Selection) => void;
 };
 export function EditorPageGrid({
@@ -27,66 +29,66 @@ export function EditorPageGrid({
   previewQueue,
   revealRequest,
   reveal,
-  choose,
+  anchorIndex,
+  onSelect,
   onReorder,
 }: Props) {
   const scroller = useRef<HTMLDivElement>(null);
-  const [viewport, setViewport] = useState({ width: 0, height: 0, top: 0 });
-  const cols = Math.max(1, Math.floor((viewport.width - 2 * pageGridInset) / 148));
-  const firstRow = Math.max(0, Math.floor(viewport.top / rowHeight) - 1);
-  const endRow = Math.ceil((viewport.top + viewport.height) / rowHeight) + 1;
-  const firstIndex = Math.min(firstRow, Math.max(0, Math.ceil(pages.length / cols) - 1)) * cols;
-  const slice =
-    viewport.width && viewport.height
-      ? pages.slice(firstIndex, Math.max(firstIndex + cols, endRow * cols))
-      : [];
+  const [viewport, setViewport] = useState({ cols: 1, height: 0, first: 0, end: 0 });
+  const { cols, first, end } = viewport;
+  const firstIndex = Math.max(0, first - 1) * cols;
+  const slice = end ? pages.slice(firstIndex, (end + 1) * cols) : [];
   const revealed = useRef<typeof revealRequest | null>(null);
   const [focusedKey, setFocusedKey] = useState(revealRequest.key);
   const pendingFocus = useRef(0);
-  const focusKey = slice.some((p) => p.key === focusedKey)
+  const retainFocus = useRef(false);
+  const focusKey = slice.some(
+    (p, i) => p.key === focusedKey && firstIndex + i >= first * cols && firstIndex + i < end * cols,
+  )
     ? focusedKey
-    : pages[Math.min(pages.length - 1, Math.floor(viewport.top / rowHeight) * cols)]?.key;
+    : pages[Math.min(first * cols, pages.length - 1)]?.key;
 
   useLayoutEffect(() => {
     const el = scroller.current!;
-    const measure = () =>
+    const measure = () => {
+      const cols = Math.max(1, Math.floor((el.clientWidth - 2 * pageGridInset) / 148));
+      const height = el.clientHeight;
+      const top = Math.max(0, el.scrollTop);
+      const first = Math.floor(top / rowHeight);
+      const end = height ? Math.ceil((top + height) / rowHeight) : 0;
+      // Scrolling within a row only moves the browser's viewport.
+      retainFocus.current = el.contains(document.activeElement);
       setViewport((v) =>
-        v.width === el.clientWidth && v.height === el.clientHeight && v.top === el.scrollTop
+        v.cols === cols && v.height === height && v.first === first && v.end === end
           ? v
-          : { width: el.clientWidth, height: el.clientHeight, top: el.scrollTop },
+          : { cols, height, first, end },
       );
+    };
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    const scroll = measure;
-    el.addEventListener('scroll', scroll, { passive: true });
+    el.addEventListener('scroll', measure, { passive: true });
     measure();
     return () => {
       observer.disconnect();
-      el.removeEventListener('scroll', scroll);
+      el.removeEventListener('scroll', measure);
     };
   }, []);
   useLayoutEffect(() => {
-    if (revealed.current === revealRequest || !viewport.width || !viewport.height) return;
+    if (revealed.current === revealRequest || !viewport.height) return;
     revealed.current = revealRequest;
     const n = pages.findIndex((p) => p.key === revealRequest.key);
-    if (n !== -1) {
-      const top = Math.floor(n / cols) * rowHeight;
-      const el = scroller.current!;
-      if (top < el.scrollTop) el.scrollTop = top;
-      else if (top + rowHeight > el.scrollTop + el.clientHeight)
-        el.scrollTop = Math.max(0, top + rowHeight - el.clientHeight);
-    }
-  }, [cols, pages, revealRequest, viewport.width, viewport.height]);
+    if (n !== -1) revealThumbnail(scroller.current!, n + 1, cols, rowHeight);
+  }, [cols, pages, revealRequest, viewport.height]);
   useLayoutEffect(() => {
-    if (!pendingFocus.current) return;
-    const button = scroller.current?.querySelector<HTMLButtonElement>(
-      '[data-output-key="' + pendingFocus.current + '"]',
-    );
+    const target = pendingFocus.current || (retainFocus.current ? focusKey : 0);
+    retainFocus.current = false;
+    if (!target || busy) return;
+    const button = scroller.current?.querySelector<HTMLButtonElement>('[data-output-key="' + target + '"]');
     if (button) {
       pendingFocus.current = 0;
-      button.focus({ preventScroll: true });
+      if (button !== document.activeElement) button.focus({ preventScroll: true });
     }
-  });
+  }, [viewport, focusKey, busy, revealRequest]);
   const marker = useRef<HTMLDivElement>(null);
   const moving = usePageDrag({
     marker,
@@ -106,29 +108,41 @@ export function EditorPageGrid({
       reveal(key);
     },
   });
+  // Restore the original picks when a Shift range shrinks or changes direction.
+  const extension = useRef<{ base: Set<number>; start: number; add: boolean; result: Set<number> } | null>(
+    null,
+  );
+  function choose(index: number, extend: boolean, from = anchorIndex) {
+    const anchor = pages[index].key;
+    const { start, base, add } =
+      extend && extension.current?.result === picked
+        ? extension.current
+        : { start: extend && from >= 0 ? from : index, base: picked, add: !picked.has(anchor) };
+    const keys = new Set(base);
+    for (let i = Math.min(start, index); i <= Math.max(start, index); i++) {
+      if (add) keys.add(pages[i].key);
+      else keys.delete(pages[i].key);
+    }
+    extension.current = extend ? { start, base, add, result: keys } : null;
+    onSelect({ keys, anchor });
+  }
   function navigateCards(e: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const jump = cols * Math.max(1, Math.floor(viewport.height / rowHeight));
-    const steps: Record<string, number> = {
-      ArrowLeft: index - 1,
-      ArrowRight: index + 1,
-      ArrowUp: index - cols,
-      ArrowDown: index + cols,
-      PageUp: index - jump,
-      PageDown: index + jump,
-      Home: 0,
-      End: pages.length - 1,
-    };
-    if (e.key === ' ' && e.shiftKey) {
+    if ((e.key === ' ' || e.key === 'Enter') && e.shiftKey) {
       e.preventDefault();
-      choose(pages[index], true);
-    } else if (Object.hasOwn(steps, e.key)) {
-      e.preventDefault();
-      const next = pages[Math.max(0, Math.min(pages.length - 1, steps[e.key]))];
-      pendingFocus.current = next.key;
-      setFocusedKey(next.key);
-      reveal(next.key);
+      choose(index, true);
+      return;
     }
+    const n = moveInGrid(e.key, index + 1, pages.length, cols, viewport.height / rowHeight);
+    if (n === undefined) return;
+    e.preventDefault();
+    if (n === index + 1) return;
+    if (e.shiftKey) choose(n - 1, true, index);
+    else extension.current = null;
+    const next = pages[n - 1];
+    pendingFocus.current = next.key;
+    setFocusedKey(next.key);
+    reveal(next.key);
   }
   return (
     <div
@@ -165,7 +179,7 @@ export function EditorPageGrid({
                 aria-label={'Output page ' + (firstIndex + index + 1) + ': ' + label}
                 disabled={busy}
                 data-moving={moving?.has(page.key) ? '' : undefined}
-                onClick={(e) => choose(page, e.shiftKey)}
+                onClick={(e) => choose(firstIndex + index, e.shiftKey)}
               >
                 {pages.length > 1 && (
                   <span className='pdf-page-grip' title='Drag to reorder' aria-hidden='true'>

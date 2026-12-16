@@ -53,6 +53,7 @@ pub struct State {
     pub devices: Vec<String>,
     pub selected: Option<usize>,
     pub connected: bool,
+    pub can_reconnect: bool,
     pub can_send: bool,
     pub busy: bool,
     pub automatic: bool,

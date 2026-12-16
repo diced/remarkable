@@ -2,7 +2,7 @@ mod debounce;
 mod rows;
 mod scrollbar;
 pub use debounce::Debounce;
-pub use rows::{grid_target, list_target, preview_list};
+pub use rows::{grid_target, list_target, preview_list, visible_grid_cursor};
 pub use scrollbar::scroll_list;
 pub mod field;
 mod theme;

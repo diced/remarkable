@@ -37,6 +37,7 @@ impl Workspace {
         let offline = v.location.id == OFFLINE;
         let unknown = offline && session.offline.revision().is_none();
         let checking = unknown && session.offline.checking();
+        let retry = unknown && session.remember && !checking;
         let downloading = offline && !filtered && session.offline.downloading().is_some();
         let (shape, title) = if offline && !session.remember {
             ("Offline", "Choose “Keep me signed in” to use offline files")
@@ -45,7 +46,7 @@ impl Workspace {
         } else if checking {
             ("Offline", "Checking offline files…")
         } else if unknown {
-            ("CircleAlert", "Refresh to check offline files")
+            ("CircleAlert", "Couldn’t check offline files")
         } else if filtered {
             ("Search", "No matching files")
         } else {
@@ -70,6 +71,19 @@ impl Workspace {
                     .text_center()
                     .child(title),
             )
+            .when(retry, |s| {
+                s.child(
+                    focusable(button("check-offline", "Try again", false, p), p).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            w.focus(&s.focus, cx);
+                            s.session.update(cx, |session, cx| {
+                                session.check_cache(cx);
+                                cx.notify();
+                            });
+                        }),
+                    ),
+                )
+            })
             .when(offline && !filtered && !unknown && !downloading, |s| {
                 let hint = if session.library().is_some_and(|lib| lib.offline) {
                     "Reconnect to download files."

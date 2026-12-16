@@ -2,11 +2,17 @@ use super::*;
 use crate::protocol::{Change, MAX_UPLOAD, UnconfirmedChange};
 use anyhow::ensure;
 use std::{
+    io::Read,
     path::Path,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
 pub type Submission = (Change, Option<Vec<u8>>);
+
+enum Prepared {
+    Change(Submission),
+    File(Import),
+}
 
 impl Session {
     pub fn check_capacity(&self, total: usize) -> Result<()> {
@@ -30,21 +36,45 @@ impl Session {
     pub fn submit(
         &mut self,
         items: Vec<Submission>,
-        files: Vec<PathBuf>,
+        on_sent: impl FnOnce(&mut gpui::App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.send_batch(
+            items.len(),
+            "Sending…",
+            async move { Ok(items.into_iter().map(Prepared::Change).collect()) },
+            on_sent,
+            cx,
+        )
+    }
+
+    pub fn import_files(
+        &mut self,
+        mut files: Vec<PathBuf>,
         parent: String,
+        cx: &mut Context<Self>,
+    ) {
+        let mut seen = std::collections::HashSet::new();
+        files.retain(|path| seen.insert(path.clone()));
+        self.send_batch(files.len(), "Checking files…", async move {
+            tokio::task::spawn_blocking(move || prepare_files(files, &parent)).await?
+        }, |_| {}, cx);
+    }
+
+    fn send_batch(
+        &mut self,
+        total: usize,
+        status: &'static str,
+        prepare: impl Future<Output = Result<Vec<Prepared>>> + Send + 'static,
         on_sent: impl FnOnce(&mut gpui::App) + 'static,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(client) = self.client.clone() else {
             return false;
         };
-        if !self.writable() || (items.is_empty() && files.is_empty()) {
+        if !self.writable() || total == 0 {
             return false;
         }
-        let mut files = files;
-        let mut seen = std::collections::HashSet::new();
-        files.retain(|path| seen.insert(path.clone()));
-        let total = items.len() + files.len();
         // A batch takes one queue entry per proposal. Don't partially send a
         // batch that already exceeds the available space at the start.
         if let Err(error) = self.check_capacity(total) {
@@ -77,35 +107,17 @@ impl Session {
         })
         .detach();
         self.task(
-            Job::Write("Sending…"),
+            Job::Write(status),
             async move {
-                let mut files = if files.is_empty() {
-                    Vec::new()
-                } else {
-                    tokio::task::spawn_blocking(move || {
-                        files
-                            .iter()
-                            .map(|path| {
-                                Import::prepare(path, &parent, total > 1)
-                                    .map_err(|e| import_error(path, e))
-                            })
-                            .collect::<Result<Vec<_>>>()
-                    })
-                    .await??
-                }
-                .into_iter();
-                let mut items = items.into_iter();
-                for i in 0..total {
+                for (i, item) in prepare.await?.into_iter().enumerate() {
                     let progress = Progress {
                         current: i + 1,
                         total,
                         updates: &tx,
                     };
-                    let next = if let Some(submission) = items.next() {
-                        progress.send(&client, &expected, submission).await
-                    } else {
-                        let file = files.next().context("Missing file")?;
-                        file.send(&client, &expected, progress).await
+                    let next = match item {
+                        Prepared::Change(change) => progress.send(&client, &expected, change).await,
+                        Prepared::File(file) => file.send(&client, &expected, progress).await,
                     };
                     match next {
                         Ok(lib) => expected = lib,
@@ -216,6 +228,24 @@ impl Progress<'_> {
     }
 }
 
+fn prepare_files(files: Vec<PathBuf>, parent: &str) -> Result<Vec<Prepared>> {
+    // Even an empty relay queue has a byte limit. Leave room for the encrypted
+    // change headers. The tablet can consume queued items during the upload.
+    let mut room = 512usize << 20;
+    let batch = files.len() > 1;
+    let mut ready = Vec::with_capacity(files.len());
+    for path in files {
+        let file = Import::prepare(&path, parent, batch).map_err(|e| import_error(&path, e))?;
+        room = room
+            .checked_sub(file.size + Change::UPLOAD_OVERHEAD)
+            .context(
+                "Choose a smaller batch. The sync queue holds 512 MiB including file details.",
+            )?;
+        ready.push(Prepared::File(file));
+    }
+    Ok(ready)
+}
+
 // Hold each selected file open until its turn. Preflight reads only the PDF
 // edges or archive directory. Materialize and encrypt one payload at a time.
 struct Import {
@@ -268,39 +298,43 @@ impl Import {
         expected: &Library,
         progress: Progress<'_>,
     ) -> Result<Library> {
-        use tokio::io::AsyncReadExt;
         let Self {
-            file,
-            change,
             path,
+            mut file,
+            change,
             size,
             modified,
         } = self;
-        let result = async {
-            let mut file = tokio::fs::File::from_std(file);
+        progress.report("Reading…");
+        // Read directly into the eventual encryption buffer in one blocking job.
+        let bytes = tokio::task::spawn_blocking(move || -> Result<_> {
             let unchanged = |info: std::fs::Metadata| {
                 info.len() == size as u64 && info.modified().ok() == modified
             };
             const CHANGED: &str = "File changed while importing. Try again.";
-            ensure!(unchanged(file.metadata().await?), CHANGED);
+            ensure!(unchanged(file.metadata()?), CHANGED);
             let mut bytes = Vec::with_capacity(size + Change::UPLOAD_OVERHEAD);
-            bytes.resize(size, 0);
-            file.read_exact(&mut bytes).await?;
-            ensure!(unchanged(file.metadata().await?), CHANGED);
-            progress.send(client, expected, (change, Some(bytes))).await
-        }
-        .await;
-        result.map_err(|err| import_error(&path, err))
+            file.by_ref().take(size as u64).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() == size && unchanged(file.metadata()?), CHANGED);
+            Ok(bytes)
+        })
+        .await?
+        .map_err(|error| import_error(&path, error))?;
+        progress.send(client, expected, (change, Some(bytes))).await.map_err(|error| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            let message = if error.is::<UnconfirmedChange>() {
+                format!("Upload unconfirmed for “{name}”. Refresh and check My files before sending it again.")
+            } else {
+                format!("Could not send “{name}”. {error}")
+            };
+            error.context(message)
+        })
     }
 }
 
 fn import_error(path: &Path, error: anyhow::Error) -> anyhow::Error {
     let name = path.file_name().unwrap_or_default().to_string_lossy();
-    let message = if error.is::<UnconfirmedChange>() {
-        format!(
-            "Upload unconfirmed for “{name}”. Refresh and check My files before sending it again."
-        )
-    } else if let Some(io) = error.downcast_ref::<std::io::Error>() {
+    let message = if let Some(io) = error.downcast_ref::<std::io::Error>() {
         let text = match io.kind() {
             std::io::ErrorKind::NotFound => "File no longer exists.",
             std::io::ErrorKind::PermissionDenied => "Permission to read this file was denied.",

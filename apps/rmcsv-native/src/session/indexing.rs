@@ -347,14 +347,7 @@ impl Session {
             .collect();
         docs.sort_unstable_by_key(|d| std::cmp::Reverse(d.modified));
         let total = docs.len();
-        let targets = docs
-            .into_iter()
-            .map(|doc| handwriting::Target {
-                id: doc.id.as_str().into(),
-                revision: doc.content_revision,
-                open: None,
-            })
-            .collect();
+        let targets = docs.into_iter().map(handwriting::Target::from).collect();
         let revision = self.revision;
         self.indexing.timer = None;
         let action = if sync_only { "Syncing" } else { "Indexing" };

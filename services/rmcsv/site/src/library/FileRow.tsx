@@ -25,12 +25,19 @@ export type RowActions = {
 export const FileRow = memo(function FileRow({
   doc,
   busy,
-  showLocation,
+  location,
+  dropTarget,
   download,
   onEdit,
   onChange,
   onExport,
-}: RowActions & { doc: LibraryDocument; busy: boolean; showLocation: boolean; download: Download }) {
+}: RowActions & {
+  doc: LibraryDocument;
+  busy: boolean;
+  location: 'hidden' | 'plain' | 'link';
+  dropTarget: boolean;
+  download: Download;
+}) {
   const trigger = useRef<HTMLButtonElement>(null);
   const pendingEdit = useRef<Edit | null>(null);
   function selectEdit(edit: Edit) {
@@ -38,9 +45,14 @@ export const FileRow = memo(function FileRow({
   }
   const [type, icon] = documentKinds[doc.kind];
   const folder = doc.kind === 'folder';
+  const path =
+    location !== 'hidden' && [doc.trash ? 'Trash' : 'Library', doc.folder].filter(Boolean).join(' / ');
   const href = folder ? '#' + (doc.trash ? 'trash' : 'files') + '/' + doc.id : '#doc/' + doc.id;
   return (
-    <TableRow data-upload-folder={folder && !doc.trash ? doc.id : undefined}>
+    <TableRow
+      data-upload-folder={folder && !doc.trash ? doc.id : undefined}
+      className={dropTarget ? 'bg-accent outline-2 -outline-offset-2 outline-primary' : undefined}
+    >
       <TableCell className='relative' aria-labelledby={'name-' + doc.id}>
         <div className='flex min-w-0 items-center gap-2'>
           <span className='flex shrink-0 text-muted-foreground' title={type}>
@@ -64,8 +76,20 @@ export const FileRow = memo(function FileRow({
                 </span>
               )}
             </div>
-            {showLocation && (
-              <small>{[doc.trash ? 'Trash' : 'Library', doc.folder].filter(Boolean).join(' / ')}</small>
+            {path && (
+              <small>
+                {location === 'link' ? (
+                  <a
+                    className='relative hover:text-primary hover:underline'
+                    href={doc.folder ? '#files/' + doc.parent : '#files'}
+                    title={'Open ' + path}
+                  >
+                    {path}
+                  </a>
+                ) : (
+                  path
+                )}
+              </small>
             )}
           </div>
         </div>
@@ -92,15 +116,19 @@ export const FileRow = memo(function FileRow({
           >
             {!folder && <DropdownMenuItem onSelect={() => onExport(doc)}>Export…</DropdownMenuItem>}
             {!folder && (
-              <DropdownMenuItem onSelect={() => download(doc, false)}>
+              <DropdownMenuItem disabled={busy} onSelect={() => download(doc, 'rmdoc')}>
                 {prefersFileSharing() ? 'Export .rmdoc' : 'Download .rmdoc'}
               </DropdownMenuItem>
             )}
             {doc.kind === 'pdf' && (
-              <DropdownMenuItem onSelect={() => download(doc, true)}>Original PDF</DropdownMenuItem>
+              <DropdownMenuItem disabled={busy} onSelect={() => download(doc, 'pdf')}>
+                Original PDF
+              </DropdownMenuItem>
             )}
             {doc.kind === 'epub' && (
-              <DropdownMenuItem onSelect={() => download(doc, 'epub')}>Original EPUB</DropdownMenuItem>
+              <DropdownMenuItem disabled={busy} onSelect={() => download(doc, 'epub')}>
+                Original EPUB
+              </DropdownMenuItem>
             )}
             {doc.inheritedTrash ? (
               <DropdownMenuItem disabled>Restore the enclosing folder first</DropdownMenuItem>

@@ -62,12 +62,13 @@ impl LibraryView {
                 return Vec::new();
             }
         }
-        let query = loc.query.trim().to_lowercase();
+        let query = search_text(loc.query.trim());
+        let matches_words = word_filter(&query);
         let matches = |&i: &usize| {
             let d = &docs[i];
             d.trash == loc.trash
                 && (loc.filter == 0 || d.kind == KINDS[loc.filter].0)
-                && (query.is_empty() || self.index.labels[i].contains(&query))
+                && matches_words(&self.index.labels[i].text)
                 && (loc.id != FAVORITES || d.pinned)
                 && (loc.id != OFFLINE
                     || (d.content_revision > 0 && session.offline.contains(&d.id)))

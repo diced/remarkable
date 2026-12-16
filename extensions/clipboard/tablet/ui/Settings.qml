@@ -169,7 +169,7 @@ C.Popup {
                     textFormat: Text.PlainText
                     font.pixelSize: 26
                     text: panel.link.pairingAddress.length ? panel.link.pairingAddress.split(" · ").join("\n") :
-                          qsTr("If no address appears, connect to Wi-Fi and reopen pairing.")
+                          qsTr("Waiting for an address. Connect to Wi-Fi or USB.")
                 }
                 C.Label {
                     Layout.alignment: Qt.AlignHCenter

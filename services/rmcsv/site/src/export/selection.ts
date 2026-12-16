@@ -25,10 +25,9 @@ export class PageSelection {
     return this.endpointAfter(page) % 2 === 1;
   }
 
-  toggle(page: number, anchor: number) {
+  setRange(page: number, anchor: number, add: boolean) {
     const first = Math.min(page, anchor);
     const end = Math.max(page, anchor) + 1;
-    const add = !this.has(page);
     const left = this.endpointAfter(first - 1);
     const right = this.endpointAfter(end);
     const next = this.endpoints.slice(0, left);
@@ -73,16 +72,30 @@ function appendRange(endpoints: number[], first: number, end: number) {
   else endpoints.push(first, end);
 }
 
-export function selectedPages(value: string, count: number): PageSelection | null {
-  if (value === 'all') return count ? new PageSelection([1, count + 1]) : PageSelection.empty;
-  if (!value.trim() || value.length > 120_000) return null;
+// Use the whole number even when a digit in the middle of the range was edited.
+export function pageAtCaret(text: string, caret: number) {
+  let start = caret,
+    end = caret;
+  while (start > 0 && /\d/.test(text[start - 1])) start--;
+  while (end < text.length && /\d/.test(text[end])) end++;
+  if (start < end && end - start <= 5) return Number(text.slice(start, end));
+}
+
+export function parsePages(value: string, count: number): PageSelection | string {
+  if (value.length > 120_000) return 'Shorten the range or use All pages.';
+  const input = value.trim();
+  if (!input) return PageSelection.empty;
+  if (input.toLowerCase() === 'all') return count ? new PageSelection([1, count + 1]) : PageSelection.empty;
+  if (/[,–—-]$/.test(input)) return 'Finish the page range.';
   const bounds: [number, number][] = [];
   for (const part of value.split(',')) {
     const match = /^\s*(\d{1,5})(?:\s*[-–—]\s*(\d{1,5}))?\s*$/.exec(part);
-    if (!match) return null;
+    if (!match) return 'Use commas and dashes, like 1, 3-5.';
     const first = Number(match[1]);
     const last = Number(match[2] || match[1]);
-    if (first < 1 || last < first || last > count) return null;
+    if (first < 1 || first > count || last < 1 || last > count)
+      return count === 1 ? 'This document has one page.' : 'Use page numbers from 1 to ' + count + '.';
+    if (last < first) return 'Put the smaller page number first.';
     bounds.push([first, last]);
   }
   bounds.sort((a, b) => a[0] - b[0]);

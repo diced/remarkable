@@ -1,7 +1,6 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -52,12 +51,10 @@ func readMetadata(ctx context.Context, a *vault.Access, key []byte, e entry, bat
 	if e.Dir || e.Size > MaxMetadataSize {
 		return meta, nil, errors.New("invalid native metadata size")
 	}
-	var buf bytes.Buffer
-	if err := streamFileChunks(ctx, a, key, e, &buf, batch); err != nil {
-		clear(buf.Bytes())
+	raw, err := readDescriptor(ctx, a, key, e, batch)
+	if err != nil {
 		return meta, nil, err
 	}
-	raw := buf.Bytes()
 	if err := json.Unmarshal(raw, &meta); err != nil {
 		clear(raw)
 		return meta, nil, errors.New("invalid native metadata JSON")

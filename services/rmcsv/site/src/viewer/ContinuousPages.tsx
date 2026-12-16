@@ -34,6 +34,7 @@ interface Props {
   initialPage: number;
   zoom: Zoom;
   onActive: (page: number) => void;
+  onReload?: () => void;
   restored?: ReadingAnchor;
   onPosition: (anchor: ReadingAnchor) => void;
 }
@@ -81,6 +82,7 @@ export default function ContinuousPages({
   initialPage,
   zoom,
   onActive,
+  onReload,
   restored,
   onPosition,
 }: Props) {
@@ -319,6 +321,7 @@ export default function ContinuousPages({
           queue={queue}
           priority={priority}
           onMeasure={onMeasure}
+          onReload={doc.pages[number - 1].sourcePage === null ? undefined : onReload}
         />
       </article>,
     );

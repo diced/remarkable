@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
 """Install, inspect, start, or remove Universal Clipboard on the supported reMarkable 2."""
-import argparse
-import os
 from pathlib import Path
 import sys
 
 root = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root.parents[1] / "tools"))
-from tablet_compat import TARGET_CHECK, run_on_tablet
-from tablet_package import archive
+from tablet_compat import TARGET_CHECK, device_args, run_on_tablet
+from tablet_package import archive, staged_files
 
 ui_files = [
     "rmuc.qmd", "Access.qml", "Host.qml", "Settings.qml", "NotebookEdge.qml",
@@ -29,6 +27,8 @@ dir() { [ -d "$1" ] && [ "$(readlink -f "$1")" = "$1" ] || fail "Unexpected dire
 homefs() { dir "$1"; [ "$(stat -c %d "$1")" = "$(stat -c %d /home)" ] && [ "$(stat -c %d /home)" != "$(stat -c %d /)" ] || fail "Expected home partition"; }
 owned() { dir "$app"; [ -f "$app/.rmuc-owner" ] && [ ! -L "$app/.rmuc-owner" ] && [ "$(cat "$app/.rmuc-owner")" = rmuc-1 ] || fail "Unrecognized package"; }
 owned_patch() {
+    [ -f "$app/rmuc.qmd" ] && [ ! -L "$app/rmuc.qmd" ] || fail "Missing or unexpected QMD"
+    [ -f "$app/MANIFEST" ] && [ ! -L "$app/MANIFEST" ] || fail "Missing manifest"
     [ -f "$patch" ] && [ ! -L "$patch" ] && [ "$patch" -ef "$app/rmuc.qmd" ] || fail "Active QMD ownership mismatch"
 }
 device() {
@@ -37,6 +37,12 @@ device() {
     [ -f "$qrr/hashtab" ] && [ -f /home/root/xovi/extensions.d/qt-resource-rebuilder.so ] || fail "Missing qt-resource-rebuilder"
 }
 lock() { homefs "$share"; exec 9<"$share"; flock -x 9; }
+discard_stage() { if [ -d "$stage" ]; then rm -rf "$stage"; fi; }
+stage_package() {
+    stage=$(mktemp -d "$share/.rmuc-stage.XXXXXX")
+    trap discard_stage EXIT
+    (cd "$stage" && tar -xzf - && sha256sum -c MANIFEST >/dev/null)
+}
 running() {
     for p in /proc/[0-9]*/exe; do
         if [ "$(readlink "$p" || true)" = "$app/rmucd" ] &&
@@ -69,13 +75,7 @@ start_service() {
 '''
 
 def package():
-    build = root / "build/tablet"
-    files = {name: (build / name).read_bytes()
-             for name in [*ui_files, "native/qmldir", "native/librmucnative.so", "rmucd"]}
-    for name in [*ui_files, "native/qmldir"]:
-        source = root / "tablet/ui" / name if name in ui_files else root / "tablet" / name
-        if files[name] != source.read_bytes():
-            raise SystemExit(f"Stale {name}. Run scripts/build-tablet.py.")
+    files = staged_files(root, ui_files, binaries=["native/librmucnative.so", "rmucd"])
     files[".rmuc-owner"] = b"rmuc-1\n"
     return archive(files, executables={"rmucd"})
 
@@ -87,10 +87,8 @@ dir /home/root/.local
 if absent /home/root/.local/state; then mkdir -m 700 /home/root/.local/state; fi
 homefs /home/root/.local/state
 absent "$state" || fail "Existing pairing directory requires explicit recovery"
-stage=$(mktemp -d "$share/.rmuc-install.XXXXXX")
-trap 'if [ -d "$stage" ]; then rm -rf "$stage"; fi' EXIT
-cd "$stage"; tar -xzf -; sha256sum -c MANIFEST >/dev/null
-cd "$share"; mv "$stage" "$app"
+stage_package
+mv "$stage" "$app"
 if ! ln "$app/rmuc.qmd" "$patch"; then mv "$app" "$stage"; fail "Patch name collision"; fi
 start_service
 echo "Installed Universal Clipboard under /home/root and started the unpaired service."
@@ -98,8 +96,8 @@ echo "Load the QMD at your next manual XOVI/xochitl activation."
 '''
 uninstall = r'''
 lock; owned; homefs "$qrr"
-cd "$app"; sha256sum -c MANIFEST >/dev/null || fail "Package changed; inspect it before removal"
 owned_patch
+(cd "$app" && sha256sum -c MANIFEST >/dev/null) || fail "Package changed; inspect it before removal"
 if ! absent "$state"; then homefs "$state"; [ "$(stat -c %a "$state")" = 700 ] || fail "Unexpected state directory"; fi
 backup=$(mktemp -d "$share/.rmuc-uninstalled.XXXXXX")
 pid=$(running || true)
@@ -112,12 +110,17 @@ echo "Disabled Universal Clipboard. Package and pairing backup: $backup"
 '''
 update = r'''
 device; lock; owned
-cd "$app"; sha256sum -c MANIFEST >/dev/null || fail "Installed package has local changes"
 owned_patch
-stage=$(mktemp -d "$share/.rmuc-update.XXXXXX")
+(cd "$app" && sha256sum -c MANIFEST >/dev/null) || fail "Installed package has local changes"
+stage_package
+if cmp -s "$stage/MANIFEST" "$app/MANIFEST"; then
+    echo "Universal Clipboard is up to date."
+    exit 0
+fi
+ln "$stage/rmuc.qmd" "$stage/next-patch"
 backup=$(mktemp -d "$share/.rmuc-previous.XXXXXX")
-cd "$stage"; tar -xzf -; sha256sum -c MANIFEST >/dev/null; ln rmuc.qmd next-patch
-cd "$share"; pid=$(running || true)
+cd "$share"
+pid=$(running || true)
 # Keep both old artifacts until the new relay has actually started.
 ln "$app/rmuc.qmd" "$backup/restore.qmd"
 rollback() {
@@ -131,6 +134,7 @@ rollback() {
         mv "$backup/rmuc" "$app"
         if [ -n "$pid" ]; then start_service; fi
     fi
+    discard_stage
 }
 trap rollback EXIT
 mv "$app" "$backup/rmuc"
@@ -146,9 +150,7 @@ echo "Updated Universal Clipboard. Previous package: $backup/rmuc"
 stage_ui = r'''
 device; lock; owned
 owned_patch
-stage=$(mktemp -d "$share/.rmuc-stage.XXXXXX")
-trap 'rm -rf "$stage"' EXIT
-cd "$stage"; tar -xzf -; sha256sum -c MANIFEST >/dev/null
+stage_package
 for name in rmucd rmuc.qmd native/qmldir .rmuc-owner; do
     cmp -s "$app/$name" "$stage/$name" || fail "UI-only staging requires an identical $name"
 done
@@ -210,10 +212,7 @@ if running >/dev/null; then echo "Clipboard service running"; fi''',
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=actions)
-    parser.add_argument("--host", default=os.getenv("RM_HOST", "root@remarkable"))
-    args = parser.parse_args()
+    args = device_args(__doc__, actions)
     data = package() if args.action in ("install", "update", "stage-ui") else None
     return run_on_tablet(args.host, prefix + actions[args.action], data)
 

@@ -88,7 +88,7 @@ func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, 
 	if list {
 		mu := s.stripe(vaultID)
 		mu.Lock()
-		index, err := proposalIndex(dir, infoDir)
+		index, err := s.proposalIndexLocked(vaultID, action == "index")
 		mu.Unlock()
 		if err != nil {
 			respondError(w, err)
@@ -296,8 +296,11 @@ func removeOptional(name string) error {
 	return err
 }
 
-func proposalIndex(dir, infoDir string) ([]proposalEntry, error) {
-	files, err := os.ReadDir(dir)
+// The tablet's list and long poll only need IDs and conflict flags.
+func (s *Store) proposalIndexLocked(id string, includePreviews bool) ([]proposalEntry, error) {
+	dir := s.vaultDir(id)
+	infoDir := filepath.Join(dir, "proposal-info")
+	files, err := os.ReadDir(filepath.Join(dir, "proposals"))
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
@@ -311,9 +314,12 @@ func proposalIndex(dir, infoDir string) ([]proposalEntry, error) {
 			return nil, errDamaged
 		}
 		prefix := filepath.Join(infoDir, file.Name())
-		preview, err := readSmall(prefix+".preview", wire.MaxProposalHeader+wire.MinProposalSize)
-		if err != nil && !errors.Is(err, fs.ErrNotExist) {
-			return nil, err
+		var preview []byte
+		if includePreviews {
+			preview, err = readSmall(prefix+".preview", wire.MaxProposalHeader+wire.MinProposalSize)
+			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return nil, err
+			}
 		}
 		_, err = os.Stat(prefix + ".conflict")
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -347,7 +353,7 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 	expired := false
 	for {
 		mu.Lock()
-		index, err := proposalIndex(filepath.Join(s.vaultDir(id), "proposals"), filepath.Join(s.vaultDir(id), "proposal-info"))
+		index, err := s.proposalIndexLocked(id, false)
 		if err != nil {
 			mu.Unlock()
 			respondError(w, err)

@@ -1,10 +1,22 @@
 export function fileStem(title: string) {
   return (
     title
-      .replace(/[^\p{L}\p{N}\s_()-]/gu, '_')
+      .normalize()
+      .replace(/\.(pdf|epub|rmdoc)$/i, '')
+      .replace(/\s+/gu, ' ')
+      .replace(/[^\p{L}\p{M}\p{N} _()-]/gu, '_')
       .trim()
       .slice(0, 100) || 'notebook'
   );
+}
+
+// A Blob snapshots its bytes, so the original plaintext can be cleared immediately.
+export function downloadBlob(bytes: Uint8Array, type: string) {
+  try {
+    return new Blob([bytes as Uint8Array<ArrayBuffer>], { type });
+  } finally {
+    bytes.fill(0);
+  }
 }
 
 export function prefersFileSharing() {

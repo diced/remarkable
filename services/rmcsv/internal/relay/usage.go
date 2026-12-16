@@ -103,7 +103,7 @@ func (s *Store) usage(ctx context.Context, id string) (vaultUsage, error) {
 	}
 	mu := s.stripe(id)
 	mu.Lock()
-	pending, err := s.queue(id)
+	pending, err := s.proposalIndexLocked(id, true)
 	mu.Unlock()
 	if err != nil {
 		return u, err

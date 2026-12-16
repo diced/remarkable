@@ -39,6 +39,12 @@ type entry struct {
 	Chunks []string `json:"chunks,omitempty"`
 }
 
+func (m *manifest) sameFiles(other *manifest) bool {
+	return other != nil && m.Epoch == other.Epoch && slices.EqualFunc(m.Entries, other.Entries, func(a, b entry) bool {
+		return a.Path == b.Path && a.Dir == b.Dir && a.Size == b.Size && a.Hash == b.Hash && slices.Equal(a.Chunks, b.Chunks)
+	})
+}
+
 func (m *manifest) validate() error {
 	if m.Version != 2 || m.Epoch == 0 || len(m.Entries) > maxSnapshotEntries {
 		return errors.New("unsupported or oversized snapshot")
@@ -146,41 +152,77 @@ func streamFile(ctx context.Context, a *vault.Access, key []byte, e entry, out i
 	return streamFileChunks(ctx, a, key, e, out, nil)
 }
 
-// Batch reads take the same checksum, decryption and length path as single GETs.
+// Batch reads and single GETs share the same decryption and length checks.
+func readChunk(ctx context.Context, a *vault.Access, key []byte, id string, size int, batch map[string][]byte) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	encrypted, ok := batch[id]
+	if !ok {
+		var err error
+		encrypted, err = getObject(ctx, a, id, vault.CiphertextSize(size))
+		if err != nil {
+			return nil, err
+		}
+	}
+	plain, err := vault.Open(key, "chunk", encrypted)
+	if err != nil {
+		return nil, err
+	}
+	if len(plain) != size {
+		clear(plain)
+		return nil, errors.New("snapshot chunk has incorrect length")
+	}
+	return plain, nil
+}
+
+var errFileChecksum = errors.New("snapshot file checksum mismatch")
+
+// Most descriptors fit in one chunk. Return the verified buffer directly.
+// Callers enforce their own format limits and clear the result after parsing.
+func readDescriptor(ctx context.Context, a *vault.Access, key []byte, e entry, batch map[string][]byte) ([]byte, error) {
+	if len(e.Chunks) == 1 {
+		plain, err := readChunk(ctx, a, key, e.Chunks[0], int(e.Size), batch)
+		if err != nil {
+			return nil, err
+		}
+		if digest(plain) != e.Hash {
+			clear(plain)
+			return nil, errFileChecksum
+		}
+		return plain, nil
+	}
+	var buf bytes.Buffer
+	buf.Grow(int(e.Size))
+	if err := streamFileChunks(ctx, a, key, e, &buf, batch); err != nil {
+		clear(buf.Bytes())
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
 func streamFileChunks(ctx context.Context, a *vault.Access, key []byte, e entry, out io.Writer, batch map[string][]byte) error {
 	sum := sha256.New()
 	remaining := e.Size
 	for _, id := range e.Chunks {
 		size := int(min(int64(chunkSize), remaining))
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		encrypted, ok := batch[id]
-		if !ok {
-			var err error
-			encrypted, err = getObject(ctx, a, id, vault.CiphertextSize(size))
-			if err != nil {
-				return err
-			}
-		}
-		plain, err := vault.Open(key, "chunk", encrypted)
+		plain, err := readChunk(ctx, a, key, id, size, batch)
 		if err != nil {
 			return err
 		}
-		if len(plain) != size {
-			clear(plain)
-			return errors.New("snapshot chunk has incorrect length")
-		}
-		remaining -= int64(len(plain))
+		remaining -= int64(size)
 		sum.Write(plain)
-		_, err = out.Write(plain)
+		n, err := out.Write(plain)
 		clear(plain)
 		if err != nil {
 			return err
 		}
+		if n != size {
+			return io.ErrShortWrite
+		}
 	}
 	if remaining != 0 || hex.EncodeToString(sum.Sum(nil)) != e.Hash {
-		return errors.New("snapshot file checksum mismatch")
+		return errFileChecksum
 	}
 	return nil
 }

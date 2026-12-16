@@ -23,7 +23,7 @@ mod preferences;
 pub use preferences::{BookmarksChanged, FileSort, Preferences, SortColumn};
 mod catalog;
 use catalog::Catalog;
-pub use catalog::{Index, path};
+pub use catalog::{Index, path, search_text};
 mod offline;
 mod storage;
 pub use storage::ClearingIndex;
@@ -346,9 +346,14 @@ impl Session {
         self.catalog.as_ref().map(|c| (&c.source, &c.index))
     }
 
-    pub fn writable(&self) -> bool {
-        self.status.is_none() && self.library().is_some_and(|l| !l.offline && l.writable)
+    pub fn verified_online(&self) -> bool {
+        self.library().is_some_and(|l| !l.offline && l.writable)
     }
+
+    pub fn writable(&self) -> bool {
+        self.status.is_none() && self.verified_online()
+    }
+
     pub fn dismiss(&mut self, id: String, cx: &mut Context<Self>) {
         if self.writable()
             && !self.saving()

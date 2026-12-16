@@ -1,21 +1,23 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 
 import type { Library, LibraryDocument } from '../library/types';
 import { openDocument, type RenderedDocument } from '../render/pages';
 
 import type { ReadingAnchor } from './pageLayout';
-import { position, save } from './preferences';
+import { position, positionKey, save } from './preferences';
 
-export function useReaderDocument(library: Library, doc: LibraryDocument) {
-  const key = 'position/' + library.head.vault + '/' + doc.id;
+export function useReaderDocument(library: Library, doc: LibraryDocument, sheet: string | null) {
+  const key = positionKey(library.head.vault, doc.id);
   const [book, setBook] = useState<RenderedDocument | null>(null),
     [attempt, retry] = useState(0),
     [error, setError] = useState('');
   const [restored, setRestored] = useState<ReadingAnchor>();
   const [page, setPage] = useState(1);
+  const resume = useRef<ReadingAnchor | undefined>(undefined);
   const savePosition = useCallback(
     (anchor: ReadingAnchor) => {
       if (!book) return;
+      resume.current = anchor;
       const i = anchor.page - 1;
       save(
         key,
@@ -39,10 +41,21 @@ export function useReaderDocument(library: Library, doc: LibraryDocument) {
           value.close();
           return;
         }
-        const saved = position(key, value);
-        setPage(saved.page);
-        setRestored(saved.anchor);
-        setError('');
+        // A retry opens the same revision. Preserve the exact location even when
+        // the tab started from a collected page or browser storage is unavailable.
+        const prior = resume.current;
+        const target = sheet && !prior ? value.pages.findIndex((p) => p.id === sheet) : -1;
+        if (prior && prior.page <= value.pages.length) {
+          setPage(prior.page);
+          setRestored(prior);
+        } else if (target >= 0) {
+          setPage(target + 1);
+        } else {
+          const saved = position(key, value);
+          setPage(saved.page);
+          setRestored(saved.anchor);
+        }
+        setError(sheet && !prior && target < 0 ? 'This page is no longer available.' : '');
         setBook(value);
       })
       .catch((e) => {
@@ -52,8 +65,10 @@ export function useReaderDocument(library: Library, doc: LibraryDocument) {
       stop.abort();
       opened?.close();
     };
-  }, [library, doc, key, attempt]);
+  }, [doc.version, key, sheet, attempt]);
   function reload() {
+    setBook(null);
+    setRestored(undefined);
     setError('');
     retry((n) => n + 1);
   }

@@ -177,6 +177,13 @@ impl Selection {
     }
 }
 
+fn page_at_caret(text: &str, caret: usize) -> Option<usize> {
+    let (left, right) = text.split_at(caret);
+    let start = left.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+    let end = text.len() - right.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    text[start..end].parse::<usize>().ok()?.checked_sub(1)
+}
+
 impl Picker {
     pub(super) fn begin_selection(&mut self, preset: Preset) {
         // Resolve against the old subset before switching to all pages.
@@ -188,7 +195,7 @@ impl Picker {
         self.extension = None;
         self.reveal |= self.review.take().is_some();
     }
-    pub(super) fn type_range(&mut self, text: &str) {
+    pub(super) fn type_range(&mut self, text: &str, caret: usize) {
         self.checkpoint(true);
         self.saved = false;
         self.begin_selection(Preset::Custom);
@@ -196,13 +203,9 @@ impl Picker {
         if let Ok(selected) = &self.selection
             && let Some(page) = selected.first()
         {
-            // Reveal the group currently being typed, even for distant page numbers.
-            let last = text
-                .rsplit([',', '-', '–', '—'])
-                .next()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .and_then(|n| n.checked_sub(1));
-            self.cursor = last.filter(|&n| selected.contains(n)).unwrap_or(page);
+            self.cursor = page_at_caret(text, caret)
+                .filter(|&n| selected.contains(n))
+                .unwrap_or(page);
             self.anchor = self.cursor;
             self.reveal = true;
         }

@@ -20,6 +20,8 @@ pub struct Preferences {
     pub sidebar_width: f32,
     pub thumbnails: bool,
     pub positions: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) page_offsets: BTreeMap<String, [f32; 2]>,
     pub recents: Vec<String>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub(super) bookmarks: BTreeMap<String, BTreeSet<String>>,
@@ -75,6 +77,28 @@ impl FileSort {
 impl Preferences {
     pub const RECENT_LIMIT: usize = 100;
     const FILE: &str = "view.json";
+
+    pub fn page_offset(&self, book: &str) -> [f32; 2] {
+        self.page_offsets.get(book).copied().unwrap_or_default()
+    }
+
+    pub fn record_position(&mut self, book: &str, page: &str, offset: [f32; 2]) -> bool {
+        let moved = self.positions.get(book).is_none_or(|id| id != page);
+        if moved {
+            self.positions.insert(book.into(), page.into());
+        }
+        if offset == self.page_offset(book) {
+            return moved;
+        }
+        if offset == [0.; 2] {
+            self.page_offsets.remove(book);
+        } else if let Some(previous) = self.page_offsets.get_mut(book) {
+            *previous = offset;
+        } else {
+            self.page_offsets.insert(book.into(), offset);
+        }
+        true
+    }
 
     pub fn bookmarked(&self, book: &str, page: &str) -> bool {
         self.bookmarks

@@ -392,30 +392,46 @@ impl Workspace {
     }
 
     fn discard_change(&self, id: String, upload: bool, w: &mut Window, cx: &mut Cx) {
+        let (title, detail, action) = if upload {
+            (
+                "Discard the queued upload?",
+                "This removes the queued original. Use Save first if you need a local copy.",
+                "Discard Upload",
+            )
+        } else {
+            (
+                "Dismiss this sync issue?",
+                "This permanently removes the failed change and any attached file from the queue.",
+                "Dismiss",
+            )
+        };
+        self.confirm_removal(title, detail, action, w, cx, move |st, cx| {
+            st.dismiss(id, cx)
+        });
+    }
+
+    fn confirm_removal(
+        &self,
+        title: &str,
+        detail: &str,
+        action: &'static str,
+        w: &mut Window,
+        cx: &mut Cx,
+        confirm: impl FnOnce(&mut Session, &mut Context<Session>) + 'static,
+    ) {
         let generation = self.generation;
         let response = w.prompt(
             PromptLevel::Warning,
-            if upload {
-                "Discard the queued upload?"
-            } else {
-                "Dismiss this sync issue?"
-            },
-            Some(if upload {
-                "This removes the queued original. Use Save first if you need a local copy."
-            } else {
-                "This permanently removes the failed change and any attached file from the queue."
-            }),
-            &[
-                PromptButton::cancel("Cancel"),
-                PromptButton::new(if upload { "Discard Upload" } else { "Dismiss" }),
-            ],
+            title,
+            Some(detail),
+            &[PromptButton::cancel("Cancel"), PromptButton::new(action)],
             cx,
         );
         cx.spawn(async move |this, cx| {
             if matches!(response.await, Ok(1)) {
                 let _ = this.update(cx, |s, cx| {
                     if s.session.read(cx).generation == generation {
-                        s.session.update(cx, |st, cx| st.dismiss(id, cx));
+                        s.session.update(cx, confirm);
                     }
                 });
             }

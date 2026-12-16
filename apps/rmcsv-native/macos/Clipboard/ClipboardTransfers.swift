@@ -201,7 +201,6 @@ final class ClipboardTransfers {
                 }
                 guard clip.expires > Int64(Date().timeIntervalSince1970) else { break }
                 if self.enqueue?(bytes, clip, retry) == true {
-                    self.board.didSend(clip)
                     if manual { self.report("Queued for reMarkable", symbol: "arrow.up.circle") }
                     return
                 }

@@ -13,40 +13,20 @@ pub(super) struct History {
 #[derive(Clone, Copy)]
 struct Location {
     page: usize,
-    // Measured in page widths so resizing the window, zooming or closing
-    // Find between jumps can still return to the same line of a long sheet.
-    x: f32,
-    y: f32,
+    offset: [f32; 2],
 }
 
 impl Reader {
     fn location(&self) -> Location {
-        let top = self.pages.logical_scroll_top();
-        let width = self.layout.page_size(&self.doc.pages[self.page]).0.max(1.);
-        let x = f32::from(self.horizontal.offset().x) - self.layout.center();
-        let y = if top.item_ix == self.page {
-            f32::from(top.offset_in_item)
-        } else {
-            0.
-        };
         Location {
             page: self.page,
-            x: x / width,
-            y: y / width,
+            offset: self.page_offset(),
         }
     }
 
     fn visit(&mut self, target: Location) {
         self.set_page(target.page);
-        let page = &self.doc.pages[target.page];
-        let (width, height) = self.layout.page_size(page);
-        let x = self.layout.center() + target.x * width;
-        self.horizontal
-            .set_offset(self.layout.horizontal_offset(page, x));
-        self.pages.scroll_to(ListOffset {
-            item_ix: target.page,
-            offset_in_item: px((target.y * width).clamp(0., height)),
-        });
+        self.restore_offset(target.offset);
     }
 
     fn destination(&self, forward: bool) -> Option<usize> {

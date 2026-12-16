@@ -1,3 +1,4 @@
+import type { ScreenProgress } from '../../library/types';
 import { checkSize, maxFrame, type DecodeReply } from './screenProtocol';
 
 export class ScreenFrames {
@@ -15,8 +16,9 @@ export class ScreenFrames {
     private ready: () => void,
   ) {}
 
-  get live() {
-    return this.display === 'live';
+  get progress(): ScreenProgress {
+    if (this.frame || this.header) return 'partial';
+    return this.display === 'live' ? 'live' : 'waiting';
   }
 
   async receive(chunk: Uint8Array<ArrayBuffer>) {
@@ -69,13 +71,13 @@ export class ScreenFrames {
         checkSize(width, height);
         // A new connection can reuse a canvas that still holds the last session.
         this.resize(width, height, this.display === 'opening');
-        if (this.display === 'opening') this.display = 'sized';
         break;
       }
       case 100: {
         const x = view.getUint16(1),
           y = view.getUint16(3);
         this.cursor.hidden = (!x && !y) || x >= this.canvas.width || y >= this.canvas.height;
+        if (this.cursor.hidden) break;
         this.cursor.style.left = (100 * x) / this.canvas.width + '%';
         this.cursor.style.top = (100 * y) / this.canvas.height + '%';
         break;
@@ -91,6 +93,7 @@ export class ScreenFrames {
   private resize(width: number, height: number, reset = false) {
     // Assigning even the same canvas dimensions erases earlier delta updates.
     if (!reset && width === this.canvas.width && height === this.canvas.height) return;
+    this.display = 'sized';
     this.cursor.hidden = true;
     this.canvas.width = width;
     this.canvas.height = height;

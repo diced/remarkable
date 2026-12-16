@@ -1,17 +1,13 @@
-import { lazy, Suspense, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 
 import { Auth } from '../auth/Auth';
 import { useReaderSession } from '../auth/useReaderSession';
-import type { DownloadFormat, LibraryDocument } from '../library/types';
-import CollectPage from '../pdf-tools/CollectPage';
-import { fileStem } from '../library/download';
-import { exportMessages, useFileExport } from '../export/useFileExport';
 
 import { ExportWorkspace } from './ExportWorkspace';
 import { Header } from './Header';
-import { useRoute } from './useRoute';
+import { confirmLeave, useRoute, viewTitle } from './useRoute';
 
 const Workspace = lazy(async () => ({ default: (await import('../library/Workspace')).Workspace }));
 const DocumentViewer = lazy(async () => ({
@@ -22,47 +18,34 @@ const ScreenShare = lazy(async () => ({ default: (await import('../screen/Screen
 export function App() {
   const session = useReaderSession();
   const { library } = session;
-  const route = useRoute(library);
-  const { exportFile, shareDialog } = useFileExport();
-  const exporting = useRef(false);
+  const leaveWarning = useRef('');
+  const route = useRoute(library, leaveWarning);
+  const canLeave = () => confirmLeave(leaveWarning);
   const content = useRef<HTMLElement>(null);
+  const title = library ? viewTitle(route, library) : session.title;
+  useEffect(() => {
+    document.title = title ? title + ' · rmcsv' : 'rmcsv';
+  }, [title]);
 
   const [dropped, setDropped] = useState<{ id: string; files: File[] } | null>(null);
+  useEffect(() => {
+    // Release dropped files on every exit, including browser Back and Forward.
+    if (route.doc && route.panel === 'tools') return () => setDropped(null);
+  }, [route.doc, route.panel]);
   function openPanel(
     id: string,
     panel: 'export' | 'tools',
-    page = 1,
+    page?: number,
     files: File[] = [],
     collection = false,
   ) {
     setDropped(files.length ? { id, files } : null);
-    window.location.hash = '#doc/' + id + '/' + panel + '?page=' + page + (collection ? '&collection=1' : '');
+    const query = page ? '?page=' + page + (collection ? '&collection=1' : '') : '?from=library';
+    window.location.hash = '#doc/' + id + '/' + panel + query;
   }
-  function closePanel() {
-    setDropped(null);
-    window.location.hash = '#doc/' + route.doc;
+  function goBack() {
+    if (canLeave()) window.location.hash = route.backHash;
   }
-  async function download(doc: LibraryDocument, format: DownloadFormat) {
-    const { signal } = session;
-    if (!library || exporting.current || signal.aborted) return;
-    exporting.current = true;
-    session.setMessage('Preparing export…');
-    try {
-      await session.requireCurrent();
-      signal.throwIfAborted();
-      const blob = await library.download(doc.id, format, signal);
-      const filename = fileStem(doc.title);
-      const extension = format === true ? '.pdf' : format === 'epub' ? '.epub' : '.rmdoc';
-      const outcome = await exportFile(blob, filename + extension, signal, session.requireCurrent);
-      signal.throwIfAborted();
-      session.setMessage(exportMessages[outcome]);
-    } catch (error) {
-      if (!signal.aborted) session.report(error);
-    } finally {
-      exporting.current = false;
-    }
-  }
-
   const statusClass = library
     ? 'mx-(--page-gutter) my-2 text-xs leading-relaxed text-muted-foreground'
     : 'mx-auto my-3 max-w-[23rem] px-(--page-gutter) text-xs leading-relaxed text-muted-foreground';
@@ -83,7 +66,10 @@ export function App() {
       </a>
       <Header
         canForget={session.canForget}
-        forget={session.forget}
+        canLeave={canLeave}
+        forget={() => {
+          if (canLeave()) void session.forget();
+        }}
         browsing={Boolean(library)}
         section={route.section}
         hash={route.hash}
@@ -100,45 +86,24 @@ export function App() {
                   route={route}
                   refresh={session.refresh}
                   refreshing={session.busy}
-                  download={download}
+                  requireCurrent={session.requireCurrent}
                   signal={session.signal}
                   onExport={(doc) => openPanel(doc.id, 'export')}
                 />
               </div>
             </Suspense>
             <Suspense fallback={<output className={statusClass}>Opening…</output>}>
-              {route.screen && (
-                <ScreenShare
-                  library={library}
-                  signal={session.signal}
-                  onClose={() => {
-                    window.location.hash = route.backHash;
-                  }}
-                />
-              )}
+              {route.screen && <ScreenShare library={library} signal={session.signal} onClose={goBack} />}
               {route.doc && route.panel === 'reader' && (
                 <DocumentViewer
                   library={library}
                   documentID={route.doc}
-                  back={() => {
-                    window.location.hash = route.backHash;
-                  }}
-                  download={download}
+                  sheet={route.sheet}
+                  back={goBack}
                   onExport={(page) => openPanel(route.doc, 'export', page)}
-                  onTools={(page, files) => openPanel(route.doc, 'tools', page, files)}
-                  renderCollection={(pages, index) => (
-                    <CollectPage
-                      session={library}
-                      page={index + 1}
-                      doc={{
-                        id: route.doc,
-                        name: library.docs.get(route.doc)!.title,
-                        version: library.head.signature,
-                        pages,
-                      }}
-                      open={() => openPanel(route.doc, 'tools', index + 1, [], true)}
-                    />
-                  )}
+                  onTools={(page, files, collection) =>
+                    openPanel(route.doc, 'tools', page, files, collection)
+                  }
                 />
               )}
               {route.doc && route.panel !== 'reader' && (
@@ -152,7 +117,8 @@ export function App() {
                   files={dropped?.id === route.doc ? dropped.files : []}
                   signal={session.signal}
                   requireCurrent={session.requireCurrent}
-                  close={closePanel}
+                  leaveWarning={leaveWarning}
+                  close={goBack}
                 />
               )}
             </Suspense>
@@ -173,7 +139,6 @@ export function App() {
           )}
         </div>
       </main>
-      {library && shareDialog}
     </>
   );
 }

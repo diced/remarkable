@@ -45,13 +45,12 @@ func (s *Server) updateLive(room *room, ids []string) {
 		s.mu.Lock()
 		room.live[viewer] = p
 		s.mu.Unlock()
-		go func() { defer close(p.done); defer cancel(); s.signalBrowser(ctx, room, viewer, p) }()
+		go s.signalBrowser(ctx, room, viewer, p)
 	}
 }
 
 func (s *Server) signalBrowser(ctx context.Context, room *room, viewer string, p *browserPeer) {
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
+	defer close(p.done)
 	directID := p.id
 	relay := make(chan struct{})
 	outgoing := make(chan []byte, 8)
@@ -60,14 +59,17 @@ func (s *Server) signalBrowser(ctx context.Context, room *room, viewer string, p
 	ended := make(chan struct{})
 	go func() {
 		defer close(ended)
-		defer cancel()
+		defer p.cancel()
 		_ = s.publisher.Signal(ctx, viewer, directID, outgoing, func(sdp string) {
 			if ctx.Err() == nil {
 				sendAnswer(func(payload map[string]any) bool { return s.notify(room.account, directID, payload) }, sdp)
 			}
 		}, func() { close(relay) })
 	}()
-	defer func() { cancel(); <-ended }()
+	defer func() {
+		p.cancel()
+		<-ended
+	}()
 	request := func() { s.notify(room.account, p.id, map[string]any{"type": "request-offer", "clientId": p.id}) }
 	request()
 	retry := time.NewTicker(4 * time.Second)

@@ -145,11 +145,7 @@ fn menus(cx: &mut App) {
     ]);
 }
 
-fn open_window(
-    session: Entity<Session>,
-    document: Option<String>,
-    cx: &mut App,
-) -> anyhow::Result<WindowHandle<Workspace>> {
+fn open_window(session: Entity<Session>, cx: &mut App) -> anyhow::Result<WindowHandle<Workspace>> {
     // Let GPUI cascade windows at the current library's size on its display.
     // Full-screen and presentation windows should not dictate the new size.
     let mut display_id = None;
@@ -181,7 +177,7 @@ fn open_window(
             window_min_size: Some(size(px(720.), px(480.))),
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| Workspace::new(session, document, window, cx)),
+        move |window, cx| cx.new(|cx| Workspace::new(session, window, cx)),
     )?;
     owner.update(cx, |session, cx| session.resume_library(cx));
     Ok(window)
@@ -244,7 +240,7 @@ fn show_workspace(request: WindowRequest, cx: &mut App) {
     let reuse = !matches!(request, WindowRequest::New) || session.read(cx).library().is_none();
     let window = match existing.filter(|w| reuse && w.read(cx).is_ok()) {
         Some(window) => window,
-        None => match open_window(session.clone(), None, cx) {
+        None => match open_window(session.clone(), cx) {
             Ok(window) => window,
             Err(error) => {
                 session.update(cx, |s, cx| {
@@ -296,7 +292,7 @@ fn main() -> anyhow::Result<()> {
         cx.set_global(Desktop(session.clone()));
         clipboard::start(&session, cx);
         Workspace::bind_quit(&session, cx);
-        if let Err(error) = open_window(session, None, cx) {
+        if let Err(error) = open_window(session, cx) {
             eprintln!("Could not open rmcsv. {error}");
             cx.quit();
         } else {

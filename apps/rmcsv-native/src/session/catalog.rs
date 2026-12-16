@@ -4,6 +4,7 @@
 use crate::protocol::{Document, Library};
 use anyhow::{Context as _, Result};
 use std::{collections::HashMap, sync::Arc};
+use unicode_normalization::UnicodeNormalization;
 
 #[derive(Clone, Default)]
 pub struct Catalog {
@@ -20,6 +21,39 @@ pub struct Folder {
     pub search: String,
 }
 
+// File names from different systems can use composed or decomposed accents.
+pub fn search_text(value: &str) -> String {
+    if value.is_ascii() {
+        value.to_ascii_lowercase()
+    } else {
+        value.nfc().collect::<String>().to_lowercase()
+    }
+}
+
+pub struct Label {
+    pub text: Box<str>,
+    title_end: usize,
+}
+
+impl Label {
+    fn new(doc: &Document) -> Self {
+        let mut text = search_text(&doc.title);
+        let title_end = text.len();
+        if !doc.folder.is_empty() {
+            text.push(' ');
+            text.push_str(&search_text(&doc.folder));
+        }
+        Self {
+            text: text.into_boxed_str(),
+            title_end,
+        }
+    }
+
+    pub fn title(&self) -> &str {
+        &self.text[..self.title_end]
+    }
+}
+
 #[derive(Default)]
 pub struct Index {
     pub by_name: Vec<usize>,
@@ -28,7 +62,7 @@ pub struct Index {
     pub folder_index: HashMap<String, usize>,
     children: HashMap<Option<usize>, Vec<usize>>,
     pub folders: Arc<[Folder]>,
-    pub labels: Vec<String>,
+    pub labels: Vec<Label>,
 }
 
 impl Catalog {
@@ -126,15 +160,12 @@ impl Index {
                 .chain(destinations(docs))
                 .map(|(id, label)| Folder {
                     id,
-                    search: label.to_lowercase(),
+                    search: search_text(&label),
                     label,
                 })
                 .collect()
         };
-        let labels = docs
-            .iter()
-            .map(|d| format!("{} {}", d.title, d.folder).to_lowercase())
-            .collect();
+        let labels = docs.iter().map(Label::new).collect();
         Self {
             by_name,
             name_rank,
@@ -154,7 +185,7 @@ fn sorted_names<T: Ord>(items: impl Iterator<Item = T>, label: impl Fn(&T) -> &s
     #[cfg(target_os = "macos")]
     let key = NSString::from_str;
     #[cfg(not(target_os = "macos"))]
-    let key = str::to_lowercase;
+    let key = search_text;
     let mut entries: Vec<_> = items.map(|item| (key(label(&item)), item)).collect();
     #[cfg(target_os = "macos")]
     entries.sort_by(|(a, x), (b, y)| {

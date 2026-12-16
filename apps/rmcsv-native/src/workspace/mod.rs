@@ -17,7 +17,7 @@ mod viewer;
 use crate::handwriting;
 use crate::{
     protocol::{Change, Document},
-    session::{Session, Submission},
+    session::{Session, Submission, search_text},
     ui::{field::TextInput, *},
 };
 use anyhow::{Context as _, Result};
@@ -42,7 +42,7 @@ type Field = Entity<TextInput>;
 
 pub struct Workspace {
     session: Entity<Session>,
-    live_updates: Option<Task<()>>,
+    live_updates: Option<sync::LiveUpdates>,
     generation: u64,
     focus: FocusHandle,
     sheet_focus: FocusHandle,
@@ -75,12 +75,7 @@ pub struct Workspace {
 }
 
 impl Workspace {
-    pub fn new(
-        session: Entity<Session>,
-        doc: Option<String>,
-        window: &mut Window,
-        cx: &mut Cx,
-    ) -> Self {
+    pub fn new(session: Entity<Session>, window: &mut Window, cx: &mut Cx) -> Self {
         let state = session.read(cx);
         let (generation, appearance, width) = (
             state.generation,
@@ -242,9 +237,6 @@ impl Workspace {
         .detach();
         app.update_live_updates(window, cx);
         app.rebuild(cx);
-        if let Some(id) = doc {
-            app.open_doc(id, false, cx);
-        }
         app
     }
 
@@ -394,6 +386,7 @@ impl Workspace {
         } else {
             self.history(false, cx);
         }
+        self.search_page_ink(cx);
         w.focus(&self.focus, cx);
         cx.notify();
     }

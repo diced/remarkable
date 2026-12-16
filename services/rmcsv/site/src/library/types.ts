@@ -1,4 +1,5 @@
 import type { SignedHead } from '../protocol/types';
+import type { createPageCollection } from '../pdf-tools/pageCollection';
 
 export type { SignedHead } from '../protocol/types';
 
@@ -9,6 +10,8 @@ export type SaveCheckpoint = (
 
 export interface LibraryDocument {
   id: string;
+  /** Identifies unchanged files across refreshes in this session. */
+  version: string;
   title: string;
   kind: 'folder' | 'notebook' | 'pdf' | 'epub';
   parent: string;
@@ -20,8 +23,7 @@ export interface LibraryDocument {
   inheritedTrash: boolean;
 }
 
-// The existing download API uses false for a native archive, true for the original PDF.
-export type DownloadFormat = boolean | 'epub';
+export type DownloadFormat = 'rmdoc' | 'pdf' | 'epub';
 export type Download = (doc: LibraryDocument, format: DownloadFormat) => Promise<void>;
 
 export type LibraryChange =
@@ -38,7 +40,10 @@ export type SubmitChange = (
   authorize?: () => Promise<void>,
 ) => Promise<string>;
 
-export type SignedLibrary = Omit<Library, 'submitChange' | 'dismissIssue' | 'issues'>;
+export type SignedLibrary = Omit<
+  Library,
+  'submitChange' | 'dismissIssue' | 'issues' | 'remainingChanges' | 'collection'
+>;
 export interface SyncIssue {
   id: string;
   name: string;
@@ -47,15 +52,19 @@ export interface SyncIssue {
   original?: { filename: string; read(signal: AbortSignal): Promise<Blob> };
 }
 export type ScreenPath = 'direct' | 'relay';
+export type ScreenProgress = 'waiting' | 'partial' | 'live';
+export type ScreenResult = 'idle' | 'unsupported' | 'busy' | 'ended';
 
 export interface Library {
   issues: readonly SyncIssue[];
+  remainingChanges: number;
+  collection: ReturnType<typeof createPageCollection>;
   dismissIssue(id: string, signal: AbortSignal, authorize?: () => Promise<void>): Promise<void>;
   liveScreen(
     signal: AbortSignal,
-    receive: (message: Uint8Array<ArrayBuffer>) => Promise<boolean>,
+    receive: (message: Uint8Array<ArrayBuffer>) => Promise<ScreenProgress | undefined>,
     active: (path: ScreenPath) => void,
-  ): Promise<'idle' | 'unsupported' | 'ended'>;
+  ): Promise<ScreenResult>;
   head: SignedHead;
   submitChange: SubmitChange;
   docs: ReadonlyMap<string, LibraryDocument>;

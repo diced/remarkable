@@ -124,7 +124,8 @@ impl Picker {
         });
         let edits = cx.subscribe(&range, |s, field, _: &Edited, cx| {
             if let Some(picker) = &mut s.picker {
-                picker.type_range(field.read(cx).value());
+                let input = field.read(cx);
+                picker.type_range(input.value(), input.caret());
                 cx.notify();
             }
         });
@@ -201,6 +202,9 @@ impl Workspace {
         let prefs = &self.session.read(cx).prefs;
         let bookmarks = Selection::from_pages(prefs.bookmarked_pages(&r.id, &r.doc.pages));
         self.picker = Picker::new(r, bookmarks, from_library, self.appearance, cx);
+        if self.picker.is_some() {
+            self.pause_page_ink();
+        }
         self.error = self
             .picker
             .is_none()
@@ -218,6 +222,9 @@ impl Workspace {
         let Some(find) = self.reader.as_ref().and_then(|r| r.find.as_ref()) else {
             return;
         };
+        if find.busy() {
+            return;
+        }
         let warning = find.coverage_warning().map(str::to_owned);
         let selected = Selection::from_pages(find.matching_pages());
         if selected.len() == 0 {
@@ -306,8 +313,6 @@ impl Workspace {
         } else if key == "escape" {
             if self.progress.is_some() {
                 self.cancel()
-            } else if self.error.is_some() {
-                self.error = None;
             } else if !on_grid {
                 picker.focus_grid();
                 w.focus(&self.focus, cx)

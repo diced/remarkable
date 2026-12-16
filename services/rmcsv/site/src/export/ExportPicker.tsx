@@ -1,12 +1,20 @@
-import { useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
+import {
+  useEffectEvent,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type Ref,
+} from 'react';
 import { flushSync } from 'react-dom';
 import { Check } from 'lucide-react';
+import { moveInGrid, revealThumbnail } from '../lib/grid';
 import { PageThumbnail } from '../viewer/PageCanvas';
 import { PageRenderQueue } from '../viewer/pageRenderQueue';
 import { useDisplayDensity } from '../viewer/useDisplayDensity';
 import type { RenderedDocument } from '../render/pages';
 import type { PageSelection } from './selection';
-import { useDocumentVisible } from '../viewer/visibility';
 
 interface Props {
   book: RenderedDocument;
@@ -14,7 +22,8 @@ interface Props {
   restore: () => PickerPosition | null;
   save: (position: PickerPosition) => void;
   selected: PageSelection | null;
-  onSelect: (page: number, anchor: number) => void;
+  ref: Ref<(page: number) => void>;
+  onSelect: (page: number, anchor?: number) => void;
 }
 export interface PickerPosition {
   columns: number;
@@ -26,10 +35,9 @@ export interface PickerPosition {
 }
 const tileGap = 12,
   tileAspect = 3 / 4;
-export default function ExportPicker({ book, current, restore, save, selected, onSelect }: Props) {
+export default function ExportPicker({ book, current, restore, save, selected, ref, onSelect }: Props) {
   const count = book.pages.length;
   const [queue] = useState(() => new PageRenderQueue());
-  const activeTab = useDocumentVisible();
   const pixelRatio = useDisplayDensity();
   const scroller = useRef<HTMLElement>(null);
   const [view, setView] = useState({ width: 0, height: 0 });
@@ -90,6 +98,13 @@ export default function ExportPicker({ book, current, restore, save, selected, o
     }
   }, [rows]);
 
+  // Show the number being typed without taking focus from the range field.
+  useImperativeHandle(ref, () => (page) => {
+    if (page < 1 || page > count || !scroller.current) return;
+    moveAnchor(page);
+    revealThumbnail(scroller.current, page, columns, rowHeight);
+  });
+
   useLayoutEffect(() => {
     const el = scroller.current!;
     if (!view.width || !view.height) return;
@@ -110,10 +125,7 @@ export default function ExportPicker({ book, current, restore, save, selected, o
       (reflow && focused) ||
       (!previousGrid.current && previousPosition.current?.focused)
     ) {
-      const top = Math.floor((active - 1) / columns) * rowHeight;
-      if (top < el.scrollTop) el.scrollTop = top;
-      else if (top + rowHeight > el.scrollTop + view.height)
-        el.scrollTop = top - Math.max(0, view.height - rowHeight);
+      revealThumbnail(el, active, columns, rowHeight);
     }
     previousGrid.current = { columns, rowHeight };
     trackScroll(el.scrollTop);
@@ -123,58 +135,30 @@ export default function ExportPicker({ book, current, restore, save, selected, o
     }
   }, [active, columns, rowHeight, view.width, view.height]);
 
-  function choose(page: number, extend: boolean) {
+  function moveAnchor(page: number) {
     setActive(page);
-    onSelect(page, extend ? anchor.current : page);
-    if (!extend) {
-      anchor.current = page;
-      if (position.current) position.current.anchor = page;
-    }
+    anchor.current = page;
+    if (position.current) position.current.anchor = page;
+  }
+  function choose(page: number, extend: boolean) {
+    if (extend) setActive(page);
+    else moveAnchor(page);
+    onSelect(page, extend ? anchor.current : undefined);
   }
   function move(e: KeyboardEvent<HTMLButtonElement>, page: number) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
-    const jump = columns * Math.max(1, Math.floor(view.height / rowHeight));
-    let next: number;
-    switch (e.key) {
-      case 'ArrowLeft':
-        next = page - 1;
-        break;
-      case 'ArrowRight':
-        next = page + 1;
-        break;
-      case 'ArrowUp':
-        next = page - columns;
-        break;
-      case 'ArrowDown':
-        next = page + columns;
-        break;
-      case 'Home':
-        next = 1;
-        break;
-      case 'End':
-        next = count;
-        break;
-      case 'PageUp':
-        next = page - jump;
-        break;
-      case 'PageDown':
-        next = page + jump;
-        break;
-      case ' ':
-      case 'Enter':
-        if (e.shiftKey) {
-          e.preventDefault();
-          choose(page, true);
-        }
-        return;
-      default:
-        return;
+    if ((e.key === ' ' || e.key === 'Enter') && e.shiftKey) {
+      e.preventDefault();
+      choose(page, true);
+      return;
     }
+    const next = moveInGrid(e.key, page, count, columns, view.height / rowHeight);
+    if (next === undefined) return;
     e.preventDefault();
-    next = Math.max(1, Math.min(count, next));
     if (next !== page) {
       pendingFocus.current = 'reveal';
-      setActive(next);
+      if (e.shiftKey) choose(next, true);
+      else moveAnchor(next);
     }
   }
   function scrolled(el: HTMLElement) {
@@ -255,17 +239,13 @@ export default function ExportPicker({ book, current, restore, save, selected, o
             onKeyDown={(e) => move(e, n)}
             onClick={(e) => choose(n, e.shiftKey)}
           >
-            {activeTab ? (
-              <PageThumbnail
-                book={book}
-                number={n}
-                queue={queue}
-                detailWidth={detailWidth}
-                priority={rows && (n <= rows.first * columns || n > rows.end * columns) ? 1 : 0}
-              />
-            ) : (
-              <span className='rd-thumb-image' aria-hidden='true' />
-            )}
+            <PageThumbnail
+              book={book}
+              number={n}
+              queue={queue}
+              detailWidth={detailWidth}
+              priority={rows && (n <= rows.first * columns || n > rows.end * columns) ? 1 : 0}
+            />
             <span className='rd-picker-caption'>
               <span>Page {n}</span>
               <span className='rd-picker-check' aria-hidden='true'>

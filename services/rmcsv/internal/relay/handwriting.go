@@ -263,27 +263,36 @@ func (s *Store) putInk(r *http.Request, id string, d *inkStore, name string) err
 }
 
 func (s *Store) clearInk(id string, d *inkStore, cursor string) error {
+	// Only the rename needs to be serialized. Old files can be unlinked
+	// without blocking searches or new uploads, even for a large index.
+	old := filepath.Join(s.staging(), ".creating-"+randomID())
+	if err := s.detachInk(id, d, cursor, old); err != nil {
+		return err
+	}
+	return os.RemoveAll(old)
+}
+
+func (s *Store) detachInk(id string, d *inkStore, cursor, old string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if err := d.loadLocked(); err != nil {
 		return err
 	}
-	head, err := s.latest(id)
+	// Match putInk's lock order. A commit must not fit between checking
+	// the signed revision and moving its index out of service.
+	mu := s.stripe(id)
+	mu.Lock()
+	defer mu.Unlock()
+	head, err := s.latestLocked(id)
 	if err != nil {
 		return err
 	}
 	if d.cursor(head) != cursor {
 		return errConflict
 	}
-	// Move only this derived directory out of service before unlinking it.
-	// Interrupted cleanup is covered by the relay's staging sweep at startup.
-	old := filepath.Join(s.staging(), ".creating-"+randomID())
 	if err = os.Rename(d.dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
 	d.records = nil
-	if err = syncDir(s.vaultDir(id)); err != nil {
-		return err
-	}
-	return os.RemoveAll(old)
+	return syncDir(s.vaultDir(id))
 }

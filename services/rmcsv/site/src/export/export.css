@@ -70,6 +70,9 @@
   background: var(--card);
   font-size: 0.8rem;
 }
+.rd-range input[aria-invalid='true'] {
+  border-color: var(--destructive);
+}
 .rd-range {
   display: block;
   flex: 0 1 12rem;

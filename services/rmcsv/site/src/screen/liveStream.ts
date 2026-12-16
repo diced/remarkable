@@ -1,4 +1,4 @@
-import type { ScreenPath } from '../library/types';
+import type { ScreenPath, ScreenProgress, ScreenResult } from '../library/types';
 import { hex, relayURL, parseJSON } from '../protocol/transport';
 import type { Access } from '../protocol/types';
 import { openScreenPacket } from './frames';
@@ -93,9 +93,9 @@ async function sendReply(
 export async function openLiveScreen(
   access: Access,
   signal: AbortSignal,
-  receive: (data: Uint8Array<ArrayBuffer>) => Promise<boolean>,
+  receive: (data: Uint8Array<ArrayBuffer>) => Promise<ScreenProgress | undefined>,
   active: (path: ScreenPath) => void,
-): Promise<'idle' | 'unsupported' | 'ended'> {
+): Promise<ScreenResult> {
   const challenge = crypto.getRandomValues(new Uint8Array(32));
   const viewer = hex(challenge);
   const url = relayURL(access.url) + '/v2/vaults/' + access.vault + '/screen/live/' + viewer;
@@ -106,14 +106,33 @@ export async function openLiveScreen(
     canRelay = false,
     relaying = false,
     visible = false;
-  let startup: ReturnType<typeof setTimeout> | undefined;
+  let displayTimer: ReturnType<typeof setTimeout> | undefined;
   const fail = (message: string) => session.abort(new ScreenConnectionError(message));
   let expires = setTimeout(() => fail('The screen service did not respond.'), 15_000);
 
+  // Signaling can stay healthy even when an image stops halfway through.
+  // A complete, static page has no deadline.
+  function expectDisplay(ms: number) {
+    clearTimeout(displayTimer);
+    displayTimer = setTimeout(
+      relaying ? () => fail('The tablet stopped sending display updates.') : useRelay,
+      ms,
+    );
+  }
   async function draw(data: Uint8Array<ArrayBuffer>) {
-    if ((await receive(data)) && !visible) {
+    const progress = await receive(data);
+    if (stop.aborted || progress === undefined) return;
+    if (progress === 'partial') {
+      expectDisplay(4000);
+    } else if (progress === 'live') {
       visible = true;
-      clearTimeout(startup);
+      if (displayTimer !== undefined) {
+        clearTimeout(displayTimer);
+        displayTimer = undefined;
+      }
+    } else if (visible) {
+      visible = false;
+      expectDisplay(8000);
     }
   }
   function useRelay() {
@@ -123,11 +142,10 @@ export async function openLiveScreen(
       return fail('Direct connection failed. Update the tablet proxy to enable relayed Screen Share.');
     relaying = true;
     visible = false;
-    clearTimeout(startup);
     rtc?.close(false);
     rtc = undefined;
     active('relay');
-    startup = setTimeout(() => fail('The tablet did not send a display update through the server.'), 20_000);
+    expectDisplay(20_000);
     void sendReply(access, url, viewer, peer, { mode: 'relay' }, stop).catch(() => {
       if (!stop.aborted) fail('The tablet could not receive the relay request.');
     });
@@ -143,6 +161,7 @@ export async function openLiveScreen(
     });
     if ([403, 404, 410].includes(response.status)) return 'unsupported';
     if (response.status === 204) return 'idle';
+    if (response.status === 429) return 'busy';
     if (response.ok && response.headers.get('Content-Type')?.startsWith('text/plain')) return 'unsupported';
     if (
       !response.ok ||
@@ -151,7 +170,7 @@ export async function openLiveScreen(
     )
       throw new ScreenConnectionError('Screen Share is unavailable on the server.');
     active('direct');
-    startup = setTimeout(useRelay, 9_000);
+    expectDisplay(9000);
     let sequence = 1n;
     for await (const packet of packets(response.body, stop)) {
       const { stamp, plaintext } = await openScreenPacket(access, packet);
@@ -210,7 +229,7 @@ export async function openLiveScreen(
     throw error;
   } finally {
     clearTimeout(expires);
-    clearTimeout(startup);
+    clearTimeout(displayTimer);
     session.abort();
     // Only a viewer leaving Screen Share should send the native stop message.
     rtc?.close(signal.aborted);

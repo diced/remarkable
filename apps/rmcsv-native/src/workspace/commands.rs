@@ -75,6 +75,17 @@ impl Workspace {
         if cfg!(windows) && (modifiers.control || modifiers.alt || modifiers.platform) {
             return;
         }
+        // Escape dismisses the visible alert before leaving its page or canceling work.
+        if key == "escape"
+            && self.overlay.is_none()
+            && (self.editing || self.picker.as_ref().is_none_or(|p| p.menu.is_none()))
+            && (self.error.is_some()
+                || (self.signed_in && self.session.read(cx).notice().is_some()))
+        {
+            self.dismiss_error(cx);
+            cx.stop_propagation();
+            return;
+        }
         if self.overlay.is_none() && !self.editing && self.picker.is_some() {
             self.export_key(e, w, cx);
             return;
@@ -96,8 +107,6 @@ impl Workspace {
         if key == "escape" {
             if self.overlay.is_some() {
                 self.dismiss(w, cx)
-            } else if self.error.take().is_some() {
-                cx.notify()
             } else if self.search.focus_handle(cx).is_focused(w) {
                 self.search.update(cx, |v, cx| v.set("", cx));
                 self.change_search(String::new(), cx);

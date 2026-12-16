@@ -3,7 +3,7 @@ use super::*;
 const ROW: f32 = 70.;
 
 impl Find {
-    fn label(&self) -> String {
+    fn label(&self, page: usize) -> String {
         match self.pages.len() {
             0 if self.busy() => "Searching…".into(),
             0 if self.message.is_some() => self.message.unwrap().into(),
@@ -17,13 +17,21 @@ impl Find {
             }
             0 => "No matching pages".into(),
             1 => "1 page".into(),
-            count => format!("{count} pages"),
+            count => match self.pages.binary_search(&page) {
+                Ok(i) => format!("{} of {count} pages", i + 1),
+                Err(_) => format!("{count} pages"),
+            },
         }
     }
 }
 
 impl Workspace {
-    pub(in crate::workspace::viewer) fn find_panel(&self, find: &Find, cx: &mut Cx) -> Div {
+    pub(in crate::workspace::viewer) fn find_panel(
+        &self,
+        find: &Find,
+        page: usize,
+        cx: &mut Cx,
+    ) -> Div {
         let p = self.palette;
         let controls = row()
             .gap(px(4.))
@@ -83,7 +91,7 @@ impl Workspace {
                                 .h(px(30.))
                                 .pl(px(2.))
                                 .gap(px(1.))
-                                .child(label(find.label(), p).truncate().flex_1())
+                                .child(label(find.label(page), p).truncate().flex_1())
                                 .when(count > 0, |s| {
                                     s.child(self.toolbar_button(
                                         glyph(

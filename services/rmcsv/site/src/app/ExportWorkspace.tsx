@@ -1,4 +1,4 @@
-import { lazy, useEffect, useRef, useState } from 'react';
+import { lazy, useEffect, useRef, useState, type RefObject } from 'react';
 
 import type { Library } from '../library/types';
 
@@ -14,6 +14,7 @@ export function ExportWorkspace({
   signal,
   requireCurrent,
   close,
+  leaveWarning,
 }: {
   library: Library;
   id: string;
@@ -24,6 +25,7 @@ export function ExportWorkspace({
   signal: AbortSignal;
   requireCurrent: () => Promise<void>;
   close: () => void;
+  leaveWarning: RefObject<string>;
 }) {
   const tools = panel === 'tools';
   const workspace = useRef<HTMLDivElement>(null);
@@ -40,10 +42,11 @@ export function ExportWorkspace({
         !(target instanceof Node)
       )
         return;
-      if (root.contains(target) || target.contains(root)) {
-        event.preventDefault();
-        close();
-      }
+      if (!root.contains(target) && !target.contains(root)) return;
+      if (target instanceof HTMLSelectElement) return;
+      event.preventDefault();
+      if (target instanceof HTMLInputElement) target.blur();
+      else close();
     }
     window.addEventListener('keydown', escape);
     return () => window.removeEventListener('keydown', escape);
@@ -77,6 +80,7 @@ export function ExportWorkspace({
             signal={signal}
             requireCurrent={requireCurrent}
             close={close}
+            leaveWarning={leaveWarning}
             standard={() => switchTo('export')}
           />
         </div>

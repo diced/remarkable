@@ -151,12 +151,16 @@ impl Draft {
         pages.extend_from_slice(&self.pages[..at]);
         pages.extend(sheets);
         pages.extend_from_slice(&self.pages[at..]);
+        Ok(Self::with_selection(pages, at, count))
+    }
+
+    fn with_selection(pages: Vec<Sheet>, at: usize, count: usize) -> Self {
         let mut next = Self {
             pages,
             ..Self::default()
         };
         next.select_range(at, count);
-        Ok(next)
+        next
     }
 
     pub(super) fn duplicate_selection(&self) -> Result<Self> {
@@ -178,51 +182,63 @@ impl Draft {
         }
     }
 
-    pub(super) fn retain_selection(&mut self, keep: bool) {
+    pub(super) fn retained(&self, keep: bool) -> Self {
         let cursor = self.cursor.unwrap_or_default();
         let earlier = self.selected.range(..cursor).count();
-        let mut picked = self.selected.iter().copied().peekable();
-        let mut index = 0;
-        self.pages.retain(|_| {
-            let selected = picked.next_if_eq(&index).is_some();
-            index += 1;
-            selected == keep
-        });
-
-        if self.pages.is_empty() {
-            self.select_range(0, 0);
-        } else if keep {
-            self.select_range(0, self.pages.len());
-            self.cursor = Some(earlier.min(self.pages.len() - 1));
-        } else {
-            // Focus the next surviving sheet, or the preceding one at the end.
-            let next = (cursor - earlier).min(self.pages.len() - 1);
-            self.select_range(next, 1);
+        if keep {
+            let pages = self
+                .selected
+                .iter()
+                .map(|&i| self.pages[i].clone())
+                .collect();
+            let mut next = Self::with_selection(pages, 0, self.selected.len());
+            // Shift should extend from the page still in view, even when
+            // Keep only discarded the old anchor.
+            next.cursor = self
+                .selected
+                .len()
+                .checked_sub(1)
+                .map(|last| earlier.min(last));
+            next.anchor = next.cursor;
+            return next;
         }
+
+        let mut picked = self.selected.iter().copied().peekable();
+        let mut pages = Vec::with_capacity(self.pages.len() - self.selected.len());
+        for (index, page) in self.pages.iter().enumerate() {
+            if picked.next_if_eq(&index).is_none() {
+                pages.push(page.clone());
+            }
+        }
+        // Focus the next surviving sheet, or the preceding one at the end.
+        let at = (cursor - earlier).min(pages.len().saturating_sub(1));
+        let count = usize::from(!pages.is_empty());
+        Self::with_selection(pages, at, count)
     }
 
-    pub(super) fn move_to(&mut self, at: usize) -> Result<()> {
-        let remaining = self.pages.len() - self.selected.len();
+    // Both drag and numeric moves use positions in the remaining pages.
+    pub(super) fn with_moved(&self, selection: &BTreeSet<usize>, at: usize) -> Result<Self> {
+        let remaining = self.pages.len() - selection.len();
         ensure!(
             at <= remaining,
             "Choose a position from 1 to {}.",
             remaining + 1
         );
-        let mut picked = Vec::with_capacity(self.selected.len());
-        let mut rest = Vec::with_capacity(self.pages.len());
-        let mut selection = self.selected.iter().copied().peekable();
-        for (i, page) in self.pages.drain(..).enumerate() {
-            if selection.next_if_eq(&i).is_some() {
-                picked.push(page);
-            } else {
-                rest.push(page);
-            }
-        }
-        self.place_group(rest, at, picked);
-        Ok(())
+        let mut indices = selection.iter().copied().peekable();
+        let mut rest = self
+            .pages
+            .iter()
+            .enumerate()
+            .filter_map(|(i, page)| indices.next_if_eq(&i).is_none().then_some(page))
+            .cloned();
+        let mut pages = Vec::with_capacity(self.pages.len());
+        pages.extend(rest.by_ref().take(at));
+        pages.extend(selection.iter().map(|&i| self.pages[i].clone()));
+        pages.extend(rest);
+        Ok(Self::with_selection(pages, at, selection.len()))
     }
 
-    pub(super) fn expand(&mut self, paper: Option<Paper>) -> Result<()> {
+    pub(super) fn expanded(&self, paper: Option<Paper>) -> Result<Self> {
         let extra = self
             .selected
             .iter()
@@ -237,8 +253,9 @@ impl Draft {
         check_page_count(self.pages.len() + extra)?;
         let mut next = Vec::with_capacity(self.pages.len() + extra);
         let mut selection = BTreeSet::new();
-        for (i, mut sheet) in self.pages.drain(..).enumerate() {
-            if self.selected.contains(&i) {
+        let mut indices = self.selected.iter().copied().peekable();
+        for (i, mut sheet) in self.pages.iter().cloned().enumerate() {
+            if indices.next_if_eq(&i).is_some() {
                 selection.insert(next.len());
                 if paper.is_some() {
                     next.push(sheet.clone());
@@ -257,11 +274,14 @@ impl Draft {
             }
             next.push(sheet);
         }
-        self.pages = next;
-        self.selected = selection;
-        self.anchor = self.selected.first().copied();
-        self.cursor = self.anchor;
-        Ok(())
+        let anchor = selection.first().copied();
+        Ok(Self {
+            pages: next,
+            selected: selection,
+            anchor,
+            cursor: anchor,
+            ..Self::default()
+        })
     }
 
     pub(super) fn sources(&self) -> Vec<Arc<Source>> {
@@ -272,45 +292,46 @@ impl Draft {
             .collect()
     }
 
-    pub(super) fn interleave(
-        &mut self,
-        front: &Arc<Source>,
-        back: &Arc<Source>,
-        reverse: bool,
-    ) -> Result<()> {
-        let (mut a, mut b, mut other) = (Vec::new(), Vec::new(), Vec::new());
-        let mut at = None;
-        for page in self.pages.drain(..) {
-            if Arc::ptr_eq(&page.source.doc, &front.doc) {
-                at.get_or_insert(other.len());
-                a.push(page);
-            } else if Arc::ptr_eq(&page.source.doc, &back.doc) {
-                at.get_or_insert(other.len());
-                b.push(page);
-            } else {
-                other.push(page);
-            }
-        }
+    pub(super) fn interleaved(&self, front: &Source, back: &Source, reverse: bool) -> Result<Self> {
         ensure!(
-            !a.is_empty() && !b.is_empty(),
+            !Arc::ptr_eq(&front.doc, &back.doc),
             "Choose two different sources."
         );
-        if reverse {
-            b.reverse();
-        }
-        let mut mixed = Vec::with_capacity(a.len() + b.len());
-        let (mut a, mut b) = (a.into_iter(), b.into_iter());
-        while a.len() + b.len() > 0 {
-            mixed.extend(a.next());
-            mixed.extend(b.next());
-        }
-        self.place_group(other, at.unwrap_or_default(), mixed);
-        Ok(())
-    }
+        let is_front = |p: &Sheet| Arc::ptr_eq(&p.source.doc, &front.doc);
+        let is_back = |p: &Sheet| Arc::ptr_eq(&p.source.doc, &back.doc);
+        let first = self
+            .pages
+            .iter()
+            .position(is_front)
+            .context("Choose a front source.")?;
+        let second = self
+            .pages
+            .iter()
+            .position(is_back)
+            .context("Choose a back source.")?;
+        let at = first.min(second);
+        let (prefix, rest) = self.pages.split_at(at);
+        let mut pages = Vec::with_capacity(self.pages.len());
+        pages.extend_from_slice(prefix);
 
-    fn place_group(&mut self, mut rest: Vec<Sheet>, at: usize, group: Vec<Sheet>) {
-        self.select_range(at, group.len());
-        rest.splice(at..at, group);
-        self.pages = rest;
+        // Read both scans directly from the draft, preserving any unpaired tail.
+        let mut fronts = rest.iter().filter(|p| is_front(p));
+        let mut backs = rest.iter().filter(|p| is_back(p));
+        loop {
+            let a = fronts.next();
+            let b = if reverse {
+                backs.next_back()
+            } else {
+                backs.next()
+            };
+            if a.is_none() && b.is_none() {
+                break;
+            }
+            pages.extend(a.cloned());
+            pages.extend(b.cloned());
+        }
+        let count = pages.len() - at;
+        pages.extend(rest.iter().filter(|p| !is_front(p) && !is_back(p)).cloned());
+        Ok(Self::with_selection(pages, at, count))
     }
 }

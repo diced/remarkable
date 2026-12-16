@@ -39,33 +39,35 @@ export function parseInvite(hash: string): Invite {
 
 // The browser caps both declared and streamed lengths, including decoded HTTP bodies.
 export async function readBytes(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
-  if (Number(response.headers.get('Content-Length')) > limit)
-    throw Error('Storage response exceeds its size limit.');
+  const declared = Number(response.headers.get('Content-Length'));
   if (!response.body) throw Error('Storage response has no body.');
   const reader = response.body.getReader();
-  let length = 0;
-  const parts: Uint8Array[] = [];
   try {
-    while (true) {
+    if (declared > limit) throw Error('Storage response exceeds its size limit.');
+    // Encrypted objects have a known length. A proxy can omit the header or
+    // compress a response, so only use it as a hint when the first bytes arrive.
+    const hint = Number.isSafeInteger(declared) ? declared : 0;
+    let bytes = new Uint8Array(0);
+    let length = 0;
+    for (;;) {
       const { done, value } = await reader.read();
-      if (done) break;
-      length += value.length;
-      if (length > limit) {
-        await reader.cancel();
-        throw Error('Storage response exceeds its size limit.');
+      if (done) return length === bytes.length ? bytes : bytes.slice(0, length);
+      const end = length + value.length;
+      if (end > limit) throw Error('Storage response exceeds its size limit.');
+      if (end > bytes.length) {
+        const next = new Uint8Array(Math.min(limit, Math.max(end, hint, bytes.length * 2)));
+        next.set(bytes);
+        bytes = next;
       }
-      parts.push(value);
+      bytes.set(value, length);
+      length = end;
     }
+  } catch (error) {
+    await reader.cancel().catch(() => {});
+    throw error;
   } finally {
     reader.releaseLock();
   }
-  const result = new Uint8Array(length);
-  let offset = 0;
-  for (const part of parts) {
-    result.set(part, offset);
-    offset += part.length;
-  }
-  return result;
 }
 
 export async function fetchRelay(

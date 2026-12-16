@@ -8,7 +8,7 @@ import type { Library } from '../library/types';
 import { prefersFileSharing } from '../library/download';
 
 import type { ExportFormat } from './documentExport';
-import { PageSelection } from './selection';
+import { pageAtCaret } from './selection';
 import { formats, updateURL, type Revision } from './exportOptions';
 import { useDocumentExport } from './useDocumentExport';
 import ExportPicker, { type PickerPosition } from './ExportPicker';
@@ -34,7 +34,12 @@ export function ExportPanel(props: Props) {
   const [retry, setRetry] = useState(0);
   return (
     <DocumentExport
-      key={[props.documentID, props.library.head.signature, props.currentPage, retry].join('/')}
+      key={[
+        props.documentID,
+        props.library.docs.get(props.documentID)?.version,
+        props.currentPage,
+        retry,
+      ].join('/')}
       {...props}
       remember={remember}
       onRetry={() => setRetry((x) => x + 1)}
@@ -63,11 +68,15 @@ function DocumentExport({
     options,
     current,
     change,
+    selectPage,
     count,
     whole,
     scan,
+    scanProgress,
     verified,
+    retryScan,
     selection,
+    rangeError,
     loading,
     loadError,
     notice,
@@ -79,15 +88,27 @@ function DocumentExport({
     available,
   } = useDocumentExport({ library, documentID, currentPage, sessionSignal, requireCurrent, remember });
   const action = prefersFileSharing() ? 'Export' : 'Download';
+  const preview = useRef<(page: number) => void>(null);
   const pickerPosition = useRef<PickerPosition | null>(null);
   const restorePosition = useCallback(() => pickerPosition.current, []);
   const savePosition = useCallback((pos: PickerPosition) => {
     pickerPosition.current = pos;
   }, []);
+  function selectionStatus() {
+    if (!source || !count || whole) return '';
+    if (scan && !verified) return scanProgress || 'Finding annotated pages…';
+    if (scan && verified?.error) return verified.error;
+    if (options.review) return 'The page order changed. Review your selection.';
+    if (rangeError) return rangeError;
+    if (!selection?.size) return scan ? 'No annotated pages.' : 'Choose pages or enter a range.';
+    const archive = selection.size > 1 && ['png', 'svg'].includes(options.format);
+    return selection.size + ' of ' + count + ' selected' + (archive ? ' · ZIP' : '');
+  }
+
   return (
     <section className='rd-export' aria-label='Export document'>
       <DocumentPanelHeader title='Export' documentName={doc?.title} onBack={onClose} backRef={backButton}>
-        {onTools && (
+        {onTools && !doc?.trash && (
           <Button
             variant='outline'
             type='button'
@@ -119,7 +140,10 @@ function DocumentExport({
                       type='radio'
                       name='rd-page-choice'
                       checked={options.mode === mode}
-                      onChange={() => change({ mode, text: selection?.toText() ?? '' })}
+                      onChange={() => {
+                        const text = options.review ? undefined : options.text;
+                        change({ mode, text: mode === 'range' ? (text ?? selection?.toText()) : text });
+                      }}
                     />
                     {
                       {
@@ -150,11 +174,19 @@ function DocumentExport({
                 <label className='rd-range'>
                   <span className='sr-only'>Pages to export</span>
                   <input
-                    value={options.text}
+                    value={options.text ?? ''}
                     maxLength={120000}
                     placeholder='1, 3-7, 9'
-                    aria-invalid={!!options.text && !selection}
-                    onChange={(e) => change({ text: e.target.value })}
+                    aria-invalid={!!rangeError}
+                    autoComplete='off'
+                    spellCheck={false}
+                    aria-describedby='export-selection'
+                    onChange={(e) => {
+                      const text = e.target.value;
+                      const page = pageAtCaret(text, e.target.selectionStart ?? text.length);
+                      if (page) preview.current?.(page);
+                      change({ text });
+                    }}
                   />
                 </label>
               )}
@@ -163,9 +195,9 @@ function DocumentExport({
                 size='sm'
                 className='rd-picker-clear'
                 type='button'
-                disabled={!selection?.size}
+                disabled={!selection?.size && !rangeError}
                 aria-label='Clear selection'
-                onClick={() => change({ mode: options.mode === 'range' ? 'range' : 'picked', text: '' })}
+                onClick={() => change({ mode: 'range', text: '' })}
               >
                 Clear
               </Button>
@@ -176,12 +208,8 @@ function DocumentExport({
               restore={restorePosition}
               save={savePosition}
               selected={selection}
-              onSelect={(n, anchor) =>
-                change({
-                  mode: 'picked',
-                  text: (selection ?? PageSelection.empty).toggle(n, anchor).toText(),
-                })
-              }
+              ref={preview}
+              onSelect={selectPage}
             />
           </fieldset>
         ) : (
@@ -207,21 +235,14 @@ function DocumentExport({
         )}
         <footer className='rd-export-footer'>
           <div className='rd-export-status'>
-            {!whole && (
-              <output>
-                {scan && !verified
-                  ? 'Finding annotated pages…'
-                  : scan && verified?.error
-                    ? verified.error
-                    : options.review
-                      ? 'The page order changed. Review your selection.'
-                      : options.mode === 'range' && options.text && !selection
-                        ? 'Use page numbers from 1 to ' + count
-                        : (selection?.size ?? 0) + ' selected'}
-              </output>
+            {!whole && <output id='export-selection'>{selectionStatus()}</output>}
+            {scan && verified?.error && (
+              <Button variant='outline' type='button' onClick={retryScan}>
+                Retry
+              </Button>
             )}
             {!whole && options.review && !!selection?.size && (
-              <Button variant='outline' type='button' onClick={() => change({})}>
+              <Button variant='outline' type='button' onClick={() => change({ review: false })}>
                 Use remaining pages
               </Button>
             )}
@@ -235,19 +256,11 @@ function DocumentExport({
                 disabled={busy || loading}
                 onChange={(e) => change({ format: e.target.value as ExportFormat })}
               >
-                {Object.entries(formats)
-                  .filter(([key]) =>
-                    key === 'epub'
-                      ? available.includes(documentID + '.epub')
-                      : key === 'original-pdf'
-                        ? available.includes(documentID + '.pdf')
-                        : true,
-                  )
-                  .map(([key, label]) => (
-                    <option key={key} value={key}>
-                      {label}
-                    </option>
-                  ))}
+                {available.map(([key, label]) => (
+                  <option key={key} value={key}>
+                    {label}
+                  </option>
+                ))}
               </select>
             </label>
             <Button

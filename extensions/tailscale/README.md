@@ -12,4 +12,4 @@ Tap the **nine-dot Tailscale tile** to see the tablet’s connection, address, t
 
 Install Tailscale through Vellum first. Build and install this tile from `extensions/tailscale/` using the [tablet setup](../../README.md#tablet-setup). The tile uses the existing `tailscaled` socket and polls while its UI is open.
 
-With Universal Clipboard installed, swipe down from the upper-right corner to open Quick Settings in a notebook. From the extension directory, use `python3 scripts/device.py update` or `python3 scripts/device.py uninstall` to manage the tile.
+With Universal Clipboard installed, swipe down from the upper-right corner to open Quick Settings in a notebook. Use `python3 scripts/device.py update` to stage a new build. Use `rollback` to restore its predecessor or `uninstall` to remove the tile. Reload xochitl through XOVI to apply the change.

@@ -14,9 +14,8 @@ impl Workspace {
         if !self.ready_to_send(cx) {
             return false;
         }
-        self.session.update(cx, |st, cx| {
-            st.submit(items, vec![], self.library.parent(), on_sent, cx)
-        })
+        self.session
+            .update(cx, |st, cx| st.submit(items, on_sent, cx))
     }
     fn ready_to_send(&mut self, cx: &mut Cx) -> bool {
         let session = self.session.read(cx);
@@ -59,7 +58,7 @@ impl Workspace {
             return;
         }
         self.session
-            .update(cx, |st, cx| st.submit(vec![], files, parent, |_| {}, cx));
+            .update(cx, |st, cx| st.import_files(files, parent, cx));
     }
     pub(super) fn import(&mut self, w: &mut Window, cx: &mut Cx) {
         if self.overlay.is_some()

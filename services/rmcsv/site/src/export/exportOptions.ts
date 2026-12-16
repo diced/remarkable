@@ -1,10 +1,11 @@
 import type { ExportFormat } from './documentExport';
-import { selectedPages } from './selection';
-export type Mode = 'current' | 'all' | 'picked' | 'range' | 'annotated';
+import { parsePages } from './selection';
+
+export type Mode = 'current' | 'all' | 'range' | 'annotated';
 export type Options = {
   format: ExportFormat;
   mode: Mode;
-  text: string;
+  text?: string;
   before: boolean;
   after: boolean;
   review: boolean;
@@ -13,7 +14,6 @@ export type Revision = { order: string; ids: string[] };
 export const initial: Options = {
   format: 'pdf',
   mode: 'current',
-  text: '',
   before: false,
   after: false,
   review: false,
@@ -35,34 +35,33 @@ export function fromURL(next: Revision, previous?: Revision) {
   const search = new URLSearchParams(location.hash.split('?')[1]);
   const format = search.get('format') ?? '';
   const selection = search.get('pages') ?? '';
-  const mode: Mode =
-    selection === 'all'
-      ? 'all'
-      : selection === 'annotated'
-        ? 'annotated'
-        : search.get('mode') === 'current'
-          ? 'current'
-          : search.get('mode') === 'range'
-            ? 'range'
-            : selection
-              ? 'picked'
-              : 'current';
+  const saved = search.get('mode');
+  let mode: Mode = 'current';
+  // Thumbnail picks and typed ranges now share the same editable field.
+  if (saved === 'range' || saved === 'picked') mode = 'range';
+  else if (selection === 'all' || selection === 'annotated') mode = selection;
+  else if (saved !== 'current' && selection) mode = 'range';
   const options: Options = {
     ...initial,
     format: Object.hasOwn(formats, format) ? (format as ExportFormat) : 'pdf',
     mode,
-    text: selection.slice(0, 120000),
+    text: mode === 'range' && selection.length <= 120_000 ? selection : undefined,
     before: search.get('before') === '1',
     after: search.get('after') === '1',
     review: search.get('review') === '1',
   };
   const oldOrder = search.get('order');
   if (oldOrder && oldOrder !== next.order && !['all', 'annotated'].includes(mode)) {
-    const old = previous?.order === oldOrder ? selectedPages(selection, previous.ids.length) : null;
-    const remapped = previous && old ? old.remap(previous.ids, next.ids) : null;
-    options.text = remapped?.toText() ?? '';
-    options.review = !remapped || remapped.size !== old?.size;
-    options.mode = 'picked';
+    const old = previous?.order === oldOrder ? parsePages(selection, previous.ids.length) : null;
+    options.mode = 'range';
+    if (previous && old && typeof old !== 'string') {
+      const remapped = old.remap(previous.ids, next.ids);
+      options.text = remapped.toText();
+      options.review ||= remapped.size !== old.size;
+    } else {
+      options.text = '';
+      options.review = true;
+    }
   }
   return options;
 }
@@ -76,8 +75,8 @@ export function updateURL(options: Options, revision: Revision, current: number,
   params.set('mode', options.mode);
   params.set(
     'pages',
-    options.mode === 'range' || options.mode === 'picked'
-      ? options.text
+    options.mode === 'range'
+      ? (options.text ?? '')
       : options.mode === 'current'
         ? String(current)
         : options.mode,
@@ -88,5 +87,10 @@ export function updateURL(options: Options, revision: Revision, current: number,
     else params.delete(key);
   }
   const hash = path + '?' + params.toString().replaceAll('%2C', ',');
-  if (location.hash !== hash) history.replaceState(history.state, '', hash);
+  if (location.hash === hash) return;
+  try {
+    history.replaceState(history.state, '', hash);
+  } catch {
+    // A history rate limit must not block navigation to PDF tools.
+  }
 }

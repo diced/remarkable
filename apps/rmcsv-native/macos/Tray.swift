@@ -88,7 +88,7 @@ final class Tray: NSObject {
         status.toolTip = detail
         send.isHidden = !paired || busy || !connected
         send.isEnabled = state?.canSend == true
-        reconnect.isHidden = !paired || busy || connected
+        reconnect.isHidden = state?.canReconnect != true
         pause.isHidden = !paired || busy
         if connected {
             pause.title = paused ? "Resume Sync" : "Pause Sync"

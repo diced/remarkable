@@ -1,10 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 
 import { Table, TableHeader, TableBody, TableHead, TableRow } from '@/components/ui/table';
 import { Button } from '@/components/ui/button';
 
 import { Icon } from '../components/Icon';
 import type { Route } from '../app/useRoute';
+import { moveInGrid } from '../lib/grid';
+import { preference, save } from '../viewer/preferences';
 
 import { documentKinds } from './documentKinds';
 import { FileRow, type RowActions } from './FileRow';
@@ -14,6 +16,11 @@ export type Sort = { field: 'name' | 'date'; ascending: boolean };
 type FolderPath = Pick<Route, 'section' | 'folder'> & { docs: Library['docs'] };
 const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 const pageSize = 40;
+
+export function savedSort(): Sort {
+  const [field, order] = preference('sort').split('/');
+  return { field: field === 'date' ? 'date' : 'name', ascending: order !== 'desc' };
+}
 
 function createCollectionSearch(rows: LibraryDocument[], sort: Sort) {
   const direction = sort.ascending ? 1 : -1;
@@ -27,29 +34,49 @@ function createCollectionSearch(rows: LibraryDocument[], sort: Sort) {
     return collator.compare(a.title, b.title) * direction;
   }
 
-  const labels = new Map<LibraryDocument, string>();
+  const labels = new Map<LibraryDocument, { title: string; path: string }>();
   let sorted: { query: string; rows: LibraryDocument[] } | undefined;
   return (query: string) => {
-    if (sorted?.query === query) return sorted.rows;
+    const words = query.split(/\s+/);
     function matches(doc: LibraryDocument) {
       let label = labels.get(doc);
-      if (label === undefined) {
-        label = (doc.title + ' ' + doc.folder).toLocaleLowerCase();
+      if (!label) {
+        const title = doc.title.normalize().toLocaleLowerCase();
+        label = { title, path: title + ' ' + doc.folder.normalize().toLocaleLowerCase() };
         labels.set(doc, label);
       }
-      return label.includes(query);
+      return words.every((word) => label.path.includes(word));
     }
 
-    // Narrowing a search preserves the order of its already-sorted matches.
-    if (sorted && query.includes(sorted.query)) return sorted.rows.filter(matches);
-    const selected = query ? rows.filter(matches) : rows.slice();
-    sorted = { query, rows: selected.sort(compare) };
-    return sorted.rows;
+    // Keep the sorted candidates independent of relevance as the search narrows.
+    if (!sorted || !query.includes(sorted.query)) {
+      const selected = query ? rows.filter(matches) : rows.slice();
+      sorted = { query, rows: selected.sort(compare) };
+    }
+    const selected = query === sorted.query ? sorted.rows : sorted.rows.filter(matches);
+    if (!query || selected.length < 2) return selected;
+    // Keep the chosen sort within each group. A file named Notes should win
+    // over a folder called Notes and the files inside it.
+    const files: LibraryDocument[] = [],
+      folders: LibraryDocument[] = [];
+    const named: LibraryDocument[] = [],
+      nested: LibraryDocument[] = [];
+    for (const doc of selected) {
+      const { title } = labels.get(doc)!;
+      if (title === query) {
+        if (doc.kind === 'folder') folders.push(doc);
+        else files.push(doc);
+      } else if (words.every((word) => title.includes(word))) named.push(doc);
+      else nested.push(doc);
+    }
+    return files.concat(folders, named, nested);
   };
 }
 
 type CollectionProps = FolderPath &
   RowActions & {
+    opened: string;
+    dropFolder?: string;
     onUpload: () => void;
     busy: boolean;
     sort: Sort;
@@ -61,6 +88,8 @@ type CollectionProps = FolderPath &
 
 export function Collection({
   docs,
+  opened,
+  dropFolder,
   section,
   folder,
   sort,
@@ -74,10 +103,12 @@ export function Collection({
   onUpload,
   busy,
 }: CollectionProps) {
+  const list = useRef<HTMLElement>(null);
+  const input = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState('');
   const [type, setType] = useState('');
   const [page, setPage] = useState(0);
-  const query = search.trim().toLocaleLowerCase();
+  const query = search.trim().normalize().toLocaleLowerCase();
   const searching = query !== '';
   const includeNested = searching && section === 'files' && !folder;
   const rows = useMemo(() => {
@@ -97,6 +128,25 @@ export function Collection({
   const last = Math.max(0, Math.ceil(selected.length / pageSize) - 1);
   const currentPage = Math.min(page, last);
   const start = currentPage * pageSize;
+  const visible = selected.slice(start, start + pageSize);
+  const restoreFocus = useRef('');
+  useLayoutEffect(() => {
+    if (opened) {
+      restoreFocus.current = opened;
+      return;
+    }
+    if (!restoreFocus.current) return;
+    // Sync can move the row to a different page while its document is open.
+    const index = selected.findIndex((item) => item.id === restoreFocus.current);
+    if (index >= 0 && Math.floor(index / pageSize) !== currentPage) {
+      setPage(Math.floor(index / pageSize));
+      return;
+    }
+    const target = document.getElementById('name-' + restoreFocus.current) ?? list.current;
+    restoreFocus.current = '';
+    target?.focus({ preventScroll: true });
+    target?.scrollIntoView({ block: 'nearest' });
+  }, [opened, selected, currentPage]);
   const empty =
     query || type
       ? 'No matching files.'
@@ -105,6 +155,52 @@ export function Collection({
         : section === 'trash'
           ? 'Trash is empty.'
           : 'This folder is empty.';
+
+  function changePage(next: number) {
+    setPage(next);
+    list.current?.focus({ preventScroll: true });
+    list.current?.scrollIntoView({ block: 'start' });
+  }
+
+  function navigate(event: KeyboardEvent<HTMLElement>) {
+    if (
+      event.defaultPrevented ||
+      event.nativeEvent.isComposing ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.altKey ||
+      event.shiftKey
+    )
+      return;
+    const { target, key } = event;
+    if (target === input.current) {
+      const first = visible[0] && document.getElementById('name-' + visible[0].id);
+      if (!first) return;
+      if (key === 'ArrowDown') first.focus();
+      else if (key === 'Enter' && searching && !event.repeat) first.click();
+      else return;
+    } else {
+      if (!(target instanceof HTMLAnchorElement)) return;
+      const row = visible.findIndex((doc) => target.id === 'name-' + doc.id);
+      if (row < 0) return;
+      const index = start + row;
+      if (key === 'Escape' || (key === 'ArrowUp' && !index)) input.current?.focus();
+      else {
+        if (key === 'ArrowLeft' || key === 'ArrowRight') return;
+        const position = moveInGrid(key, index + 1, selected.length, 1, pageSize);
+        if (position === undefined || position === index + 1) return;
+        const next = position - 1;
+        const id = selected[next].id;
+        const page = Math.floor(next / pageSize);
+        if (page === currentPage) document.getElementById('name-' + id)?.focus();
+        else {
+          restoreFocus.current = id;
+          setPage(page);
+        }
+      }
+    }
+    event.preventDefault();
+  }
 
   function sortHeader(field: Sort['field'], title: string) {
     const current = sort.field === field;
@@ -125,7 +221,9 @@ export function Collection({
           className='p-0 text-xs'
           onClick={() => {
             setPage(0);
-            setSort({ field, ascending: current ? !sort.ascending : field === 'name' });
+            const ascending = current ? !sort.ascending : field === 'name';
+            save('sort', field + (ascending ? '/asc' : '/desc'));
+            setSort({ field, ascending });
           }}
         >
           {title}{' '}
@@ -135,11 +233,13 @@ export function Collection({
     );
   }
   return (
-    <section className='scroll-mt-2' aria-label='File list'>
+    <section ref={list} tabIndex={-1} className='scroll-mt-2 focus:outline-none' aria-label='File list'>
       <div className='mb-2 flex flex-wrap items-center gap-2'>
         <label className='flex h-9 w-full max-w-80 items-center gap-2 rounded-md border border-input bg-card px-2 text-muted-foreground focus-within:outline-2 focus-within:outline-ring max-sm:flex-1'>
           <Icon name='search' size={16} />
           <input
+            ref={input}
+            onKeyDown={navigate}
             type='search'
             className='size-full min-w-0 text-sm text-foreground outline-none max-sm:text-base'
             aria-label='Search files'
@@ -190,6 +290,11 @@ export function Collection({
           </Button>
         </div>
       </div>
+      {searching && selected.length > 0 && (
+        <output className='mb-1 block text-xs text-muted-foreground'>
+          {selected.length === 1 ? '1 match' : selected.length + ' matches'}
+        </output>
+      )}
       {selected.length ? (
         <Table>
           <TableHeader>
@@ -201,36 +306,64 @@ export function Collection({
               </TableHead>
             </TableRow>
           </TableHeader>
-          <TableBody>
-            {selected.slice(start, start + pageSize).map((doc) => (
+          <TableBody onKeyDown={navigate}>
+            {visible.map((doc) => (
               <FileRow
                 key={doc.id}
                 doc={doc}
                 busy={busy}
+                dropTarget={dropFolder === doc.id}
                 download={download}
                 onEdit={onEdit}
                 onChange={onChange}
                 onExport={onExport}
-                showLocation={!!query || section === 'favorites'}
+                location={
+                  !query && section !== 'favorites'
+                    ? 'hidden'
+                    : doc.trash || (section === 'files' && folder === doc.parent)
+                      ? 'plain'
+                      : 'link'
+                }
               />
             ))}
           </TableBody>
         </Table>
       ) : (
-        <p className='mt-4 text-sm text-muted-foreground'>{empty}</p>
+        <div className='mt-4 flex items-center gap-2 text-sm text-muted-foreground'>
+          <output>{empty}</output>
+          {(query || type) && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              onClick={() => {
+                setSearch('');
+                setType('');
+                setPage(0);
+                input.current?.focus();
+              }}
+            >
+              Clear filters
+            </Button>
+          )}
+        </div>
       )}
       {last > 0 && (
         <nav
           className='mt-3 flex items-center gap-2 text-xs text-muted-foreground [&>span]:me-auto'
           aria-label='File pages'
         >
-          <span>
+          <span aria-live='polite'>
             {start + 1} to {Math.min(start + pageSize, selected.length)} of {selected.length}
           </span>
-          <Button variant='outline' disabled={!currentPage} onClick={() => setPage(currentPage - 1)}>
+          <Button variant='outline' disabled={!currentPage} onClick={() => changePage(currentPage - 1)}>
             Previous
           </Button>
-          <Button variant='outline' disabled={currentPage === last} onClick={() => setPage(currentPage + 1)}>
+          <Button
+            variant='outline'
+            disabled={currentPage === last}
+            onClick={() => changePage(currentPage + 1)}
+          >
             Next
           </Button>
         </nav>

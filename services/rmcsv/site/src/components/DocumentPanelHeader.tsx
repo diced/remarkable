@@ -20,10 +20,10 @@ export function DocumentPanelHeader({ title, documentName, onBack, backRef, chil
         ref={backRef}
         className='rounded-none border-e border-border pe-2'
         type='button'
-        aria-label='Back to reader'
+        aria-label='Back'
         onClick={onBack}
       >
-        <ArrowLeft size={17} /> <span className='max-[380px]:sr-only'>Reader</span>
+        <ArrowLeft size={17} /> <span className='max-[380px]:sr-only'>Back</span>
       </Button>
       <h1 className='shrink-0 text-base font-semibold tracking-tight'>{title}</h1>
       <span className='min-w-0 flex-1 truncate text-xs text-muted-foreground' title={documentName}>

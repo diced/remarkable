@@ -18,6 +18,22 @@ pub fn list_target(
     })
 }
 
+/// Follow a wheel scroll without changing columns. A sliver of the previous
+/// row at the top of the viewport should not receive the next keystroke.
+pub fn visible_grid_cursor(
+    cursor: usize,
+    count: usize,
+    columns: usize,
+    row_height: f32,
+    top: f32,
+    height: f32,
+) -> usize {
+    let first = (top / row_height - 0.5).ceil() as usize;
+    let last = ((top + height) / row_height - 0.5).floor() as usize;
+    let row = (cursor / columns).clamp(first, last.max(first));
+    (row * columns + cursor % columns).min(count.saturating_sub(1))
+}
+
 pub fn grid_target(
     key: &str,
     cursor: usize,

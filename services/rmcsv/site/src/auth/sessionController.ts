@@ -439,10 +439,8 @@ export function openSession(publish: (view: SessionView) => void) {
   }
   return {
     signal: lifetime.signal,
-    report,
     forget,
     authenticate,
-    setMessage: (message: string) => update({ message, retry: false }),
     requireCurrent: async () => {
       lifetime.signal.throwIfAborted();
       await currentStore().requireCurrent();

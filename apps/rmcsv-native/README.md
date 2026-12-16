@@ -23,13 +23,13 @@ On Windows use **Ctrl** for **⌘**, Alt+Left/Right for history, Alt+Up for the 
 
 | Task | How |
 | --- | --- |
-| Quick Open | **⌘K** or **⌘⇧F** searches file names, folders and handwritten pages together. Exact titles come first. Return opens a file or jumps to a matched page. Shift+Return reveals a file and ⌘Return opens it in another window. |
+| Quick Open | **⌘K** or **⌘⇧F** searches file names, folders and handwritten pages together. Exact titles come first. Return opens a file or jumps to a matched page. Shift+Return reveals the file in its folder. ⌘Return opens the file or matching page in a new window. |
 | Browse | **⌘1–5** open My files, Recents, Favorites, Trash or Available Offline. ⌘↑ goes up a folder. ⌘N opens a window. |
 | Select | Space previews a file. Return opens it. Right-click or Shift+F10 opens actions. |
 | Find | **⌘F** searches names in the library. In a document it finds typed notes, PDF text and handwritten annotations. Return and Shift+Return step through matching pages. |
 | Sort | Click **Name** or **Modified** again to reverse direction. The clock restores opening order in Recents. |
 | Import | Drop PDFs, EPUBs or .rmdoc files onto the library or press **⌘O**. The limit is 64 MiB per file. Pending changes wait for tablet sync. |
-| Read | Pinch to zoom. Click the zoom label for Fit or Width. Arrow keys turn pages and Page Up or Page Down scrolls long sheets. **⌘G** jumps to a page. **⌘[** and **⌘]** retrace jumps. |
+| Read | Pinch to zoom. Click the zoom label for Fit or Width. Arrow keys turn pages and Page Up or Page Down scrolls long sheets. Reopening a notebook resumes your place on the sheet. **⌘G** jumps to a page. **⌘[** and **⌘]** retrace jumps. |
 | Bookmark | **⌘D** marks or unmarks a page on this computer. Use the thumbnail rail to show bookmarks or annotations. |
 | Read offline | With **Keep me signed in**, right-click a synced file and choose **Download for Offline Use**. **⌘5** lists cached files. Older files may be evicted at 512 MiB. |
 
@@ -66,7 +66,7 @@ Use **⌘⇧F** across the library or **⌘F** in one document. Select a result 
 
 **Clipboard** uses the [tablet extension](../../extensions/clipboard/README.md) over Wi-Fi or Tailscale. Enable Clipboard, open **PC sync → Pair PC** on the tablet and confirm the matching codes. Send manually or opt into automatic sharing. On Mac, use **Allow…** and **Test** to check notifications.
 
-**Screen Share** opens from the sidebar. Tap Screen Share in the tablet’s Quick Settings. Click the picture for full screen, press **R** to rotate or **⌘⇧C** to copy a snapshot without controls.
+**Screen Share** opens from the sidebar. Tap Screen Share in the tablet’s Quick Settings. Click the picture or press **F** for full screen. Press **R** to rotate or **⌘⇧C** to copy a snapshot without controls.
 
 The app quits with the last window unless you enable the menu bar or tray in Settings. In tray mode library polling stops, active downloads finish and Clipboard stays available if enabled. **Quit rmcsv** stops the app.
 

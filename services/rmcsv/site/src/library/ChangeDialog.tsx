@@ -18,6 +18,7 @@ const title = {
 function destinationFolders(docs: ReadonlyMap<string, LibraryDocument>, excluded?: string) {
   function validFolder(folder: LibraryDocument) {
     if (folder.kind !== 'folder' || folder.trash) return false;
+    if (!excluded) return true;
     let current: LibraryDocument | undefined = folder;
     const seen = new Set<string>();
     while (current) {
@@ -69,12 +70,16 @@ export function ChangeDialog({
       if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true });
     };
   }, []);
-  const excluded = entry?.id;
+  const excluded = entry?.kind === 'folder' ? entry.id : undefined;
   const folders = useMemo(() => (moving ? destinationFolders(docs, excluded) : []), [docs, excluded, moving]);
-  const query = search.toLocaleLowerCase();
-  const choices = folders.filter(
-    (f) => !query || f.path.toLocaleLowerCase().includes(query) || f.id === destination,
-  );
+  const query = search.trim().normalize().toLocaleLowerCase();
+  const words = query.split(/\s+/);
+  const choices = query
+    ? folders.filter(({ path }) => {
+        const label = path.normalize().toLocaleLowerCase();
+        return words.every((word) => label.includes(word));
+      })
+    : folders;
   // A sync can move or rename the item while its dialog is open.
   const current = entry && docs.get(entry.id);
   const changed =
@@ -86,12 +91,13 @@ export function ChangeDialog({
         current.trash !== edit.doc.trash ||
         current.inheritedTrash !== edit.doc.inheritedTrash ||
         current.kind !== edit.doc.kind;
-  const missingDestination = moving && !folders.some((folder) => folder.id === destination);
+  const missingDestination = moving && !choices.some((folder) => folder.id === destination);
   const blocked =
     busy ||
     changed ||
     missingDestination ||
     (named && !name.trim()) ||
+    (edit.action === 'rename' && name.trim() === entry?.title) ||
     (edit.action === 'move' && destination === edit.doc.parent);
   function submit() {
     if (blocked) return;
@@ -112,7 +118,7 @@ export function ChangeDialog({
       }}
     >
       <form
-        className='grid gap-4'
+        className='grid grid-cols-1 gap-4'
         onSubmit={(e) => {
           e.preventDefault();
           submit();
@@ -121,7 +127,7 @@ export function ChangeDialog({
         <h2 className='text-lg font-semibold' id='change-title'>
           {title[edit.action]}
         </h2>
-        {entry && <p>{entry.title}</p>}
+        {entry && edit.action !== 'rename' && <p className='wrap-anywhere'>{entry.title}</p>}
         {named && (
           <label className='grid gap-2' htmlFor='change-name'>
             Name
@@ -130,6 +136,7 @@ export function ChangeDialog({
               required
               maxLength={200}
               value={name}
+              onFocus={(e) => e.currentTarget.select()}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
@@ -148,14 +155,14 @@ export function ChangeDialog({
             <label className='grid gap-2'>
               Destination
               <select
-                className='rounded-md border border-input bg-card p-2'
+                className='w-full min-w-0 rounded-md border border-input bg-card p-2'
                 value={destination}
-                size={Math.min(6, Math.max(2, choices.length))}
+                size={Math.min(6, Math.max(2, choices.length + Number(missingDestination)))}
                 onChange={(e) => setDestination(e.target.value)}
               >
                 {missingDestination && (
                   <option disabled value={destination}>
-                    Unavailable folder
+                    {choices.length ? 'Choose a destination' : 'No matching folders'}
                   </option>
                 )}
                 {choices.map((f) => (
@@ -169,8 +176,8 @@ export function ChangeDialog({
         )}
         {changed ? (
           <output>This item changed during sync. Close this dialog and try again.</output>
-        ) : missingDestination ? (
-          <output>That folder is unavailable. Choose another destination.</output>
+        ) : missingDestination && !query ? (
+          <output>That folder is no longer available. Choose another destination.</output>
         ) : notice ? (
           <output>{notice}</output>
         ) : null}

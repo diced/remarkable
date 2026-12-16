@@ -2,6 +2,7 @@
 use crate::documents::Document;
 use crate::handwriting::Excerpt;
 use tokio_util::sync::CancellationToken;
+use unicode_normalization::UnicodeNormalization;
 
 const INDEX_BYTES: usize = 16 << 20;
 const POSITION_BYTES: usize = 12 << 20;
@@ -109,13 +110,17 @@ pub(super) struct Results {
     pub has_text: bool,
 }
 
-fn normalize(text: &str) -> String {
-    let mut joined = String::new();
+pub(super) fn normalize(text: &str) -> String {
+    let mut joined = String::with_capacity(text.len());
     for word in text.split_whitespace() {
         if !joined.is_empty() {
             joined.push(' ');
         }
-        joined.push_str(word);
+        if word.is_ascii() {
+            joined.push_str(word);
+        } else {
+            joined.extend(word.nfc());
+        }
     }
     joined
 }
@@ -161,16 +166,15 @@ impl Index {
         Self { pages, warning }
     }
 
-    pub fn search(&self, query: &str, stop: &CancellationToken) -> Results {
-        let query = normalize(query).to_lowercase();
+    pub fn search(&self, query: &str, cancelled: impl Fn() -> bool) -> Results {
         let mut hits = vec![];
         for entry in &self.pages {
-            if stop.is_cancelled() {
+            if cancelled() {
                 break;
             }
             let text = &*entry.original;
             let folded = entry.folded.as_deref().unwrap_or(text);
-            let mut starts = folded.match_indices(&query).map(|(start, _)| start);
+            let mut starts = folded.match_indices(query).map(|(start, _)| start);
             if let Some(start) = starts.next() {
                 hits.push(Hit {
                     page: entry.page,

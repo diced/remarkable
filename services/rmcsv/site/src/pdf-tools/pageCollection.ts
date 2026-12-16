@@ -1,81 +1,105 @@
-import type { Library } from '../library/types';
 import type { CollectionDocument } from './sources';
 
-export type CollectedPage = {
+export interface CollectedPage {
   id: string;
-  version: string;
+  pageId: string;
   page: number;
-  pageId?: string;
-  name: string;
-};
-
-function storageKey(session: Library) {
-  return 'rmcsv/reader/collection/' + encodeURIComponent(session.head.vault);
 }
 
-const memory = new WeakMap<Library, { raw: string | null; pages: CollectedPage[]; temporary?: boolean }>();
-const changeEvent = 'rmcsv-collection-change';
+export const collectionLimit = 20_000;
 
-export function subscribeCollection(update: () => void) {
-  window.addEventListener('storage', update);
-  window.addEventListener(changeEvent, update);
-  return () => {
-    window.removeEventListener('storage', update);
-    window.removeEventListener(changeEvent, update);
-  };
-}
-
-export function readCollection(session: Library): CollectedPage[] {
-  const prev = memory.get(session);
-  let raw = prev?.raw ?? null;
+function parse(raw: string | null): CollectedPage[] {
+  if (!raw) return [];
   try {
-    if (!prev?.temporary) raw = localStorage.getItem(storageKey(session));
+    const entries: unknown = JSON.parse(raw);
+    if (!Array.isArray(entries)) return [];
+    const pages: CollectedPage[] = [];
+    for (const entry of entries) {
+      if (pages.length === collectionLimit) break;
+      if (!entry) continue;
+      const { id, pageId, page } = entry;
+      if (typeof id === 'string' && typeof pageId === 'string' && Number.isSafeInteger(page) && page > 0)
+        pages.push({ id, pageId, page });
+    }
+    return pages;
   } catch {
-    /* Keep this sign-in's collection when browser storage is disabled. */
+    return [];
   }
-  if (prev && prev.raw === raw) return prev.pages;
+}
+
+// Shared by every revision in one sign-in. Only opaque IDs and page positions
+// go to storage. Document names always come from the current library.
+export function createPageCollection(vault: string) {
+  const key = 'rmcsv/reader/collection/' + encodeURIComponent(vault);
+  const listeners = new Set<() => void>();
+  let raw: string | null | undefined;
   let pages: CollectedPage[] = [];
-  try {
-    const entries: unknown = JSON.parse(raw || '[]');
-    if (Array.isArray(entries))
-      pages = entries
-        .filter(
-          (e) =>
-            e &&
-            typeof e.id === 'string' &&
-            typeof e.version === 'string' &&
-            typeof e.pageId === 'string' &&
-            Number.isInteger(e.page) &&
-            e.page > 0,
-        )
-        .slice(0, 20000)
-        .map((e) => ({ ...e, name: session.docs.get(e.id)?.title ?? 'Unavailable document' }));
-  } catch {
-    /* An invalid local list can be replaced by the next selection. */
-  }
-  memory.set(session, { raw, pages });
-  return pages;
-}
-
-function write(session: Library, pages: CollectedPage[]) {
-  const raw = JSON.stringify(pages.map(({ id, version, page, pageId }) => ({ id, version, page, pageId })));
   let temporary = false;
-  try {
-    localStorage.setItem(storageKey(session), raw);
-  } catch {
-    temporary = true;
+
+  function read() {
+    if (!temporary) {
+      try {
+        const current = localStorage.getItem(key);
+        if (current !== raw) {
+          raw = current;
+          pages = parse(raw);
+        }
+      } catch {
+        // Continue with this window's collection.
+      }
+    }
+    return pages;
   }
-  memory.set(session, { raw, pages, temporary });
-  window.dispatchEvent(new Event(changeEvent));
+  function publish() {
+    for (const update of listeners) update();
+  }
+  function changed(event: StorageEvent) {
+    if (event.key !== key && event.key !== null) return;
+    const previous = pages;
+    if (read() !== previous) publish();
+  }
+  function write(next: CollectedPage[]) {
+    pages = next;
+    raw = JSON.stringify(pages);
+    try {
+      localStorage.setItem(key, raw);
+      temporary = false;
+    } catch {
+      temporary = true;
+    }
+    publish();
+  }
+  function remove(entry: CollectedPage) {
+    write(read().filter((p) => p.id !== entry.id || p.pageId !== entry.pageId || p.page !== entry.page));
+  }
+  return {
+    read,
+    remove,
+    snapshot: () => (listeners.size ? pages : read()),
+    subscribe(update: () => void) {
+      if (!listeners.size) window.addEventListener('storage', changed);
+      listeners.add(update);
+      read();
+      return () => {
+        listeners.delete(update);
+        if (!listeners.size) window.removeEventListener('storage', changed);
+      };
+    },
+    toggle(doc: CollectionDocument, page: number) {
+      const pageId = doc.pages[page - 1]?.id;
+      if (!pageId) return;
+      const current = read();
+      const entry = current.find((p) => resolveCollectedPage(p, doc) === page);
+      if (entry) remove(entry);
+      else if (current.length < collectionLimit) write([...current, { id: doc.id, page, pageId }]);
+    },
+  };
 }
 
 const indices = new WeakMap<CollectionDocument, Map<string, number>>();
 
 export function resolveCollectedPage(entry: CollectedPage, doc: CollectionDocument): number | null {
   if (entry.id !== doc.id) return null;
-  if (entry.version === doc.version)
-    return entry.page >= 1 && entry.page <= doc.pages.length ? entry.page : null;
-  if (!entry.pageId) return null;
   if (doc.pages[entry.page - 1]?.id === entry.pageId) return entry.page;
   let byId = indices.get(doc);
   if (!byId) {
@@ -83,30 +107,4 @@ export function resolveCollectedPage(entry: CollectedPage, doc: CollectionDocume
     indices.set(doc, byId);
   }
   return byId.get(entry.pageId) ?? null;
-}
-
-export function removeCollectedPage(session: Library, entry: CollectedPage) {
-  write(
-    session,
-    readCollection(session).filter(
-      (p) => p.id !== entry.id || p.version !== entry.version || p.page !== entry.page,
-    ),
-  );
-}
-
-export function toggleCollectedPage(session: Library, doc: CollectionDocument, page: number) {
-  const pages = readCollection(session);
-  const saved = pages.find((p) => resolveCollectedPage(p, doc) === page);
-  if (saved) removeCollectedPage(session, saved);
-  else if (pages.length < 20000)
-    write(session, [
-      ...pages,
-      {
-        id: doc.id,
-        version: doc.version,
-        name: doc.name,
-        page,
-        pageId: doc.pages[page - 1]?.id,
-      },
-    ]);
 }

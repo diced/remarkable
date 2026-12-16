@@ -141,7 +141,6 @@ struct ClipboardSource: Sendable {
     let bytes: Data
     let manual: Bool
     let ttl: Int
-    let sent: (hash: String, expires: Int64)?
 
     func item(expiresBy: Int64 = .max) -> Clip? {
         let data: Data
@@ -152,11 +151,7 @@ struct ClipboardSource: Sendable {
             data = bytes
         }
         guard !Task.isCancelled else { return nil }
-        let clip = Clip(kind: kind, data: data, ttl: ttl, manual: manual, expiresBy: expiresBy)
-        if !manual, let sent, sent.hash == clip.hash, sent.expires > Int64(Date().timeIntervalSince1970) {
-            return nil
-        }
-        return clip
+        return Clip(kind: kind, data: data, ttl: ttl, manual: manual, expiresBy: expiresBy)
     }
 }
 
@@ -189,7 +184,6 @@ final class PasteboardBridge {
     }
     private var receivedIDs: [String: Int64] = [:]
     private var earliestExpiry = Int64.max
-    private var sent: (hash: String, expires: Int64)?
     private let sourceApp: () -> String?
 
     init(
@@ -202,7 +196,6 @@ final class PasteboardBridge {
     var ownedExpiry: Date? { owned.map { Date(timeIntervalSince1970: Double($0.expires)) } }
     func baseline() {
         count = board.changeCount
-        sent = nil
     }
 
     private func sensitive(_ string: String) -> Bool {
@@ -262,7 +255,7 @@ final class PasteboardBridge {
             guard let raw = item.data(forType: type), !raw.isEmpty, raw.count <= 128 * 1024 * 1024,
                 board.changeCount == start
             else { return nil }
-            return ClipboardSource(kind: "png", bytes: raw, manual: manual, ttl: ttl, sent: sent)
+            return ClipboardSource(kind: "png", bytes: raw, manual: manual, ttl: ttl)
         } else if let url = item.string(forType: .URL), webURL(url) {
             guard url.utf8.count <= payloadLimit, !sensitiveText(url) else { return nil }
             kind = "url"
@@ -275,10 +268,8 @@ final class PasteboardBridge {
             return nil
         }
         guard board.changeCount == start, !data.isEmpty, data.count <= payloadLimit else { return nil }
-        return ClipboardSource(kind: kind, bytes: data, manual: manual, ttl: ttl, sent: sent)
+        return ClipboardSource(kind: kind, bytes: data, manual: manual, ttl: ttl)
     }
-
-    func didSend(_ clip: Clip) { sent = (clip.hash, clip.expires) }
 
     enum Receipt {
         case copied, ownedReplay, discardedReplay, superseded, failed
@@ -338,7 +329,6 @@ final class PasteboardBridge {
         guard ownsContents(clip.id, at: version) else { return .superseded }
         count = version
         owned = (clip.id, count, clip.expires)
-        sent = nil
         return .copied
     }
 

@@ -120,6 +120,8 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 	const heartbeat = wire.ScreenLifetime / 4
 	pulse := time.NewTimer(heartbeat)
 	defer pulse.Stop()
+	body := make([]byte, 40)
+	copy(body, challenge)
 	for sequence := uint64(1); ; sequence++ {
 		var msg []byte
 		select {
@@ -128,17 +130,19 @@ func (p ScreenPublisher) Signal(ctx context.Context, id, peerID string, messages
 		case <-closed:
 			return errors.New("viewer disconnected")
 		case <-pulse.C:
-		case msg = <-messages:
+		case data, ok := <-messages:
+			if !ok {
+				return nil
+			}
+			msg = data
 		}
 		if len(msg) > wire.MaxSignalData-40 {
 			return errors.New("screen signal too large")
 		}
-		body := make([]byte, 40+len(msg))
-		copy(body, challenge)
 		binary.BigEndian.PutUint64(body[32:40], sequence)
-		copy(body[40:], msg)
+		body = append(body[:40], msg...)
 		packet, err := screenPacket(o, key, body)
-		clear(body)
+		clear(body[40:])
 		if err != nil {
 			return err
 		}

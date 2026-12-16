@@ -2,6 +2,15 @@
 use super::*;
 
 impl Editor {
+    fn viewport(&self) -> (f32, f32) {
+        let state = self.scroll.0.borrow();
+        let handle = &state.base_handle;
+        (
+            (-f32::from(handle.offset().y)).max(0.),
+            f32::from(handle.bounds().size.height),
+        )
+    }
+
     // Keep a visible page in view when the same rows acquire a new column count.
     pub(super) fn layout_grid(&mut self, columns: usize) {
         let previous = std::mem::replace(&mut self.grid_columns, columns);
@@ -14,14 +23,7 @@ impl Editor {
         if previous == 0 || previous == columns {
             return;
         }
-        let (top, height) = {
-            let state = self.scroll.0.borrow();
-            let handle = &state.base_handle;
-            (
-                (-f32::from(handle.offset().y)).max(0.),
-                f32::from(handle.bounds().size.height),
-            )
-        };
+        let (top, height) = self.viewport();
         let cursor = self.draft.cursor.filter(|i| {
             let center = ((*i / previous) as f32 + 0.5) * ROW;
             (top..=top + height).contains(&center)
@@ -80,7 +82,7 @@ impl Workspace {
             if editor.panel == Panel::Library
                 && editor.library.search.focus_handle(cx).is_focused(w)
             {
-                self.source_key(key, cx);
+                self.source_key(key, w, cx);
                 return;
             }
             if key == "enter" {
@@ -121,22 +123,24 @@ impl Workspace {
             }
             return;
         }
-        let height = editor.scroll.0.borrow().base_handle.bounds().size.height;
-        let Some(next) = grid_target(
-            key,
-            editor.draft.cursor.unwrap_or_default(),
-            editor.draft.pages.len(),
-            columns(w),
-            (f32::from(height) / ROW) as usize,
-        ) else {
+        let (top, height) = editor.viewport();
+        let columns = columns(w);
+        let count = editor.draft.pages.len();
+        let modifiers = event.keystroke.modifiers;
+        let cursor = editor.draft.cursor.unwrap_or_default();
+        let visible = if editor.reveal.is_some() || modifiers.shift {
+            cursor
+        } else {
+            visible_grid_cursor(cursor, count, columns, ROW, top, height)
+        };
+        let Some(next) = grid_target(key, visible, count, columns, (height / ROW) as usize) else {
             return;
         };
-        let target = if editor.draft.cursor.is_none() && key != "end" {
-            0
+        let target = if editor.draft.cursor.is_none() && !matches!(key, "home" | "end") {
+            visible
         } else {
             next
         };
-        let modifiers = event.keystroke.modifiers;
         // Select All puts the cursor on page one. Home must still narrow
         // the selection before Delete, even when the cursor doesn't move.
         let selected = &editor.draft.selected;

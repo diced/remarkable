@@ -1,8 +1,16 @@
 import type { Access } from '../protocol/types';
-import { dismissConflict, getChange, getChangeIndex, sendChange, type PendingChange } from './changes';
+import {
+  dismissConflict,
+  getChange,
+  getChangeIndex,
+  maxChanges,
+  sendChange,
+  type PendingChange,
+} from './changes';
 import { dependencies, projectDocuments, type PendingItem } from './pendingDocuments';
 import type { Library, SignedLibrary } from './types';
 import { storedZip } from './zip';
+import { createPageCollection } from '../pdf-tools/pageCollection';
 
 interface SessionChanges {
   items: PendingItem[];
@@ -57,8 +65,10 @@ function overlay(state: SessionChanges, access: Access): Library {
   }
   const view: Library = {
     ...base,
+    collection: state.view?.collection ?? createPageCollection(base.head.vault),
     docs,
     issues,
+    remainingChanges: maxChanges - state.items.length,
     submitChange(change, file, signal, authorize) {
       return ordered(state, async () => {
         signal.throwIfAborted();
@@ -152,13 +162,8 @@ function overlay(state: SessionChanges, access: Access): Library {
       const entry = uploads.get(id);
       if (entry?.change.action !== 'upload') return base.download(id, format, signal);
       const ext = entry.change.format;
-      if (
-        (format === true && ext === 'pdf') ||
-        (format === 'epub' && ext === 'epub') ||
-        (format === false && ext === 'rmdoc')
-      )
-        return original(entry, signal);
-      if (format !== false) throw Error('That original format is unavailable.');
+      if (format === ext) return original(entry, signal);
+      if (format !== 'rmdoc') throw Error('That original format is unavailable.');
       return storedZip(
         view.files(id).map((path) => ({ path })),
         (f) => view.readFile(id, f.path, undefined, signal),

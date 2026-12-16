@@ -1,7 +1,6 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -169,13 +168,12 @@ func (r *NativeBatchReader) Visit(ctx context.Context, refs []NativeObject, visi
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		var plain bytes.Buffer
-		plain.Grow(int(e.Size))
-		err := streamFileChunks(ctx, a, epochKey(a, refs[i].Epoch), e, &plain, chunks)
-		if err == nil {
-			err = visit(i, plain.Bytes())
+		plain, err := readDescriptor(ctx, a, epochKey(a, refs[i].Epoch), e, chunks)
+		if err != nil {
+			return err
 		}
-		clear(plain.Bytes())
+		err = visit(i, plain)
+		clear(plain)
 		if err != nil {
 			return err
 		}

@@ -260,7 +260,15 @@ impl Render for ScreenWindow {
                 let modifiers = event.keystroke.modifiers;
                 let live = this.frame.snapshot.display.is_some();
                 match event.keystroke.key.as_str() {
-                    "escape" if window.is_fullscreen() => window.toggle_fullscreen(),
+                    "escape" if window.is_fullscreen() && !event.is_held => {
+                        window.toggle_fullscreen()
+                    }
+                    "f" if !event.is_held
+                        && !modifiers.modified()
+                        && (live || window.is_fullscreen()) =>
+                    {
+                        window.toggle_fullscreen()
+                    }
                     "r" if live && !event.is_held && !modifiers.modified() => this.rotate(),
                     "tab" if live && !window.is_fullscreen() => {
                         if modifiers == Modifiers::shift() {

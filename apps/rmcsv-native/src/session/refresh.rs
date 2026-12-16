@@ -68,6 +68,9 @@ impl Session {
                 self.prefs
                     .positions
                     .retain(|id, _| library.find(id).is_some());
+                self.prefs
+                    .page_offsets
+                    .retain(|id, _| library.find(id).is_some());
                 self.prefs.recents.retain(|id| library.find(id).is_some());
                 self.prefs
                     .bookmarks
@@ -110,12 +113,7 @@ impl Session {
         let Some(client) = self.client.clone() else {
             return;
         };
-        let interval = if self.library().is_some_and(|l| l.offline) || self.refresh_error.is_some()
-        {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_secs(20)
-        };
+        let interval = Duration::from_secs(if self.verified_online() { 20 } else { 2 });
         if self.status.is_some()
             || (background && self.last_refresh.is_some_and(|t| t.elapsed() < interval))
         {
@@ -188,17 +186,14 @@ impl Session {
         .detach();
     }
 
-    pub fn live_enabled(&self) -> bool {
-        !self.standby && !self.index_environment.sleeping && self.client.is_some()
+    pub fn live_client(&self) -> Option<&Client> {
+        self.client
+            .as_ref()
+            .filter(|_| !self.standby && !self.index_environment.sleeping)
     }
 
     pub fn active_refresh(&self) -> Option<watch::Receiver<bool>> {
         self.polling.as_ref().map(|p| p.connected.clone())
-    }
-
-    pub fn live_reader(&self) -> Option<(Client, bool)> {
-        let ready = self.refresh_error.is_none() && self.library().is_some_and(|l| !l.offline);
-        Some((self.client.clone()?, ready))
     }
 
     pub fn event_refresh(&mut self, cx: &mut Context<Self>) -> Option<watch::Receiver<bool>> {

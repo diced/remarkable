@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, useMemo } from 'react';
 
+import { sha256Hex } from '../protocol/crypto';
+import { position, positionKey } from '../viewer/preferences';
 import type { Library } from '../library/types';
 import { openDocument, type RenderedDocument } from '../render/pages';
 
 import { exportMessages, useFileExport } from './useFileExport';
 import { exportDocument, type ExportResult } from './documentExport';
-import { selectedPages, annotatedSelection } from './selection';
+import { parsePages, annotatedSelection, PageSelection } from './selection';
 import {
   fromURL,
+  formats,
   updateURL,
   initial,
   displayPage,
@@ -32,7 +35,18 @@ export function useDocumentExport({
   requireCurrent,
   remember,
 }: ExportJobProps) {
-  const doc = library.docs.get(documentID);
+  // The panel is keyed by the file revision. Keep its pages and export job alive
+  // while unrelated uploads, renames and tablet publications refresh the catalog.
+  const [snapshot] = useState(library);
+  const doc = snapshot.docs.get(documentID);
+  const available = useMemo(() => {
+    const files = doc ? snapshot.files(doc.id) : [];
+    return Object.entries(formats).filter(([key]) => {
+      if (key === 'epub') return files.includes(documentID + '.epub');
+      if (key === 'original-pdf') return files.includes(documentID + '.pdf');
+      return true;
+    });
+  }, [snapshot, doc, documentID]);
   const { exportFile, shareDialog } = useFileExport();
   const [options, setOptions] = useState<Options>(initial);
   const [source, setSource] = useState<{ book: RenderedDocument; revision: Revision } | null>(null);
@@ -43,6 +57,7 @@ export function useDocumentExport({
     [exported, setExported] = useState(false);
   const running = useRef<AbortController | null>(null),
     cached = useRef<ExportResult | null>(null);
+  const [scanProgress, setScanProgress] = useState('');
   const [marked, setMarked] = useState<{ source: RenderedDocument; pages: number[]; error: string } | null>(
     null,
   );
@@ -53,7 +68,7 @@ export function useDocumentExport({
     if (doc)
       void (async () => {
         try {
-          opened = await openDocument(library, doc, signal);
+          opened = await openDocument(snapshot, doc, signal);
           if (signal.aborted) {
             opened.close();
             return;
@@ -61,16 +76,13 @@ export function useDocumentExport({
           const ids = opened.pages.map((p) => p.id);
           // Without unique stable sheet IDs only the signed revision identifies the selection.
           const stable = ids.every((id) => /^[a-f0-9-]{36}$/i.test(id)) && new Set(ids).size === ids.length;
-          const data = new TextEncoder().encode(JSON.stringify(ids));
-          const hash = stable
-            ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (v) =>
-                v.toString(16).padStart(2, '0'),
-              ).join('')
-            : library.head.manifest;
+          const hash = stable ? await sha256Hex(new TextEncoder().encode(JSON.stringify(ids))) : doc.version;
           signal.throwIfAborted();
           const fresh = { order: hash, ids };
           const previous = remember(fresh);
-          setOptions(fromURL(fresh, stable ? previous : undefined));
+          const restored = fromURL(fresh, stable ? previous : undefined);
+          if (!available.some(([key]) => key === restored.format)) restored.format = initial.format;
+          setOptions(restored);
           setSource({ book: opened, revision: fresh });
         } catch (error) {
           if (!signal.aborted) setLoadError(errorText(error));
@@ -86,19 +98,17 @@ export function useDocumentExport({
       cached.current = null;
       opened?.close();
     };
-  }, [library, doc, sessionSignal, remember, currentPage]);
-  const current = displayPage(
-    currentPage || (source?.book.initialPage ?? 0) + 1,
-    source?.book.pages.length ?? 1,
-  );
+  }, [snapshot, doc, sessionSignal, remember, available]);
+  const current = useMemo(() => {
+    if (!source) return 1;
+    // Opening Export from the file list has no explicit page. Resume where the reader would.
+    const page = currentPage || position(positionKey(library.head.vault, documentID), source.book).page;
+    return displayPage(page, source.book.pages.length);
+  }, [currentPage, source, library.head.vault, documentID]);
   useEffect(() => {
     if (!source) return;
     const timer = window.setTimeout(() => {
-      try {
-        updateURL(options, source.revision, current, documentID);
-      } catch {
-        /* Browser history can be rate limited. */
-      }
+      updateURL(options, source.revision, current, documentID);
     }, 100);
     return () => clearTimeout(timer);
   }, [options, source, current, documentID]);
@@ -107,18 +117,21 @@ export function useDocumentExport({
   const whole = ['rmdoc', 'epub', 'original-pdf'].includes(options.format);
   const scan = !!source && !whole && options.mode === 'annotated';
   const verified = source && marked?.source === source.book ? marked : null;
-  const scanComplete = verified?.error === '';
   useEffect(() => {
-    if (!source || !scan || scanComplete) return;
+    if (!source || !scan || verified) return;
     const stop = new AbortController(),
       signal = AbortSignal.any([stop.signal, sessionSignal]);
     void (async () => {
-      const pages: number[] = [];
+      let next = performance.now() + 150;
       try {
-        for (const [i, page] of source.book.pages.entries()) {
-          signal.throwIfAborted();
-          if (page.annotated && (await source.book.hasAnnotations(i, signal))) pages.push(i + 1);
-        }
+        const pages = await source.book.annotatedPages(signal, {
+          progress(checked, total) {
+            if (!signal.aborted && performance.now() >= next) {
+              setScanProgress(`Checking annotations · ${checked} of ${total}`);
+              next = performance.now() + 200;
+            }
+          },
+        });
         signal.throwIfAborted();
         setMarked({ source: source.book, pages, error: '' });
       } catch (error) {
@@ -126,19 +139,41 @@ export function useDocumentExport({
       }
     })();
     return () => stop.abort();
-  }, [source, scan, sessionSignal, scanComplete]);
+  }, [source, scan, sessionSignal, verified]);
   const { mode, before, after, text } = options;
-  const selection = useMemo(() => {
+  const pages = useMemo(() => {
+    if (!count) return PageSelection.empty;
     if (mode === 'annotated') return annotatedSelection(verified?.pages ?? [], count, before, after);
-    return selectedPages(mode === 'current' ? String(current) : mode === 'all' ? 'all' : text, count);
+    return parsePages(mode === 'current' ? String(current) : mode === 'all' ? 'all' : (text ?? ''), count);
   }, [mode, before, after, text, current, count, verified]);
+  const selection = typeof pages === 'string' ? null : pages;
+  const rangeError = typeof pages === 'string' ? pages : '';
 
+  const extension = useRef<{ anchor: number; base: PageSelection; add: boolean } | null>(null);
   function change(patch: Partial<Options>) {
+    extension.current = null;
+    if (patch.mode || patch.format) setScanProgress('');
     cached.current = null;
     setExported(false);
     setNotice('');
-    setOptions((x) => ({ ...x, review: false, ...patch }));
+    setOptions((x) => ({
+      ...x,
+      review: x.review && patch.text === undefined && patch.mode === undefined,
+      ...patch,
+    }));
   }
+  function selectPage(page: number, anchor?: number) {
+    // Extending and shrinking a Shift selection should leave unrelated picks alone.
+    const base = selection ?? PageSelection.empty;
+    const gesture =
+      anchor && extension.current?.anchor === anchor
+        ? extension.current
+        : { anchor: anchor ?? page, base, add: !base.has(page) };
+    const next = gesture.base.setRange(page, gesture.anchor, gesture.add);
+    change({ mode: 'range', text: next.toText() });
+    if (anchor) extension.current = gesture;
+  }
+
   async function start() {
     if (!doc || running.current || (!whole && (!selection?.size || options.review))) return;
     const cancel = new AbortController();
@@ -151,7 +186,7 @@ export function useDocumentExport({
       if (!cached.current) {
         setNotice('Preparing export…');
         const prepared = await exportDocument(
-          library,
+          snapshot,
           doc,
           source?.book ?? null,
           options.format,
@@ -180,18 +215,24 @@ export function useDocumentExport({
       }
     }
   }
-  const available = useMemo(() => (doc ? library.files(doc.id) : []), [library, doc]);
   return {
-    doc,
+    doc: library.docs.get(documentID),
     source,
     options,
     current,
     change,
+    selectPage,
     count,
     whole,
     scan,
+    scanProgress,
     verified,
+    retryScan: () => {
+      setScanProgress('');
+      setMarked(null);
+    },
     selection,
+    rangeError,
     loading,
     loadError,
     notice,

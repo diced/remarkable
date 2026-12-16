@@ -1,6 +1,11 @@
 //! React to shared session changes and refresh only the active, visible window.
 use super::*;
 
+pub(super) struct LiveUpdates {
+    watching: bool,
+    _task: Task<()>,
+}
+
 impl Workspace {
     pub(super) fn session_changed(&mut self, w: &mut Window, cx: &mut Cx) {
         let st = self.session.read(cx);
@@ -126,30 +131,39 @@ impl Workspace {
 
     pub(super) fn update_live_updates(&mut self, w: &mut Window, cx: &mut Cx) {
         let state = self.session.read(cx);
-        if !w.is_window_active() || !w.is_visible() || !state.live_enabled() {
+        let Some(client) = state
+            .live_client()
+            .filter(|_| w.is_window_active() && w.is_visible())
+        else {
             self.live_updates = None;
             return;
-        }
-        if self.live_updates.is_some() {
+        };
+        // A failed manual refresh or an unconfirmed edit may leave a healthy
+        // event subscription idle forever. Retry until the head is verified.
+        let watching = state.verified_online();
+        if self
+            .live_updates
+            .as_ref()
+            .is_some_and(|live| live.watching == watching)
+        {
             return;
         }
+        let client = client.clone();
         let runtime = state.runtime.clone();
         let session = self.session.downgrade();
         let initial = self.session.update(cx, |s, cx| {
             s.refresh(true, cx);
             s.active_refresh()
         });
-        self.live_updates = Some(cx.spawn(async move |_, cx| {
+        let task = cx.spawn(async move |_, cx| {
             use tokio_util::task::AbortOnDropHandle;
             if let Some(mut running) = initial {
                 let _ = running.changed().await;
             }
             let mut retry = Duration::from_secs(2);
             loop {
-                let Ok(Some((client, ready))) = session.update(cx, |s, _| s.live_reader()) else {
-                    break;
-                };
-                let changed = ready
+                let client = client.clone();
+                let changed = watching
                     && matches!(
                         AbortOnDropHandle::new(
                             runtime.spawn(async move { client.wait_for_change().await })
@@ -179,6 +193,10 @@ impl Workspace {
                     retry = (retry * 2).min(Duration::from_secs(60));
                 }
             }
-        }));
+        });
+        self.live_updates = Some(LiveUpdates {
+            watching,
+            _task: task,
+        });
     }
 }

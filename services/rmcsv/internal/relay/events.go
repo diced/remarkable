@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"net/http"
-	"path/filepath"
 	"time"
 
 	"rmcsv/internal/wire"
@@ -45,11 +44,6 @@ func (s *Store) changedLocked(id, kind string) {
 	}
 }
 
-func (s *Store) queue(id string) ([]proposalEntry, error) {
-	dir := s.vaultDir(id)
-	return proposalIndex(filepath.Join(dir, "proposals"), filepath.Join(dir, "proposal-info"))
-}
-
 func (s *Store) desktopState(w http.ResponseWriter, id string) {
 	var state struct {
 		Cursor    string          `json:"cursor"`
@@ -63,7 +57,7 @@ func (s *Store) desktopState(w http.ResponseWriter, id string) {
 	head, err := s.latestLocked(id)
 	if err == nil {
 		state.Head = head
-		state.Proposals, err = s.queue(id)
+		state.Proposals, err = s.proposalIndexLocked(id, true)
 		state.Cursor = s.feedLocked(id).cursor
 	}
 	mu.Unlock()

@@ -67,14 +67,20 @@ impl InkSearch {
         self.active = Some((job, task));
     }
 
+    pub fn receive(&mut self, progress: Progress) -> bool {
+        let changed = !Arc::ptr_eq(&self.progress.hits, &progress.hits);
+        self.progress = progress;
+        changed
+    }
+
     pub fn busy(&self) -> bool {
         self.active.is_some() && !self.progress.done
     }
 
     pub fn suspend(&mut self) {
-        if self.busy() {
-            self.active = None;
-        }
+        // A finished worker still holds the book for follow-up queries.
+        // Keep its results, but release the worker while the search is hidden.
+        self.active = None;
     }
 }
 

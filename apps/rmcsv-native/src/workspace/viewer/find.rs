@@ -31,8 +31,9 @@ impl Find {
         let has_ink = doc.has_handwriting_candidates();
         let doc = Arc::downgrade(doc);
         let edits = cx.subscribe(&field, |s, field, _: &field::Edited, cx| {
-            if let Some(find) = s.find_mut() {
-                find.edit(field.read(cx).value());
+            if let Some(find) = s.find_mut()
+                && find.edit(field.read(cx).value())
+            {
                 s.search_page_ink(cx);
                 cx.notify();
             }
@@ -69,9 +70,11 @@ impl Find {
                     continue;
                 }
                 let data = index.as_ref().unwrap().clone();
-                let token = stop.clone();
+                let request = latest.clone();
                 let result = runtime
-                    .spawn_blocking(move || data.search(&query, &token))
+                    .spawn_blocking(move || {
+                        data.search(&query, || request.has_changed().unwrap_or(true))
+                    })
                     .await
                     .ok();
                 if latest.has_changed().unwrap_or(true) {
@@ -102,19 +105,21 @@ impl Find {
         }
     }
 
-    fn edit(&mut self, text: &str) {
-        let query = text.trim();
+    fn edit(&mut self, text: &str) -> bool {
+        // Keep the active result when capitalization or spacing changes.
+        let text = text.trim();
+        let query = (text.len() <= 1024).then(|| index::normalize(text).to_lowercase());
+        if self.message.is_none() && query.as_ref() == Some(&*self.query.borrow()) {
+            return false;
+        }
         self.pending = None;
         self.current = None;
         self.results = None;
         self.pages.clear();
         self.scroll = UniformListScrollHandle::new();
-        self.message = (query.len() > 1024).then_some("Use a shorter search");
-        self.query.send_replace(if self.message.is_some() {
-            String::new()
-        } else {
-            query.into()
-        });
+        self.message = query.is_none().then_some("Use a shorter search");
+        self.query.send_replace(query.unwrap_or_default());
+        true
     }
 
     fn merge(&mut self) {
@@ -122,10 +127,14 @@ impl Find {
         if let Some(results) = &self.results {
             self.pages.extend(results.hits.iter().map(|h| h.page));
         }
-        self.pages
-            .extend(self.ink.progress.hits.iter().map(|h| h.page));
-        self.pages.sort_unstable();
-        self.pages.dedup();
+        let ink = &self.ink.progress.hits;
+        let merge = !self.pages.is_empty() && !ink.is_empty();
+        self.pages.extend(ink.iter().map(|h| h.page));
+        // Each index is already in page order with one result per page.
+        if merge {
+            self.pages.sort_unstable();
+            self.pages.dedup();
+        }
     }
 
     pub(in crate::workspace) fn coverage_warning(&self) -> Option<&str> {
@@ -137,14 +146,17 @@ impl Find {
                     .unwrap_or("Some handwriting couldn’t be read."),
             );
         }
-        self.results.as_ref()?.warning.as_deref()
+        self.results
+            .as_ref()
+            .and_then(|r| r.warning.as_deref())
+            .or(self.message.filter(|_| !self.pages.is_empty()))
     }
 
     pub(in crate::workspace) fn matching_pages(&self) -> impl Iterator<Item = usize> {
         self.pages.iter().copied()
     }
 
-    fn busy(&self) -> bool {
+    pub(in crate::workspace) fn busy(&self) -> bool {
         self.ink.busy()
             || self.results.is_none() && self.message.is_none() && !self.query.borrow().is_empty()
     }
@@ -236,13 +248,17 @@ impl Workspace {
 
     fn find_finished(&mut self, results: Option<Results>, cx: &mut Cx) {
         let Some(find) = self.find_mut() else { return };
-        find.message = results.is_none().then_some("Couldn’t search this document");
+        find.message = results.is_none().then_some("Couldn’t search typed text");
         find.results = results;
         self.merge_matches(cx);
     }
 
     pub(in crate::workspace) fn search_page_ink(&mut self, cx: &mut Cx) {
-        if matches!(&self.overlay, Some(Overlay::QuickOpen(_))) {
+        if self.previews.hidden
+            || self.editing
+            || self.picker.is_some()
+            || matches!(&self.overlay, Some(Overlay::QuickOpen(_)))
+        {
             self.pause_page_ink();
             return;
         }
@@ -278,8 +294,11 @@ impl Workspace {
         if !find.include_ink || find.ink.progress.query != progress.query {
             return;
         }
-        find.ink.progress = progress;
-        self.merge_matches(cx);
+        if find.ink.receive(progress) || find.pending.is_some() {
+            self.merge_matches(cx);
+        } else {
+            cx.notify();
+        }
     }
 
     pub(in crate::workspace) fn discard_ink_results(&mut self) {

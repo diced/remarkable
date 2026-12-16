@@ -11,7 +11,6 @@ export interface Page {
   scene: string | null;
   template: string;
   sourcePage: number | null;
-  annotated: boolean;
 }
 
 function id(value: unknown): string {
@@ -64,7 +63,6 @@ export function documentPages(
       scene,
       sourcePage: background,
       template: typeof template === 'string' ? template : '',
-      annotated: scene !== null,
     };
   }
   const modern = isRecord(content.cPages) ? content.cPages.pages : undefined;

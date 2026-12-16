@@ -40,6 +40,15 @@ export function EditorActions({
   const [position, setPosition] = useState('');
   const fronts = groups.find((g) => g.id === front) ?? groups[0];
   const backs = groups.find((g) => g.id === back && g !== fronts) ?? groups.find((g) => g !== fronts);
+  const destination = Number(position);
+  const lastPosition = count - selectedCount + 1;
+  const movable = selectedCount > 0 && selectedCount < count;
+  const canMove = movable && Number.isInteger(destination) && destination >= 1 && destination <= lastPosition;
+  function move() {
+    if (!canMove) return;
+    onEdit({ type: 'move', index: destination - 1 });
+    setPosition('');
+  }
   function apply() {
     switch (tool) {
       case 'interleave':
@@ -100,35 +109,30 @@ export function EditorActions({
             <input
               type='number'
               min='1'
-              max={count - selectedCount + 1}
+              max={lastPosition}
+              disabled={!movable}
+              aria-invalid={movable && !!position && !canMove}
+              title={`Position from 1 to ${lastPosition}`}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault();
+                  move();
+                }
+              }}
               placeholder='#'
               value={position}
               aria-label='Destination page position'
               onChange={(e) => setPosition(e.target.value)}
             />
           </label>
-          <Button
-            variant='ghost'
-            size='sm'
-            type='button'
-            disabled={
-              !selectedCount ||
-              !Number.isInteger(Number(position)) ||
-              +position < 1 ||
-              +position > count - selectedCount + 1
-            }
-            onClick={() => {
-              onEdit({ type: 'move', index: Number(position) - 1 });
-              setPosition('');
-            }}
-          >
+          <Button variant='ghost' size='sm' type='button' disabled={!canMove} onClick={move}>
             Move
           </Button>
           <Button
             variant='ghost'
             size='sm'
             type='button'
-            disabled={!selectedCount || selectedCount === count}
+            disabled={!movable}
             onClick={() => onEdit({ type: 'keep' })}
           >
             Keep selected

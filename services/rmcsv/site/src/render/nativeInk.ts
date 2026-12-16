@@ -95,15 +95,16 @@ export async function nativeArtwork(
     if (chars > maxCharacters) throw Error('The native artwork exceeds the rendering limit.');
     return s;
   };
-  const center = doc.version === 6 ? width / 2 : 0;
+  const modern = doc.version === 6;
+  const center = modern ? width / 2 : 0;
   let left = 0,
     top = 0,
     right = width,
     bottom = height,
     deepest = 0;
+  const coordinate = (v: number) => Number.isFinite(v) && Math.abs(v) <= 131_072;
   function visible(x: number, y: number, radius = 0) {
-    if (![x, y].every((v) => Number.isFinite(v) && Math.abs(v) <= 131072))
-      throw Error('Invalid artwork position.');
+    if (!coordinate(x) || !coordinate(y)) throw Error('Invalid artwork position.');
     x += center;
     const r = sourcePage ? 0 : radius;
     if (x < 0) left = Math.min(left, x - r);
@@ -122,18 +123,23 @@ export async function nativeArtwork(
         points += item.points.length;
         if (points > maxPoints) throw Error('The native page contains too many points.');
         if (!item.points.length) continue;
+        const erasing = item.pen === 'eraser' || item.pen === 'eraser-area';
+        const widths: number[] | null = erasing ? null : [];
         for (const p of item.points) {
-          if (!Number.isFinite(p.x) || Math.abs(p.x) > 131_072 || !Number.isFinite(p.width))
+          if (!coordinate(p.x) || !coordinate(p.y) || !Number.isFinite(p.width))
             throw Error('Invalid native pen data.');
-          if (item.pen !== 'eraser' && item.pen !== 'eraser-area')
-            visible(p.x + anchorX, p.y + anchorY, penWidth(item, p, doc.version === 6) / 2);
+          if (widths) {
+            const width = penWidth(item, p, modern);
+            widths.push(width);
+            visible(p.x + anchorX, p.y + anchorY, width / 2);
+          }
         }
-        if (item.pen === 'eraser' || item.pen === 'eraser-area') {
+        if (!widths) {
           if (!result.length) continue;
           if (defs.length >= 180) throw Error('The native page contains too many erase regions.');
           const id = 'erase-' + defs.length;
           const path = item.points.map((p) => p.x + ',' + p.y).join(' ');
-          const thick = Math.max(1, item.points[0].width / (doc.version === 6 ? 4 : 1), item.thicknessScale);
+          const thick = Math.max(1, item.points[0].width / (modern ? 4 : 1), item.thicknessScale);
           const erase =
             item.pen === 'eraser-area'
               ? `<polygon fill="black" points="${path}"/>`
@@ -148,8 +154,6 @@ export async function nativeArtwork(
           enclosed++;
         } else {
           hasMarks = true;
-          const modern = doc.version === 6;
-          const widths = item.points.map((p) => penWidth(item, p, modern));
           const stroke = strokeSVG(item, widths);
           if (item.toolId === 15 && item.points.length > 1) {
             const mask = ballpointMask(item.points, widths, modern);
@@ -197,11 +201,7 @@ export async function nativeArtwork(
         }
         const { r, g, b } = item.colour;
         for (const rect of item.rectangles) {
-          if (
-            ![rect.x, rect.y, rect.width, rect.height].every(
-              (n) => Number.isFinite(n) && Math.abs(n) <= 131_072,
-            )
-          )
+          if (![rect.x, rect.y, rect.width, rect.height].every(coordinate))
             throw Error('Invalid highlight placement.');
           if (rect.width <= 0 || rect.height <= 0) continue;
           hasMarks = true;
@@ -232,10 +232,11 @@ export async function nativeArtwork(
     if (bottom > height) bottom += margin;
   } else {
     if (left < 0 || right > width) {
-      const side = Math.max(width, height);
-      // The tablet uses its landscape-width paper when a notebook item crosses a side edge.
-      left = (width - side) / 2;
-      right = (width + side) / 2;
+      // Extend to at least landscape width, keeping the paper centered even
+      // when an ink stroke or captured image extends beyond both orientations.
+      const extra = Math.max((height - width) / 2, -left, right - width);
+      left = -extra;
+      right = width + extra;
     }
     bottom = deepest > height + 47 ? bottom + 47 : height;
   }

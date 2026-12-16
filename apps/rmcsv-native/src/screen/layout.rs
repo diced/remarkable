@@ -148,7 +148,7 @@ impl ScreenWindow {
             .child(tool(
                 "fullscreen",
                 "Maximize",
-                "Full Screen",
+                "Full Screen (F)",
                 |_, window, _| window.toggle_fullscreen(),
             ));
         ui::title_bar(window, "Screen Share".into(), div(), actions, palette)

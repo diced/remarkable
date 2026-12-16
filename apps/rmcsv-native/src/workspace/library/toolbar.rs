@@ -6,12 +6,12 @@ fn activity(state: &Session) -> String {
     } else if let Some(lib) = state.library() {
         if lib.offline {
             "Offline".into()
+        } else if !lib.writable {
+            "Read only".into()
         } else if lib.issues.len() == 1 {
             "1 issue".into()
         } else if !lib.issues.is_empty() {
             format!("{} issues", lib.issues.len())
-        } else if !lib.writable {
-            "Read only".into()
         } else if lib.pending_count > 0 {
             format!("{} pending", lib.pending_count)
         } else {
@@ -82,10 +82,15 @@ impl Workspace {
         let virtual_folder = v.virtual_folder();
         let info = activity(state);
         let busy = state.status.is_some();
-        let show_import = !v.in_trash()
-            && state
-                .library()
-                .is_some_and(|lib| lib.writable && !lib.offline);
+        let retry = !busy && !state.verified_online();
+        let show_import = !v.in_trash() && state.verified_online();
+        let refresh = if retry {
+            format!("{info}. Retry sync")
+        } else if cfg!(windows) {
+            "Refresh library  Ctrl+R".into()
+        } else {
+            "Refresh library  ⌘R".into()
+        };
         let narrow_title = w.viewport_size().width
             < px(if cfg!(windows) && !w.is_fullscreen() {
                 850.
@@ -94,17 +99,23 @@ impl Workspace {
             });
         row()
             .gap(px(3.))
-            .when(!info.is_empty(), |r| {
+            .when(!retry && !info.is_empty(), |r| {
+                let hint = format!("{info}. Open settings");
                 r.child(
-                    label(info.clone(), p)
-                        .max_w(px(if narrow_title { 116. } else { 160. }))
-                        .truncate()
-                        .id("activity")
-                        .role(Role::Button)
-                        .aria_label(format!("{info}. Open settings"))
-                        .tooltip(move |_, cx| cx.new(|_| Tip(info.clone(), p)).into())
-                        .cursor_pointer()
-                        .on_click(cx.listener(|s, _, w, cx| s.settings(w, cx))),
+                    self.toolbar_button(
+                        label(info.clone(), p)
+                            .max_w(px(if narrow_title { 116. } else { 160. }))
+                            .truncate()
+                            .id("activity")
+                            .role(Role::Button)
+                            .aria_label(hint.clone())
+                            .tooltip(move |_, cx| cx.new(|_| Tip(hint.clone(), p)).into())
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(rgb(p.text))),
+                        true,
+                        cx,
+                        Self::settings,
+                    ),
                 )
             })
             .child(self.toolbar_button(
@@ -124,7 +135,9 @@ impl Workspace {
             ))
             .child(self.pdf_tools_button(cx))
             .child(self.toolbar_button(
-                glyph("sync", "Sync", "Refresh library", p),
+                glyph("sync", "Sync", refresh, p).when(retry, |b| {
+                    b.w_auto().px(px(6.)).gap(px(5.)).child(label(info, p))
+                }),
                 !busy,
                 cx,
                 |s, _, cx| s.refresh(cx),
@@ -156,13 +169,15 @@ impl Workspace {
                     .child(div().flex_1().min_w_0().child(self.search.clone()))
                     .when(!v.location.query.is_empty(), |r| {
                         r.child(
-                            glyph("clear-query", "X", "Clear search", p)
-                                .size(px(23.))
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    s.search.update(cx, |field, cx| field.set("", cx));
-                                    s.change_search(String::new(), cx);
-                                    w.focus(&s.search.focus_handle(cx), cx)
-                                })),
+                            focusable(
+                                glyph("clear-query", "X", "Clear search", p).size(px(23.)),
+                                p,
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                s.search.update(cx, |field, cx| field.set("", cx));
+                                s.change_search(String::new(), cx);
+                                w.focus(&s.search.focus_handle(cx), cx)
+                            })),
                         )
                     }),
             )

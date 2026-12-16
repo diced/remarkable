@@ -1,7 +1,6 @@
 package library
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -87,52 +86,14 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 		}
 	}
 	next := manifest{Version: 2, Epoch: o.Epoch, Entries: make([]entry, 0, len(entries))}
-	have := make(map[string]int64, len(entries))
 	for _, e := range entries {
 		next.Entries = append(next.Entries, e)
-		if !e.Dir {
-			have[e.Path] = e.Size
-		}
 	}
 	slices.SortFunc(next.Entries, func(a, b entry) int { return strings.Compare(a.Path, b.Path) })
 	if err = next.validate(); err != nil {
 		return err
 	}
-	uploads := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
-		return streamFileChunks(ctx, &o.Access, o.Key, e, io.Discard, chunks)
-	})
-	sharedBatch, err := nativeVerificationBatch(ctx, &uploads.objects, entries, changed)
-	if err != nil {
-		return err
-	}
-	if err = checkNativeDescriptors(have, func(names []string, content bool) ([]string, error) {
-		batch := sharedBatch
-		if batch == nil {
-			files := make([]entry, len(names))
-			for i, name := range names {
-				files[i] = entries[name]
-			}
-			var err error
-			if batch, err = uploads.objects.fetch(ctx, files); err != nil {
-				return nil, err
-			}
-		}
-		return descriptorTypes(names, content, func(name string, dst any) error {
-			e := entries[name]
-			if e.Size <= 0 || e.Size > 32<<20 {
-				return errors.New("missing or oversized native descriptor")
-			}
-			var raw bytes.Buffer
-			if err := streamFileChunks(ctx, &o.Access, o.Key, e, &raw, batch); err != nil {
-				return err
-			}
-			// This descriptor just passed the same chunk and file hash checks
-			// as a new upload. Do not download it a second time.
-			delete(changed, name)
-			defer clear(raw.Bytes())
-			return json.Unmarshal(raw.Bytes(), dst)
-		})
-	}); err != nil {
+	if err = verifyNativeFiles(ctx, o, entries, changed); err != nil {
 		if !errors.Is(err, errNoNativeDocuments) {
 			return err
 		}
@@ -153,19 +114,6 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			}
 		}
 	}
-	for name := range changed {
-		if sharedBatch != nil {
-			err = uploads.visit(entries[name], sharedBatch)
-		} else {
-			err = uploads.add(ctx, entries[name])
-		}
-		if err != nil {
-			return err
-		}
-	}
-	if err = uploads.flush(ctx); err != nil {
-		return err
-	}
 	// Stage the native CAS journal after every input has validated but before
 	// the first signed write. Invalid tablet requests cannot strand a journal.
 	if beforeCommit != nil {
@@ -173,32 +121,74 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 			return err
 		}
 	}
-	if previous.Epoch == o.Epoch && slices.EqualFunc(previous.Entries, next.Entries, func(a, b entry) bool {
-		return a.Path == b.Path && a.Dir == b.Dir && a.Hash == b.Hash && a.Size == b.Size && slices.Equal(a.Chunks, b.Chunks)
-	}) {
+	if next.sameFiles(previous) {
 		return nil
 	}
 	return storeManifest(ctx, o, state, &next, nil)
 }
 
-// Small libraries can verify the descriptors and a new stroke in one round
-// trip. Larger sets keep the normal streaming batches and memory bound.
-func nativeVerificationBatch(ctx context.Context, batches *objectBatches, entries map[string]entry, changed map[string]bool) (map[string][]byte, error) {
-	var files []entry
+// A batch may contain metadata, content and strokes. Queue metadata first
+// so the visitor knows which content files describe documents, even when the
+// last metadata and the first content share one request.
+func verifyNativeFiles(ctx context.Context, o *vault.Owner, entries map[string]entry, changed map[string]bool) error {
+	present := func(name string) bool { return entries[name].Size > 0 }
+	documents := make(map[string]bool)
+	batch := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
+		read := func(name string, dst any) error {
+			descriptor := entries[name]
+			if descriptor.Size <= 0 || descriptor.Size > 32<<20 {
+				return errors.New("missing or oversized native descriptor")
+			}
+			raw, err := readDescriptor(ctx, &o.Access, o.Key, descriptor, chunks)
+			if err != nil {
+				return err
+			}
+			defer clear(raw)
+			return json.Unmarshal(raw, dst)
+		}
+		switch {
+		case isMetadata(e.Path):
+			content, err := documentContent(e.Path, present, read)
+			if content != "" {
+				documents[content] = true
+			}
+			return err
+		case documents[e.Path]:
+			return checkContent(e.Path, present, read)
+		case changed[e.Path]:
+			return streamFileChunks(ctx, &o.Access, o.Key, e, io.Discard, chunks)
+		default:
+			return nil
+		}
+	})
 	for name, e := range entries {
-		if len(e.Chunks) != 1 || e.Size > wire.MaxBatchObjectBytes {
-			continue
+		if !e.Dir && isMetadata(name) {
+			if err := batch.add(ctx, e); err != nil {
+				return err
+			}
 		}
-		descriptor := !strings.Contains(name, "/") && (strings.HasSuffix(name, ".metadata") || strings.HasSuffix(name, ".content"))
-		if !descriptor && !changed[name] {
-			continue
-		}
-		if len(files) == wire.MaxBatchObjects {
-			return nil, nil
-		}
-		files = append(files, e)
 	}
-	return batches.fetch(ctx, files)
+	for name, e := range entries {
+		if e.Dir || isMetadata(name) {
+			continue
+		}
+		if !changed[name] {
+			stem, ok := strings.CutSuffix(name, ".content")
+			if !ok || strings.Contains(stem, "/") || !present(stem+".metadata") {
+				continue
+			}
+		}
+		if err := batch.add(ctx, e); err != nil {
+			return err
+		}
+	}
+	if err := batch.flush(ctx); err != nil {
+		return err
+	}
+	if len(documents) == 0 {
+		return errNoNativeDocuments
+	}
+	return nil
 }
 
 func nativeDocumentOf(name string) string {

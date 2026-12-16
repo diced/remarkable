@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type RefObject } from 'react';
 
 import { DocumentPanelHeader } from '@/components/DocumentPanelHeader';
 import { Button } from '@/components/ui/button';
@@ -19,6 +19,7 @@ type Props = {
   signal: AbortSignal;
   requireCurrent: () => Promise<void>;
   close: () => void;
+  leaveWarning: RefObject<string>;
   standard: () => void;
 };
 
@@ -31,10 +32,12 @@ export default function ToolsView({
   signal,
   requireCurrent,
   close,
+  leaveWarning,
   standard,
 }: Props) {
   const [source, setSource] = useState<{ session: ToolsSession; doc: Notebook } | null>(null);
   const [error, setError] = useState('');
+  const [attempt, retry] = useState(0);
   // The draft refers to immutable signed input. Keep it pinned until the editor closes.
   const [snapshot] = useState(library);
   useEffect(() => {
@@ -50,7 +53,7 @@ export default function ToolsView({
         if (!lifetime.aborted) setError(err instanceof Error ? err.message : 'Could not open PDF tools.');
       });
     return () => stop.abort();
-  }, [snapshot, id, signal, requireCurrent]);
+  }, [snapshot, id, signal, requireCurrent, attempt]);
   return (
     <section className='tools-view rd-export' aria-label='PDF tools'>
       <DocumentPanelHeader title='PDF tools' documentName={snapshot.docs.get(id)?.title} onBack={close}>
@@ -59,11 +62,27 @@ export default function ToolsView({
         </Button>
       </DocumentPanelHeader>
       {error ? (
-        <p className='tools-notice' role='alert'>
+        <div className='tools-notice flex items-center gap-2' role='alert'>
           {error}
-        </p>
+          <Button
+            type='button'
+            variant='outline'
+            onClick={() => {
+              setError('');
+              retry((n) => n + 1);
+            }}
+          >
+            Try again
+          </Button>
+        </div>
       ) : source ? (
-        <PDFTools {...source} current={page} initialFiles={files} startWithCollection={collection} />
+        <PDFTools
+          {...source}
+          leaveWarning={leaveWarning}
+          current={page || source.doc.book.initialPage + 1}
+          initialFiles={files}
+          startWithCollection={collection}
+        />
       ) : (
         <output className='tools-notice'>Opening pages…</output>
       )}

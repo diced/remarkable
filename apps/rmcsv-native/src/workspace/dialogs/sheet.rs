@@ -12,13 +12,8 @@ impl Workspace {
         let input = self.value.read(cx).value().trim();
         let jumping = request.op == Operation::Page;
         let count = self.reader.as_ref().map_or(0, |r| r.doc.pages.len());
-        let ready = request.ready()
-            && !stale
-            && match request.op {
-                Operation::Page => page_index(input, count).is_some(),
-                Operation::Rename | Operation::New => !input.is_empty(),
-                _ => true,
-            };
+        let ready =
+            request.ready(input) && !stale && (!jumping || page_index(input, count).is_some());
         let error = if stale {
             Some(EditRequest::FOLDER_CHANGED.to_string())
         } else if jumping && !input.is_empty() && !ready {

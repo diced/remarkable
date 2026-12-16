@@ -10,6 +10,8 @@ interface PendingScene {
 
 // Thumbnails, the reader and the exporter may ask for the same scene at once.
 export class SceneCache {
+  // Keep the answer for the life of this page even when its artwork is evicted.
+  private readonly marked = new WeakMap<Page, boolean>();
   private readonly ready = new Map<Page, NativeScene>();
   private readonly pending = new Map<Page, PendingScene>();
   private bytes = 0;
@@ -61,7 +63,12 @@ export class SceneCache {
     }
   }
 
+  hasMarks(page: Page) {
+    return this.marked.get(page);
+  }
+
   private remember(page: Page, scene: NativeScene) {
+    this.marked.set(page, scene.hasMarks);
     if (scene.blob.size > 16 << 20) return;
     this.ready.set(page, scene);
     this.bytes += scene.blob.size;

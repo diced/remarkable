@@ -338,7 +338,7 @@ impl Workspace {
                     .when(state.can_send, |s| {
                         s.child(control("Send to reMarkable", Clip::Send, true, p))
                     })
-                    .when(!state.connected, |s| {
+                    .when(state.can_reconnect, |s| {
                         s.child(control("Connect now", Clip::Reconnect, false, p))
                     }),
             )

@@ -1,5 +1,14 @@
-import { useEffect, useMemo, useReducer, useRef, useState, type DragEvent } from 'react';
-import { FilePlus2, Undo2 } from 'lucide-react';
+import {
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
+import { FilePlus2, Redo2, Undo2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 
@@ -7,7 +16,7 @@ import { exportMessages, useFileExport } from '../export/useFileExport';
 import { prefersFileSharing } from '../library/download';
 
 import { useEditorSources } from './useEditorSources';
-import { applyPageCommand, type PageCommand } from './pageCommands';
+import { annotatedDraft, applyPageCommand, cropPages, type PageCommand } from './pageCommands';
 import type { Notebook, ToolsSession } from './sources';
 import { assemblePDF } from './assemblePDF';
 import { EditorPageGrid } from './EditorPageGrid';
@@ -33,6 +42,7 @@ type Props = {
   current: number;
   initialFiles?: File[];
   startWithCollection?: boolean;
+  leaveWarning: RefObject<string>;
 };
 
 export default function PDFTools({
@@ -40,16 +50,16 @@ export default function PDFTools({
   doc,
   current,
   initialFiles,
+  leaveWarning,
   startWithCollection = false,
 }: Props) {
-  const [first] = useState(doc);
   const { exportFile, shareDialog } = useFileExport();
-  const [{ pages, selection, undo: last }, dispatch] = useReducer(
+  const [{ pages, selection, undo, redo }, dispatch] = useReducer(
     editDraft,
-    { doc: first, current, empty: startWithCollection },
+    { doc, current, empty: startWithCollection },
     initialDraft,
   );
-  const nextKey = useRef(first.pageCount + 1);
+  const nextKey = useRef(doc.pageCount + 1);
   const picked = selection.keys;
   function setSelection(selection: Selection) {
     dispatch({ type: 'select', selection });
@@ -57,7 +67,7 @@ export default function PDFTools({
   const [tool, setTool] = useState<Tool>('arrange');
   const [crop, setCrop] = useState<Crop>(defaultCrop);
   const [name, setName] = useState(
-    (startWithCollection ? 'Collected pages' : first.name.replace(/\.pdf$/i, '') + ' edited') + '.pdf',
+    (startWithCollection ? 'Collected pages' : doc.name.replace(/\.pdf$/i, '') + ' edited') + '.pdf',
   );
   const [status, setStatus] = useState(''),
     [error, setError] = useState('');
@@ -68,6 +78,20 @@ export default function PDFTools({
   }, [pages]);
   const [busy, setBusy] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [savedPages, setSavedPages] = useState(pages);
+  const unsaved = savedPages !== pages;
+  useEffect(() => {
+    if (!unsaved && !saving) return;
+    leaveWarning.current = saving
+      ? 'The PDF is still sending. Leave before it finishes?'
+      : 'Discard unsaved PDF edits?';
+    const warn = (event: BeforeUnloadEvent) => event.preventDefault();
+    window.addEventListener('beforeunload', warn);
+    return () => {
+      leaveWarning.current = '';
+      window.removeEventListener('beforeunload', warn);
+    };
+  }, [leaveWarning, unsaved, saving]);
   const running = useRef<AbortController | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   const [drop, setDrop] = useState(false);
@@ -75,9 +99,8 @@ export default function PDFTools({
     () => pages.findIndex((p) => p.key === selection.anchor),
     [pages, selection.anchor],
   );
-  // A draft can contain sheets collected from one notebook across several syncs.
   const { sources, previewQueue, pruneSources, addFiles, addCollection } = useEditorSources({
-    doc: first,
+    doc,
     session,
     pageCount: pages.length,
     allocateKey: () => nextKey.current++,
@@ -105,9 +128,16 @@ export default function PDFTools({
       setError('A PDF can contain up to 20,000 pages in this library.');
       return false;
     }
+    if (next.length === pages.length && next.every((p, i) => p === pages[i])) {
+      // Preserve Undo for unchanged margins and same-position moves.
+      setSelection(select);
+      setError('');
+      setStatus('No pages changed.');
+      return true;
+    }
     setRenderWarnings([]);
-    pruneSources(next, pages);
-    dispatch({ type: 'replace', pages: next, selection: select });
+    const retained = pruneSources(next, pages);
+    dispatch({ type: 'replace', pages: next, selection: select, retained });
     setStatus(message);
     setError('');
     return true;
@@ -154,41 +184,9 @@ export default function PDFTools({
     // Entry actions belong to the draft opened from the reader.
   }, []);
 
-  function choose(page: Page, extend = false) {
-    const keys = new Set(picked);
-    const include = !keys.has(page.key);
-    const toggle = (key: number) => {
-      if (include) keys.add(key);
-      else keys.delete(key);
-    };
-    if (extend && anchorIndex !== -1) {
-      const to = pages.indexOf(page);
-      for (let i = Math.min(anchorIndex, to); i <= Math.max(anchorIndex, to); i++) toggle(pages[i].key);
-    } else toggle(page.key);
-    setSelection({ keys, anchor: page.key });
-    setStatus('');
-    setError('');
-  }
   function selectAnnotated(before: boolean, after: boolean) {
     run(async (signal) => {
-      const keys = new Set<number>();
-      for (const group of groups) {
-        if (!('doc' in group.source)) continue;
-        const book = group.source.doc;
-        const marked: boolean[] = [];
-        setStatus('Finding annotations in ' + book.name);
-        for (let i = 0; i < book.pageCount; i++) {
-          signal.throwIfAborted();
-          marked[i] = book.pages[i].annotated && (await book.annotated(i, signal));
-        }
-        for (const p of group.pages) {
-          const i = p.page - 1;
-          if (!p.note && (marked[i] || (before && marked[i + 1]) || (after && marked[i - 1])))
-            keys.add(p.key);
-        }
-      }
-      signal.throwIfAborted();
-      const anchor = keys.values().next().value ?? 0;
+      const { keys, anchor } = await annotatedDraft(pages, groups, before, after, signal, setStatus);
       setSelection({ keys, anchor });
       reveal(anchor);
       setTool('arrange');
@@ -211,16 +209,12 @@ export default function PDFTools({
       return;
     }
     // Exporting directly from the crop preview uses the visible margins.
-    const output =
-      tool === 'crop' && picked.size
-        ? pages.map((p) => (picked.has(p.key) ? { ...p, crop: { ...crop } } : p))
-        : pages;
-    if (output !== pages) {
-      replace(output, selection);
-      setTool('arrange');
-    }
+    const output = tool === 'crop' && picked.size ? cropPages(pages, picked, crop) : pages;
+    if (output !== pages) replace(output, selection);
+    if (tool === 'crop') setTool('arrange');
     run(async (signal) => {
       await session.requireCurrent();
+      signal.throwIfAborted();
       let result = prepared.current;
       if (result?.pages !== output) {
         result = await assemblePDF(output, groups, session.library, setStatus, signal);
@@ -239,10 +233,12 @@ export default function PDFTools({
           signal,
         );
         signal.throwIfAborted();
+        setSavedPages(output);
         setStatus('PDF sent for sync.');
       } else {
         const outcome = await exportFile(blob, filename, signal, session.requireCurrent);
         signal.throwIfAborted();
+        if (outcome !== 'cancelled') setSavedPages(output);
         setStatus(exportMessages[outcome]);
       }
     });
@@ -260,6 +256,48 @@ export default function PDFTools({
       setError(error instanceof Error ? error.message : 'Could not edit the selected pages.');
     }
   }
+  function stepHistory(direction: 'undo' | 'redo') {
+    const next = direction === 'undo' ? undo[0] : redo[0];
+    if (!next || busy) return;
+    dispatch({ type: direction });
+    reveal(next.selection.anchor);
+    setTool('arrange');
+    setRenderWarnings([]);
+    setError('');
+    setStatus('');
+  }
+
+  function selectAll(all: boolean) {
+    setSelection({ keys: all ? new Set(pages.map((p) => p.key)) : new Set(), anchor: selection.anchor });
+  }
+
+  function keyboard(event: KeyboardEvent<HTMLDivElement>) {
+    const target = event.target;
+    if (
+      busy ||
+      event.defaultPrevented ||
+      event.altKey ||
+      event.nativeEvent.isComposing ||
+      !(target instanceof Element) ||
+      !event.currentTarget.contains(target) ||
+      target.closest('input, select, textarea')
+    )
+      return;
+    if (event.ctrlKey || event.metaKey) {
+      const key = event.key.toLowerCase();
+      if (key === 'z' || (key === 'y' && event.ctrlKey && !event.shiftKey)) {
+        event.preventDefault();
+        if (!event.repeat) stepHistory(key === 'y' || event.shiftKey ? 'redo' : 'undo');
+      } else if (key === 'a' && !event.shiftKey && target.closest('.pdf-page-scroll')) {
+        event.preventDefault();
+        selectAll(true);
+      }
+    } else if (event.key === 'Escape' && !event.shiftKey && tool !== 'arrange') {
+      event.preventDefault();
+      pickTool('arrange');
+    }
+  }
+
   function pickTool(tool: Tool) {
     setTool(tool);
     setError('');
@@ -274,6 +312,7 @@ export default function PDFTools({
   return (
     <div
       className='pdf-tools'
+      onKeyDown={keyboard}
       data-pdf-drop=''
       data-dragging={drop || undefined}
       onDragEnter={(e) => {
@@ -337,17 +376,20 @@ export default function PDFTools({
           className='ms-auto'
           aria-label='Undo last edit'
           title='Undo last edit'
-          disabled={!last}
-          onClick={() => {
-            const previous = last!;
-            pruneSources(previous.pages, []);
-            dispatch({ type: 'undo' });
-            reveal(previous.selection.anchor);
-            setError('');
-            setStatus('');
-          }}
+          disabled={!undo.length}
+          onClick={() => stepHistory('undo')}
         >
           <Undo2 aria-hidden='true' />
+        </Button>
+        <Button
+          variant='ghost'
+          size='icon'
+          aria-label='Redo edit'
+          title='Redo edit'
+          disabled={!redo.length}
+          onClick={() => stepHistory('redo')}
+        >
+          <Redo2 aria-hidden='true' />
         </Button>
       </fieldset>
       <EditorActions
@@ -360,9 +402,7 @@ export default function PDFTools({
         validCrop={validCrop}
         groups={groups}
         onEdit={applyEdit}
-        onSelectAll={(all) =>
-          setSelection({ keys: all ? new Set(pages.map((p) => p.key)) : new Set(), anchor: selection.anchor })
-        }
+        onSelectAll={selectAll}
         selectAnnotated={selectAnnotated}
       />
       <EditorPageGrid
@@ -374,7 +414,12 @@ export default function PDFTools({
         previewQueue={previewQueue}
         revealRequest={revealRequest}
         reveal={reveal}
-        choose={choose}
+        anchorIndex={anchorIndex}
+        onSelect={(next) => {
+          setSelection(next);
+          setStatus('');
+          setError('');
+        }}
         onReorder={replace}
       />
       <footer className='rd-export-footer'>

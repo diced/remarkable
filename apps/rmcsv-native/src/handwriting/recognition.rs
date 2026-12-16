@@ -108,8 +108,19 @@ pub(super) async fn scan(
     if !single && total > 0 {
         let _ = tx.send(Update::Count(0, total)).await;
     }
-    // Publish warm hits first, before any download or recognition.
+    // Search everything in memory before reading the first disk index.
+    // Loading a large book can evict several others from the shared cache.
+    let mut cold = Vec::new();
     for target in targets {
+        if let Some(book) = catalog.get(&target) {
+            if tx.send(Update::Book(target, book)).await.is_err() {
+                return;
+            }
+        } else {
+            cold.push(target);
+        }
+    }
+    for target in cold {
         match scanner.lookup(&catalog, &target).await {
             Ok(Lookup::Ready(book)) => {
                 if tx.send(Update::Book(target, book)).await.is_err() {
@@ -296,16 +307,11 @@ impl Scanner {
     }
 
     async fn cache(&self, target: &Target, record: &Record) -> bool {
-        let Ok(data) = postcard::to_allocvec(record) else {
+        let Ok(bytes) = postcard::to_extend(record, VERSION.to_vec()) else {
             return false;
         };
-        let mut bytes = Zeroizing::new(data);
-        if bytes.len() + VERSION.len() > Client::HANDWRITING_LIMIT {
-            return false;
-        }
-        bytes.splice(..0, VERSION.iter().copied());
         self.client
-            .save_handwriting(&target.id, std::mem::take(&mut *bytes), self.generation)
+            .save_handwriting(&target.id, bytes, self.generation)
             .await
     }
 

@@ -140,15 +140,21 @@ impl Workspace {
             .detach();
         cx.observe_in(&session, window, |s, _, w, cx| s.session_changed(w, cx))
             .detach();
-        cx.subscribe(&session, |s, _, event: &crate::clipboard::Changed, cx| {
-            let sidebar = s.signed_in && !s.library.hidden && s.reader.is_none() && !s.editing;
-            if matches!(s.overlay, Some(Overlay::Clipboard(_)))
-                || event.settings && matches!(s.overlay, Some(Overlay::Settings(_)))
-                || event.sidebar && sidebar
-            {
-                cx.notify();
-            }
-        })
+        cx.subscribe_in(
+            &session,
+            window,
+            |s, _, event: &crate::clipboard::Changed, _window, cx| {
+                #[cfg(windows)]
+                s.prepare_clipboard_prompt(_window, cx);
+                let sidebar = s.signed_in && !s.library.hidden && s.reader.is_none() && !s.editing;
+                if matches!(s.overlay, Some(Overlay::Clipboard(_)))
+                    || event.settings && matches!(s.overlay, Some(Overlay::Settings(_)))
+                    || event.sidebar && sidebar
+                {
+                    cx.notify();
+                }
+            },
+        )
         .detach();
         cx.subscribe(
             &session,
@@ -163,10 +169,8 @@ impl Workspace {
         )
         .detach();
         cx.subscribe(&session, |s, _, _: &crate::session::ClearingIndex, cx| {
-            if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay
-                && let Some(ink) = &mut picker.ink
-            {
-                ink.discard_index();
+            if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
+                picker.clear_index();
             }
             s.discard_ink_results();
             cx.notify();
@@ -188,15 +192,13 @@ impl Workspace {
                 s.search_page_ink(cx);
                 if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
                     let input = s.value.read(cx).value().to_owned();
-                    picker.sync_ink(&s.library, &s.session, &input, cx);
+                    picker.sync(&s.library, &s.session, &input, cx);
                 }
                 cx.notify();
             } else {
                 s.pause_page_ink();
-                if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay
-                    && let Some(ink) = &mut picker.ink
-                {
-                    ink.suspend();
+                if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
+                    picker.ink.suspend();
                 }
             }
             s.update_live_updates(w, cx);
@@ -213,11 +215,7 @@ impl Workspace {
                 request.edited(&s.library.index, s.value.read(cx).value());
             } else if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
                 let input = s.value.read(cx).value().to_owned();
-                if picker.ink.is_some() {
-                    picker.sync_ink(&s.library, &s.session, &input, cx);
-                } else {
-                    picker.search(&s.library, &input, &s.session.read(cx).prefs.recents);
-                }
+                picker.sync(&s.library, &s.session, &input, cx);
             }
             cx.notify();
         })
@@ -321,13 +319,23 @@ impl Workspace {
         title_bar(window, name, leading, trailing, self.palette)
     }
     fn dismiss(&mut self, w: &mut Window, cx: &mut Cx) {
+        #[cfg(windows)]
+        if matches!(self.overlay, Some(Overlay::Clipboard(_)))
+            && self
+                .session
+                .read(cx)
+                .clipboard
+                .state
+                .as_ref()
+                .is_some_and(|s| s.busy)
+        {
+            crate::clipboard::Action::Cancel.perform();
+        }
         let previous = match self.overlay.take() {
             Some(Overlay::Clipboard(panel) | Overlay::Settings(panel)) => panel.restore,
             Some(Overlay::QuickOpen(picker)) => {
                 self.value.update(cx, |f, cx| f.set("", cx));
-                if picker.ink.is_some() {
-                    self.search_page_ink(cx);
-                }
+                self.search_page_ink(cx);
                 picker.restore
             }
             _ => None,
@@ -420,19 +428,10 @@ impl Render for Workspace {
         } else {
             self.files_view(w, cx)
         };
-        if let Some(Overlay::QuickOpen(picker)) = &mut self.overlay {
-            if picker.ink.is_some() {
-                if w.is_visible() {
-                    let input = self.value.read(cx).value().to_owned();
-                    picker.sync_ink(&self.library, &self.session, &input, cx);
-                }
-            } else {
-                picker.refresh(
-                    &self.library,
-                    self.value.read(cx).value(),
-                    &self.session.read(cx).prefs.recents,
-                );
-            }
+        if let Some(Overlay::QuickOpen(picker)) = &mut self.overlay
+            && w.is_visible()
+        {
+            picker.refresh(&self.library, &self.session, cx);
         }
         if let Some(overlay) = &mut self.overlay {
             overlay.prepare_focus(self.session.read(cx), cx);

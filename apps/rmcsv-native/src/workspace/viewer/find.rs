@@ -242,7 +242,7 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn search_page_ink(&mut self, cx: &mut Cx) {
-        if matches!(&self.overlay, Some(Overlay::QuickOpen(picker)) if picker.ink.is_some()) {
+        if matches!(&self.overlay, Some(Overlay::QuickOpen(_))) {
             self.pause_page_ink();
             return;
         }

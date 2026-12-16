@@ -82,8 +82,11 @@ impl Workspace {
                 !v.location.query.trim().is_empty() && self.can_quick_open(),
                 |s| {
                     s.child(
-                        focusable(button("search-ink", "Find handwriting", false, p), p)
-                            .on_click(cx.listener(|s, _, w, cx| s.find_handwriting(w, cx))),
+                        focusable(
+                            button("search-ink", "Search all files and handwriting", false, p),
+                            p,
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| s.quick_open(w, cx))),
                     )
                 },
             )

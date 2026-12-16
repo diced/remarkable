@@ -21,6 +21,8 @@ pub(super) enum Overlay {
 #[derive(Default)]
 pub(super) struct PanelFocus {
     pub storage: bool,
+    #[cfg(windows)]
+    pub prompt_id: Option<u64>,
     pub restore: Option<FocusHandle>,
     pub scroll: ScrollHandle,
     pub rows: Vec<FocusHandle>,
@@ -295,6 +297,14 @@ impl Workspace {
         cx.notify();
     }
     pub(super) fn confirm(&mut self, w: &mut Window, cx: &mut Cx) {
+        #[cfg(windows)]
+        if let Some(Overlay::Clipboard(panel)) = &self.overlay
+            && let Some(id) = panel.prompt_id
+            && self.value.focus_handle(cx).is_focused(w)
+        {
+            self.answer_clipboard(id, w, cx);
+            return;
+        }
         let Some(Overlay::Operation(request)) = &mut self.overlay else {
             return;
         };

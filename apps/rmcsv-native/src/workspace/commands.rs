@@ -175,11 +175,6 @@ impl Workspace {
             }))
             .when(self.can_quick_open(), |root| {
                 root.on_action(cx.listener(|s, _: &crate::QuickOpen, w, cx| s.quick_open(w, cx)))
-                    .on_action(
-                        cx.listener(|s, _: &crate::FindHandwriting, w, cx| {
-                            s.find_handwriting(w, cx)
-                        }),
-                    )
             })
             .on_action(cx.listener(|s, _: &crate::Import, w, cx| s.import(w, cx)))
             .on_action(cx.listener(move |s, _: &crate::NewFolder, w, cx| {

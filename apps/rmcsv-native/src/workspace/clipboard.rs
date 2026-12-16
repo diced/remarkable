@@ -161,7 +161,44 @@ impl Workspace {
     pub(crate) fn show_clipboard(&mut self, w: &mut Window, cx: &mut Cx) {
         if !matches!(self.overlay, Some(Overlay::Clipboard(_))) {
             self.open_panel(Overlay::Clipboard, w, cx);
+            #[cfg(windows)]
+            self.prepare_clipboard_prompt(w, cx);
         }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn prepare_clipboard_prompt(&mut self, w: &mut Window, cx: &mut Cx) {
+        let Some(Overlay::Clipboard(panel)) = &mut self.overlay else {
+            return;
+        };
+        let prompt = self
+            .session
+            .read(cx)
+            .clipboard
+            .state
+            .as_ref()
+            .and_then(|s| s.prompt.clone());
+        let id = prompt.as_ref().map(|p| p.id);
+        if panel.prompt_id == id {
+            return;
+        }
+        panel.prompt_id = id;
+        if let Some(initial) = prompt.and_then(|p| p.initial.clone()) {
+            self.value.update(cx, |field, cx| {
+                field.placeholder("Tablet IP address or hostname", cx);
+                field.select_text(initial, cx);
+            });
+            w.focus(&self.value.focus_handle(cx), cx);
+        } else {
+            self.value.update(cx, |field, cx| field.set("", cx));
+            w.focus(&self.focus, cx);
+        }
+    }
+
+    #[cfg(windows)]
+    pub(super) fn answer_clipboard(&self, id: u64, w: &mut Window, cx: &mut Cx) {
+        crate::clipboard::answer(id, self.value.read(cx).value().to_owned());
+        w.focus(&self.focus, cx);
     }
 
     pub(super) fn clipboard_sheet(&self, panel: &PanelFocus, cx: &mut Cx) -> Div {
@@ -234,6 +271,25 @@ impl Workspace {
                     p,
                 )));
         };
+        #[cfg(windows)]
+        if let Some(prompt) = &state.prompt {
+            let id = prompt.id;
+            return sheet
+                .child(prompt.message.clone())
+                .when(prompt.initial.is_some(), |s| s.child(self.value.clone()))
+                .child(
+                    row()
+                        .gap(px(7.))
+                        .child(filler())
+                        .child(control("Cancel", Clip::Cancel, false, p))
+                        .child(
+                            focusable(button("clipboard-confirm", prompt.button, true, p), p)
+                                .on_click(
+                                    cx.listener(move |s, _, w, cx| s.answer_clipboard(id, w, cx)),
+                                ),
+                        ),
+                );
+        }
         if state.busy {
             return sheet.child(
                 row()

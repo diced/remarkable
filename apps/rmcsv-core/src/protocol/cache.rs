@@ -79,69 +79,18 @@ fn private_file(meta: &fs::Metadata) -> bool {
     meta.is_file() && private
 }
 
-#[cfg(any(windows, target_os = "macos"))]
+#[cfg(target_os = "macos")]
 enum ReaderOperation {
     Protect,
     Unprotect,
 }
 
 #[cfg(windows)]
-fn reader_credential(operation: ReaderOperation, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
-    use std::ptr::{null, null_mut};
-    use windows_sys::Win32::{
-        Foundation::LocalFree,
-        Security::Cryptography::{
-            CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
-        },
-    };
-    use zeroize::Zeroize;
+use crate::dpapi::Operation as ReaderOperation;
 
-    let input = CRYPT_INTEGER_BLOB {
-        cbData: data.len().try_into()?,
-        pbData: data.as_ptr().cast_mut(),
-    };
-    let mut output = CRYPT_INTEGER_BLOB::default();
-    // SAFETY: DPAPI borrows input for this synchronous call. Use the
-    // signed-in Windows user and never request a credential prompt.
-    let ok = unsafe {
-        match operation {
-            ReaderOperation::Protect => CryptProtectData(
-                &input,
-                null(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            ),
-            ReaderOperation::Unprotect => CryptUnprotectData(
-                &input,
-                null_mut(),
-                null(),
-                null(),
-                null(),
-                CRYPTPROTECT_UI_FORBIDDEN,
-                &mut output,
-            ),
-        }
-    };
-    if ok == 0 {
-        return Err(std::io::Error::last_os_error())
-            .context("Could not access the saved reader for this Windows account.");
-    }
-    ensure!(
-        !output.pbData.is_null(),
-        "Windows returned an empty reader."
-    );
-    // SAFETY: DPAPI allocated this buffer and reported its byte length.
-    // Clear both copies of sensitive data, including the OS allocation.
-    unsafe {
-        let bytes = std::slice::from_raw_parts_mut(output.pbData, output.cbData as usize);
-        let result = Zeroizing::new(bytes.to_vec());
-        bytes.zeroize();
-        LocalFree(output.pbData.cast());
-        Ok(result)
-    }
+#[cfg(windows)]
+fn reader_credential(operation: ReaderOperation, data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+    crate::dpapi::credential(operation, data, None)
 }
 
 #[cfg(target_os = "macos")]

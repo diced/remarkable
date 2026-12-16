@@ -13,7 +13,7 @@ Update the rmcsv server first. This desktop release uses the new library state e
 | Platform | Requirements |
 | --- | --- |
 | Mac | Apple Silicon, macOS 14 or later |
-| Windows | Extract the x64 or ARM64 archive and open `rmcsv.exe`. For Clipboard and the tray, keep `rmcsv-clipboard.exe` beside it and install the matching [.NET 10 Desktop Runtime](https://dotnet.microsoft.com/en-us/download/dotnet/10.0). |
+| Windows | Extract the x64 or ARM64 archive and open `rmcsv.exe`. Clipboard and the system tray are built in. |
 
 ## Library and reader
 
@@ -23,11 +23,10 @@ On Windows use **Ctrl** for **⌘**, Alt+Left/Right for history, Alt+Up for the 
 
 | Task | How |
 | --- | --- |
-| Quick Open | **⌘K** searches handwriting by default. Switch to **Files** for names and recent items. In Files, Return opens, Shift+Return shows the location and ⌘Return opens a file in another window. |
+| Quick Open | **⌘K** or **⌘⇧F** searches file names, folders and handwritten pages together. Exact titles come first. Return opens a file or jumps to a matched page. Shift+Return reveals a file and ⌘Return opens it in another window. |
 | Browse | **⌘1–5** open My files, Recents, Favorites, Trash or Available Offline. ⌘↑ goes up a folder. ⌘N opens a window. |
 | Select | Space previews a file. Return opens it. Right-click or Shift+F10 opens actions. |
 | Find | **⌘F** searches names in the library. In a document it finds typed notes, PDF text and handwritten annotations. Return and Shift+Return step through matching pages. |
-| Find handwriting | **⌘⇧F** opens handwriting search with your current search text. Select a result to open its page. |
 | Sort | Click **Name** or **Modified** again to reverse direction. The clock restores opening order in Recents. |
 | Import | Drop PDFs, EPUBs or .rmdoc files onto the library or press **⌘O**. The limit is 64 MiB per file. Pending changes wait for tablet sync. |
 | Read | Pinch to zoom. Click the zoom label for Fit or Width. Arrow keys turn pages and Page Up or Page Down scrolls long sheets. **⌘G** jumps to a page. **⌘[** and **⌘]** retrace jumps. |
@@ -80,11 +79,11 @@ The app never saves your password. The Mac Secure Enclave or Windows DPAPI prote
 
 ## Build locally
 
-Use Rust via rustup and Go 1.26 or later. Run the command from this directory.
+Install Rust via rustup. Run the command from this directory.
 
 | Platform | Toolchain | Command | Output |
 | --- | --- | --- | --- |
-| Mac | Xcode Command Line Tools | `sh scripts/build-macos.sh` | `build/rmcsv.app` |
-| Windows | Visual Studio C++ Build Tools, Windows SDK and .NET 10 SDK | `./scripts/build-windows.ps1` | `build/win-x64` or `build/win-arm64` |
+| Mac | Xcode Command Line Tools and Go 1.26+ | `sh scripts/build-macos.sh` | `build/rmcsv.app` |
+| Windows | Visual Studio C++ Build Tools and Windows SDK | `./scripts/build-windows.ps1` | `build/win-x64` or `build/win-arm64` |
 
 Xcode 26 or newer builds the adaptive Mac icon. Command Line Tools alone produce a static icon. For local signing, set `~/.config/rmcsv/signing-identity` or `RMCSV_SIGN_IDENTITY`. CI and unconfigured builds use ad-hoc signing.

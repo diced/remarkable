@@ -1,38 +1,43 @@
-mod handwritten;
+mod view;
 use super::*;
 
-const INK_HINT: &str = "Search notebooks and PDFs…";
-const INK_ROWS: usize = 5;
-const INK_HEIGHT: f32 = 52.;
-const VISIBLE_ROWS: usize = 8;
+const VISIBLE_ROWS: usize = 6;
 const LIMIT: usize = 100;
-const HEIGHT: f32 = 33.;
 
-fn result_footer(p: Palette) -> Div {
-    row()
-        .mt(px(4.))
-        .min_h(px(24.))
-        .line_height(px(16.))
-        .border_t_1()
-        .border_color(rgb(p.line))
-        .pt(px(5.))
-        .px(px(7.))
-        .gap(px(12.))
+#[derive(Clone)]
+struct Destination {
+    id: Arc<str>,
+    page: Option<Arc<handwriting::Hit>>,
 }
 
-fn search_hint() -> Div {
-    row().min_h(px(20.)).px(px(7.)).gap(px(8.))
+impl Destination {
+    fn file(doc: &Document) -> Self {
+        Self {
+            id: doc.id.as_str().into(),
+            page: None,
+        }
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        self.id == other.id
+            && match (&self.page, &other.page) {
+                (None, None) => true,
+                (Some(a), Some(b)) => a.page == b.page && a.revision == b.revision,
+                _ => false,
+            }
+    }
 }
 
 #[derive(Default)]
 pub(in crate::workspace) struct QuickOpen {
     pub restore: Option<FocusHandle>,
-    pub(in crate::workspace) ink: Option<InkSearch>,
-    pending_rows: usize,
+    pub(in crate::workspace) ink: InkSearch,
     docs: Arc<[Document]>,
     cursor: Option<usize>,
     scroll: UniformListScrollHandle,
-    hits: Vec<usize>,
+    rows: Vec<Destination>,
+    files: Vec<Destination>,
+    strong: usize,
     query: String,
     candidates: Vec<usize>,
     too_long: bool,
@@ -69,9 +74,9 @@ impl QuickOpen {
     // Keep the full set of candidates in natural name order. The visible
     // results are capped, but a more specific query can surface any candidate.
     fn rank(&mut self, v: &LibraryView, input: &str, narrowed: bool) {
-        let terms: Vec<_> = input.split_whitespace().take(33).collect();
-        self.too_long = terms.len() > 32 || input.len() > 1024;
-        self.hits.clear();
+        self.files.clear();
+        self.strong = 0;
+        self.too_long = input.len() > 1024 || input.split_whitespace().nth(32).is_some();
         if self.too_long {
             self.candidates.clear();
             return;
@@ -79,73 +84,199 @@ impl QuickOpen {
         if !narrowed {
             self.candidates.clone_from(&v.index.by_name);
         }
-        let mut buckets: [Vec<usize>; 4] = Default::default();
+        let lowercase = input.to_lowercase();
+        let input = lowercase.as_str();
+        let terms: Vec<_> = input.split_whitespace().collect();
+        let mut buckets: [Vec<usize>; 6] = Default::default();
         self.candidates.retain(|&i| {
             let doc = &v.docs[i];
             if !available(doc) {
                 return false;
             }
             let label = &v.index.labels[i];
-            let rank = match label.find(input) {
-                Some(0)
-                    if doc.title.eq_ignore_ascii_case(input)
-                        || (!doc.title.is_ascii() && doc.title.to_lowercase() == input) =>
-                {
-                    0
-                }
-                Some(0) => 1,
-                Some(_) => 2,
-                None if terms.len() > 1 && terms.iter().all(|term| label.contains(term)) => 3,
-                _ => return false,
+            if !terms.iter().all(|term| label.contains(term)) {
+                return false;
+            }
+            // The cached label starts with the title, followed by the folder path.
+            let title_len = if doc.title.is_ascii() {
+                doc.title.len()
+            } else {
+                doc.title.to_lowercase().len()
+            };
+            let title = &label[..title_len];
+            let rank = match title.find(input) {
+                Some(0) if title.len() == input.len() => usize::from(doc.kind == "folder"),
+                Some(0) => 2,
+                Some(pos) if title[..pos].ends_with(|c: char| !c.is_alphanumeric()) => 3,
+                Some(_) => 4,
+                None if terms.iter().all(|term| title.contains(term)) => 4,
+                None => 5,
             };
             if buckets[rank].len() < LIMIT {
                 buckets[rank].push(i);
             }
             true
         });
-        self.hits.extend(buckets.into_iter().flatten().take(LIMIT));
+        self.strong = buckets[..4].iter().map(Vec::len).sum::<usize>().min(LIMIT);
+        self.files.extend(
+            buckets
+                .into_iter()
+                .flatten()
+                .take(LIMIT)
+                .map(|i| Destination::file(&v.docs[i])),
+        );
     }
 
-    pub fn search(&mut self, v: &LibraryView, input: &str, recent: &[String]) {
-        let query = input.trim().to_lowercase();
-        if query.is_empty() {
-            self.hits = suggestions(v, recent);
-            self.too_long = false;
-            self.candidates.clear();
-        } else {
-            let narrowed = Arc::ptr_eq(&self.docs, &v.docs)
-                && !self.too_long
-                && !self.query.is_empty()
-                && query.starts_with(&self.query);
-            self.rank(v, &query, narrowed);
-        }
-        self.docs = v.docs.clone();
-        self.query = query;
-        self.cursor = (!self.hits.is_empty()).then_some(0);
-        if self.cursor.is_some() {
-            self.scroll.scroll_to_item(0, ScrollStrategy::Top);
+    // Reuse the selected destination even when asynchronous matches move the row.
+    fn merge(&mut self, selected: Option<Destination>) {
+        let (names, other) = self.files.split_at(self.strong);
+        let pages = |possible| {
+            self.ink
+                .progress
+                .hits
+                .iter()
+                .filter(move |hit| hit.approximate == possible)
+                .map(|hit| Destination {
+                    id: hit.book.clone(),
+                    page: Some(hit.clone()),
+                })
+        };
+        self.rows.clear();
+        self.rows.extend(names.iter().cloned());
+        self.rows.extend(pages(false));
+        self.rows.extend(other.iter().cloned());
+        self.rows.extend(pages(true));
+        let row = match selected {
+            Some(target) => self.rows.iter().position(|entry| entry.same(&target)),
+            None => (!self.rows.is_empty()).then_some(0),
+        };
+        if row != self.cursor {
+            self.select(row);
         }
     }
 
-    pub fn refresh(&mut self, v: &LibraryView, input: &str, recent: &[String]) {
-        if Arc::ptr_eq(&self.docs, &v.docs) {
+    fn selection(&self) -> Option<&Destination> {
+        self.rows.get(self.cursor?)
+    }
+
+    fn document(&self, target: &Destination) -> Option<&Document> {
+        let index = self
+            .docs
+            .binary_search_by(|d| d.id.as_str().cmp(&target.id))
+            .ok()?;
+        self.docs.get(index)
+    }
+
+    fn selected_file(&self) -> Option<&Document> {
+        self.selection()
+            .filter(|t| t.page.is_none())
+            .and_then(|t| self.document(t))
+    }
+
+    fn select(&mut self, row: Option<usize>) {
+        self.cursor = row;
+        if let Some(i) = row {
+            self.scroll.scroll_to_item(i, ScrollStrategy::Nearest);
+        }
+    }
+
+    pub(in crate::workspace) fn clear_index(&mut self) {
+        let selected = self.selection().cloned();
+        self.ink.discard_index();
+        self.merge(selected);
+    }
+}
+
+fn targets(docs: &[Document]) -> impl Iterator<Item = (&str, u64)> {
+    docs.iter()
+        .filter(|doc| handwriting::searchable(doc))
+        .map(|doc| (doc.id.as_str(), doc.content_revision))
+}
+
+impl QuickOpen {
+    pub(in crate::workspace) fn sync(
+        &mut self,
+        v: &LibraryView,
+        session: &Entity<Session>,
+        input: &str,
+        cx: &mut Cx,
+    ) {
+        let input = input.trim();
+        let refresh = !Arc::ptr_eq(&self.docs, &v.docs);
+        let changed = input != self.query;
+        let resume =
+            !self.ink.busy() && !self.ink.progress.done && !input.is_empty() && !self.too_long;
+        if !refresh && !changed && !resume {
             return;
         }
-        let selected = self.selected().map(|doc| doc.id.clone());
-        self.search(v, input, recent);
-        // Don't silently open a different result if sync removed the selection.
-        self.cursor = selected.and_then(|id| self.hits.iter().position(|&i| v.docs[i].id == id));
-        if let Some(row) = self.cursor {
-            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        let selected = if changed {
+            None
+        } else {
+            self.selection().cloned()
+        };
+        if refresh || changed {
+            if refresh && !targets(&self.docs).eq(targets(&v.docs)) {
+                self.ink = InkSearch::default();
+            }
+            if input.is_empty() {
+                self.files = suggestions(v, &session.read(cx).prefs.recents)
+                    .into_iter()
+                    .map(|i| Destination::file(&v.docs[i]))
+                    .collect();
+                self.strong = self.files.len();
+                self.too_long = false;
+                self.candidates.clear();
+            } else {
+                let narrowed = !refresh
+                    && !self.too_long
+                    && !self.query.is_empty()
+                    && input.starts_with(&self.query)
+                    && self.query.is_ascii();
+                self.rank(v, input, narrowed);
+            }
+            self.docs = v.docs.clone();
+            self.query = input.to_string();
+            if changed {
+                self.scroll = UniformListScrollHandle::new();
+            }
+        }
+        self.update_ink(v, session, cx);
+        self.merge(selected);
+    }
+
+    pub(in crate::workspace) fn refresh(
+        &mut self,
+        v: &LibraryView,
+        session: &Entity<Session>,
+        cx: &mut Cx,
+    ) {
+        if !Arc::ptr_eq(&self.docs, &v.docs) {
+            self.sync(v, session, &self.query.clone(), cx);
         }
     }
 
-    fn selected(&self) -> Option<&Document> {
-        self.hit(self.cursor?)
-    }
-
-    fn hit(&self, row: usize) -> Option<&Document> {
-        self.docs.get(*self.hits.get(row)?)
+    fn update_ink(&mut self, v: &LibraryView, session: &Entity<Session>, cx: &mut Cx) {
+        self.ink.update(
+            if self.too_long { "" } else { &self.query },
+            session,
+            || {
+                let books = v
+                    .index
+                    .by_name
+                    .iter()
+                    .map(|&i| &v.docs[i])
+                    .filter(|doc| handwriting::searchable(doc))
+                    .map(|doc| handwriting::Target {
+                        id: doc.id.as_str().into(),
+                        revision: doc.content_revision,
+                        open: None,
+                    })
+                    .collect();
+                handwriting::Scope::Library(books)
+            },
+            Workspace::handwriting_results,
+            cx,
+        );
     }
 }
 
@@ -161,22 +292,26 @@ impl Workspace {
     }
 
     pub(in crate::workspace) fn quick_open(&mut self, w: &mut Window, cx: &mut Cx) {
-        self.open_ink_search(String::new(), w, cx);
-    }
-
-    fn open_ink_search(&mut self, query: String, w: &mut Window, cx: &mut Cx) {
         if !self.can_quick_open() {
             return;
         }
+        let query = if let Some(r) = &self.reader {
+            r.find
+                .as_ref()
+                .map(|find| find.field.read(cx).value())
+                .unwrap_or("")
+        } else {
+            self.search.read(cx).value()
+        }
+        .to_owned();
         let mut picker = QuickOpen {
             restore: w.focused(cx),
-            ink: Some(InkSearch::default()),
             ..Default::default()
         };
         self.pause_page_ink();
-        picker.sync_ink(&self.library, &self.session, &query, cx);
+        picker.sync(&self.library, &self.session, &query, cx);
         self.value.update(cx, |field, cx| {
-            field.placeholder(INK_HINT, cx);
+            field.placeholder("Search files, folders and handwriting…", cx);
             field.select_text(query, cx);
         });
         self.overlay = Some(Overlay::QuickOpen(Box::new(picker)));
@@ -184,7 +319,14 @@ impl Workspace {
         cx.notify();
     }
 
-    fn open_match(&mut self, id: &str, modifiers: Modifiers, w: &mut Window, cx: &mut Cx) {
+    fn open_match(
+        &mut self,
+        target: &Destination,
+        modifiers: Modifiers,
+        w: &mut Window,
+        cx: &mut Cx,
+    ) {
+        let id = target.id.as_ref();
         let Some(doc) = self
             .session
             .read(cx)
@@ -195,6 +337,18 @@ impl Workspace {
             self.dismiss(w, cx);
             return;
         };
+        if let Some(page) = &target.page {
+            let current = handwriting::searchable(doc) && doc.content_revision == page.revision;
+            self.dismiss(w, cx);
+            if current {
+                w.focus(&self.focus, cx);
+                self.open_handwriting(page.clone(), cx);
+            } else {
+                self.error =
+                    Some("The document changed. Search again for the current page.".into());
+            }
+            return;
+        }
         let folder = doc.kind == "folder";
         self.dismiss(w, cx);
         if !self.can_quick_open() {
@@ -233,37 +387,14 @@ impl Workspace {
         }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
-        let count = picker
-            .ink
-            .as_ref()
-            .map_or_else(|| picker.hits.len(), |ink| ink.progress.hits.len());
         if key == "enter" && !m.alt {
-            if let Some(ink) = &picker.ink {
-                if let Some(hit) = picker
-                    .cursor
-                    .and_then(|i| ink.progress.hits.get(i))
-                    .cloned()
-                {
-                    self.open_ink_result(&hit, w, cx);
-                }
-            } else if let Some(doc) = picker.selected() {
-                let id = doc.id.clone();
-                self.open_match(&id, m, w, cx);
+            if let Some(target) = picker.selection().cloned() {
+                self.open_match(&target, m, w, cx);
             }
         } else if !m.modified()
-            && let Some(next) = list_target(
-                key,
-                picker.cursor,
-                count,
-                if picker.ink.is_some() {
-                    INK_ROWS
-                } else {
-                    VISIBLE_ROWS
-                },
-            )
+            && let Some(next) = list_target(key, picker.cursor, picker.rows.len(), VISIBLE_ROWS)
         {
-            picker.cursor = Some(next);
-            picker.scroll.scroll_to_item(next, ScrollStrategy::Nearest);
+            picker.select(Some(next));
             cx.notify();
         } else {
             return false;
@@ -272,132 +403,19 @@ impl Workspace {
         true
     }
 
-    pub(in crate::workspace) fn quick_open_view(&self, picker: &QuickOpen, cx: &mut Cx) -> Div {
-        let p = self.palette;
-        let count = picker.hits.len();
-        let mut scope = segmented(p);
-        for (title, handwriting) in [("Handwriting", true), ("Files", false)] {
-            let active = picker.ink.is_some() == handwriting;
-            scope = scope.child(segment(title, title, active, p).on_click(cx.listener(
-                move |s, _, w, cx| {
-                    s.set_search_scope(handwriting, w, cx);
-                },
-            )));
-        }
-        let body = column().w(px(484.)).gap(px(8.)).child(
-            row()
-                .gap(px(8.))
-                .child(div().flex_1().min_w_0().child(self.value.clone()))
-                .child(scope),
-        );
-        if let Some(ink) = &picker.ink {
-            return body.child(self.ink_results(picker, &ink.progress, cx));
-        }
-        if count == 0 {
-            let message = if picker.too_long {
-                "Try a shorter file or folder name"
-            } else if picker.query.is_empty() {
-                "No files or folders yet"
-            } else {
-                "No matching files or folders"
-            };
-            return body.child(search_hint().child(label(message, p)));
-        }
-        let list = uniform_list(
-            "quick-open-list",
-            count,
-            cx.processor(move |s, range: std::ops::Range<usize>, _, cx| {
-                let Some(Overlay::QuickOpen(picker)) = &s.overlay else {
-                    return Vec::new();
-                };
-                range
-                    .filter_map(|i| s.quick_open_row(picker, i, cx))
-                    .collect()
-            }),
-        );
-        let reveal = if cfg!(windows) {
-            "Shift+Enter   Show in folder"
-        } else {
-            "⇧↩   Show in folder"
+    fn handwriting_results(&mut self, progress: handwriting::Progress, cx: &mut Cx) {
+        let Some(Overlay::QuickOpen(picker)) = &mut self.overlay else {
+            return;
         };
-        let other = if cfg!(windows) {
-            "Ctrl+Enter   New window"
-        } else {
-            "⌘↩   New window"
-        };
-        let total = picker.candidates.len();
-        let summary = match count {
-            _ if picker.query.is_empty() => "Suggested".into(),
-            _ if total > LIMIT => format!("First {LIMIT} of {total}"),
-            1 => "1 result".into(),
-            _ => format!("{count} results"),
-        };
-        let footer = result_footer(p)
-            .child(label(summary, p))
-            .child(filler())
-            .when_some(picker.selected(), |r, doc| {
-                r.child(label(reveal, p))
-                    .when(doc.kind != "folder", |r| r.child(label(other, p)))
-            });
-        body.child(
-            column()
-                .child(
-                    scroll_list("quick-results", list, &picker.scroll, p)
-                        .h(px(count.min(VISIBLE_ROWS) as f32 * HEIGHT)),
-                )
-                .child(footer),
-        )
-    }
-
-    fn quick_open_row(&self, picker: &QuickOpen, i: usize, cx: &Cx) -> Option<Stateful<Div>> {
-        let p = self.palette;
-        let doc = picker.hit(i)?;
-        let (shape, kind) = file_row::kind(doc);
-        let active = Some(i) == picker.cursor;
-        let name = path(doc);
-        let id = doc.id.clone();
-        Some(
-            row()
-                .id(SharedString::from(format!("jump-{id}")))
-                .role(Role::ListBoxOption)
-                .aria_label(format!("{kind} {name}"))
-                .aria_selected(active)
-                .aria_position_in_set(i + 1)
-                .aria_size_of_set(picker.hits.len())
-                .h(px(HEIGHT))
-                .px(px(8.))
-                .pr(px(14.))
-                .w_full()
-                .gap(px(8.))
-                .rounded(px(5.))
-                .cursor_pointer()
-                .when(active, |r| r.bg(rgb(p.selection)))
-                .when(!active, |r| r.hover(move |r| r.bg(rgb(p.hover))))
-                .child(icon(
-                    shape,
-                    16.,
-                    if active || doc.kind == "folder" {
-                        p.accent
-                    } else {
-                        p.muted
-                    },
-                ))
-                .child(div().min_w_0().flex_1().truncate().child(doc.title.clone()))
-                .when(!doc.folder.is_empty(), |r| {
-                    r.child(
-                        label(doc.folder.replace('/', " / "), p)
-                            .truncate()
-                            .max_w(px(178.)),
-                    )
-                })
-                .tooltip(move |_, cx| cx.new(|_| Tip(name.clone(), p)).into())
-                .on_click(cx.listener(move |s, e: &ClickEvent, w, cx| {
-                    if let Some(Overlay::QuickOpen(picker)) = &s.overlay
-                        && picker.hit(i).is_some_and(|doc| doc.id == id)
-                    {
-                        s.open_match(&id, e.modifiers(), w, cx);
-                    }
-                })),
-        )
+        if progress.query != picker.ink.progress.query {
+            return;
+        }
+        let selected = picker.selection().cloned();
+        let new_hits = picker.ink.progress.hits.len() != progress.hits.len();
+        picker.ink.progress = progress;
+        if new_hits {
+            picker.merge(selected);
+        }
+        cx.notify();
     }
 }

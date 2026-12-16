@@ -24,8 +24,7 @@ impl Workspace {
             Some(Overlay::Clipboard(panel) | Overlay::Settings(panel)) => panel.restore.clone(),
             None => w.focused(cx),
         };
-        let resume_find =
-            matches!(&self.overlay, Some(Overlay::QuickOpen(picker)) if picker.ink.is_some());
+        let resume_find = matches!(&self.overlay, Some(Overlay::QuickOpen(_)));
         self.overlay = Some(panel(PanelFocus {
             restore,
             ..Default::default()

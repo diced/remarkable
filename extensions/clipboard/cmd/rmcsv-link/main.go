@@ -1,4 +1,4 @@
-// rmcsv-link is the bundled transport for the rmcsv desktop app. Its
+// rmcsv-link is the bundled transport for the rmcsv Mac app. Its
 // standard streams carry control messages during enrollment or raw clipboard
 // frames during sync. Never print input, frames, or identity material.
 package main

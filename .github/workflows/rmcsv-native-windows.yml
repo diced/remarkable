@@ -6,17 +6,11 @@ on:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
-      - 'extensions/clipboard/cmd/rmcsv-link/**'
-      - 'extensions/clipboard/internal/transport/**'
-      - 'extensions/clipboard/go.*'
       - '.github/workflows/rmcsv-native-windows.yml'
   pull_request:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
-      - 'extensions/clipboard/cmd/rmcsv-link/**'
-      - 'extensions/clipboard/internal/transport/**'
-      - 'extensions/clipboard/go.*'
       - '.github/workflows/rmcsv-native-windows.yml'
 
 permissions:
@@ -42,19 +36,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        with:
-          go-version: '1.26.x'
-          cache-dependency-path: extensions/clipboard/go.sum
-      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73
-        with:
-          dotnet-version: '10.0.x'
-      - name: Build desktop app and clipboard helper
+      - name: Build rmcsv.exe
         working-directory: apps/rmcsv-native
         shell: pwsh
         run: ./scripts/build-windows.ps1 -Architecture ${{ matrix.arch }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: rmcsv-win-${{ matrix.arch }}
-          path: apps/rmcsv-native/build/win-${{ matrix.arch }}/*.exe
+          path: apps/rmcsv-native/build/win-${{ matrix.arch }}/rmcsv.exe
           if-no-files-found: error

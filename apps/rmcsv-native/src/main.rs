@@ -21,7 +21,6 @@ actions!(
         Import,
         NewFolder,
         QuickOpen,
-        FindHandwriting,
         Search,
         GoToPage,
         BookmarkPage,
@@ -75,7 +74,7 @@ fn menus(cx: &mut App) {
         KeyBinding::new("secondary-,", Settings, None),
         KeyBinding::new("secondary-k", QuickOpen, Some("Workspace")),
         KeyBinding::new("secondary-f", Search, None),
-        KeyBinding::new("secondary-shift-f", FindHandwriting, Some("Workspace")),
+        KeyBinding::new("secondary-shift-f", QuickOpen, Some("Workspace")),
         KeyBinding::new("secondary-d", BookmarkPage, Some("Reader && !TextInput")),
         KeyBinding::new(
             "secondary-d",
@@ -131,7 +130,6 @@ fn menus(cx: &mut App) {
             MenuItem::os_action("Paste", ui::field::Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
             MenuItem::action("Find", Search),
-            MenuItem::action("Find Handwriting…", FindHandwriting),
             MenuItem::action("Move to Trash", Trash),
         ]),
         Menu::new("View").items([

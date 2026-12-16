@@ -1,4 +1,4 @@
-//! Page copies work independently of clipboard sync and its helper.
+//! Page copies work independently of clipboard sync.
 use std::ptr;
 use windows_sys::{
     Win32::{
@@ -12,8 +12,8 @@ use windows_sys::{
 const FAILED: &str = "Could not copy the page.";
 
 pub(crate) struct Page {
-    png: Block,
-    dib: Block,
+    pub(super) png: Block,
+    pub(super) dib: Block,
 }
 
 impl Page {
@@ -54,18 +54,18 @@ pub(crate) fn version() -> u32 {
     unsafe { GetClipboardSequenceNumber() }
 }
 
-struct Block(HGLOBAL);
+pub(super) struct Block(HGLOBAL);
 
 // SAFETY: A block exclusively owns an unlocked process-heap allocation. No
 // pointer outlives the lock in new(), and publishing consumes the block.
 unsafe impl Send for Block {}
 
 impl Block {
-    fn new(bytes: &[u8]) -> anyhow::Result<Self> {
+    pub(super) fn new(bytes: &[u8]) -> anyhow::Result<Self> {
         // SAFETY: this allocation is exclusively owned until transferred
         // to the clipboard, and is unlocked before SetClipboardData.
         unsafe {
-            let memory = GlobalAlloc(GMEM_MOVEABLE, bytes.len());
+            let memory = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, bytes.len());
             anyhow::ensure!(!memory.is_null(), FAILED);
             let block = Self(memory);
             let dst = GlobalLock(memory);
@@ -76,7 +76,7 @@ impl Block {
         }
     }
 
-    fn publish(self, format: u32) -> bool {
+    pub(super) fn publish(self, format: u32) -> bool {
         // SAFETY: copy_page has opened and emptied the clipboard.
         if format == 0 || unsafe { SetClipboardData(format, self.0) }.is_null() {
             return false;

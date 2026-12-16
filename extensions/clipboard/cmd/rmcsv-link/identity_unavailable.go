@@ -1,4 +1,4 @@
-//go:build !windows && (!darwin || !cgo || !rmcsv_secure)
+//go:build !darwin || !cgo || !rmcsv_secure
 
 package main
 

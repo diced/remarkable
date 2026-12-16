@@ -42,9 +42,12 @@ pub enum NotificationStatus {
     Failed,
 }
 
-#[derive(Clone, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct State {
+    #[cfg(windows)]
+    #[serde(skip)]
+    pub prompt: Option<std::sync::Arc<Prompt>>,
     pub status: String,
     pub feedback: String,
     pub devices: Vec<String>,
@@ -81,10 +84,12 @@ pub enum Action {
     Cancel,
 }
 
-#[cfg_attr(windows, path = "clipboard/windows.rs")]
+#[cfg_attr(windows, path = "clipboard/windows/mod.rs")]
 #[cfg_attr(target_os = "macos", path = "clipboard/macos.rs")]
 mod platform;
 pub(crate) use platform::Page;
+#[cfg(windows)]
+pub(crate) use platform::{Prompt, answer};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,8 +108,7 @@ enum Event {
     Menu(MenuAction),
 }
 
-// The host already coalesces status changes. Keep menu requests ordered with
-// them, even if the helper reconnects before the next GPUI event loop turn.
+// Keep menu requests ordered with connection status changes.
 static EVENTS: OnceLock<mpsc::UnboundedSender<Event>> = OnceLock::new();
 
 // A dormant pairing may predate protected identity storage. Read only the
@@ -318,6 +322,12 @@ pub fn start(session: &Entity<Session>, cx: &mut App) {
 }
 
 impl Action {
+    #[cfg(windows)]
+    pub fn perform(self) {
+        platform::action(self);
+    }
+
+    #[cfg(target_os = "macos")]
     pub fn perform(self) {
         let (name, value) = match self {
             Self::Enable => (c"enable", 0),

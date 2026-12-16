@@ -4,8 +4,8 @@
 
 | Directory | Responsibility |
 | --- | --- |
-| `apps/rmcsv-native/` | GPUI desktop app. Universal Clipboard uses the AppKit host in `macos/` and the Windows tray helper in `windows/`. |
-| `extensions/clipboard/` | Go desktop helper in `cmd/rmcsv-link/`, shared TLS in `internal/transport/`, relay in `tablet/daemon/`, Qt bridge and firmware patches in `tablet/native/` and `tablet/ui/`. |
+| `apps/rmcsv-native/` | GPUI desktop app. Universal Clipboard uses the AppKit host in `macos/` and Rust with Win32 in `src/clipboard/windows/`. |
+| `extensions/clipboard/` | Mac transport in `cmd/rmcsv-link/`, shared TLS in `internal/transport/`, relay in `tablet/daemon/`, Qt bridge and firmware patches in `tablet/native/` and `tablet/ui/`. |
 | `extensions/saved-tools/` | Native pen slots, preset storage and the notebook toolbar patch. |
 | `extensions/share-menu/` | Notebook Share menu. Uses Universal Clipboard’s page capture bridge and retains the firmware Screen Share provider. |
 | `extensions/tailscale/` | Quick Settings tile, peer details and the Vellum Tailscale LocalAPI client. |
@@ -23,9 +23,9 @@ Give each new extension its own source, build script and short README under `ext
 
 ## Clipboard changes
 
-- The rmcsv desktop app uses its bundled `rmcsv-link` over a private LAN or Tailscale. Use TLS 1.3, ALPN `rmuc-v2` and TCP **48723**. Bonjour service `_rmuc._tcp` advertises `v=2` and the first 12 hex characters of the tablet certificate fingerprint for discovery. Authenticate with the full SHA-256 of the DER certificate in both directions.
+- The Mac app bundles `rmcsv-link`. Windows connects directly from Rust. Both use a private LAN or Tailscale. Use TLS 1.3, ALPN `rmuc-v2` and TCP **48723**. Bonjour service `_rmuc._tcp` advertises `v=2` and the first 12 hex characters of the tablet certificate fingerprint for discovery. Authenticate with the full SHA-256 of the DER certificate in both directions.
 - Enrollment requires the tablet’s two-minute **PC sync → Pair PC** window and explicit confirmation of the same eight-digit TLS exporter code on both devices. Keep tablet approval on the local Qt bridge, preserve one desktop pin per tablet and reset sharing consent on unpair. Management SSH belongs to the installer. The tablet frame field `mac` means the connected desktop on either platform.
-- Keep the Swift, C# and Qt clients compatible with `extensions/clipboard/tablet/daemon/store.go`. Store clipboard identities and tablet pins in the desktop app’s private `clipboard/pairing/` directory. Keep per-device sharing consent separate from library sign-in. The wire format is newline-delimited JSON. An item carries a lowercase UUID, kind, Base64 bytes, Unix expiry in seconds and SHA-256 of `kind + NUL + bytes`. Limits are 8 MiB and 8 million pixels. The default lifetime is 120 seconds.
+- Keep the Swift, Rust and Qt clients compatible with `extensions/clipboard/tablet/daemon/store.go`. Store clipboard identities and tablet pins in the desktop app’s private `clipboard/pairing/` directory. Keep per-device sharing consent separate from library sign-in. The wire format is newline-delimited JSON. An item carries a lowercase UUID, kind, Base64 bytes, Unix expiry in seconds and SHA-256 of `kind + NUL + bytes`. Limits are 8 MiB and 8 million pixels. The default lifetime is 120 seconds.
 - Acknowledge tablet items after the OS clipboard write succeeds. Keep replay IDs separate from the last content hash. Check the ownership marker and clipboard version before expiry or clearing. Keep automatic sharing opt-in, filter sensitive formats before reading payloads and keep clipboard contents out of logs.
 - Qt text fields use `QClipboard`. Notebook text and Capture use xochitl’s separate `Clipboard` singleton. Place PNGs with `insertImageFileAsSceneItem(QUrl,QPointF)` in page coordinates and activate native Selection so the item can be moved. Let xochitl own document writes and synchronization.
 - The Quick Settings screenshot waits for the panel to close and repaint, then sends a PNG without saving a copy on the tablet. Encode the framebuffer in memory. Keep any rm-shot fallback files in private tmpfs storage and remove them on success, failure or timeout.
@@ -33,7 +33,7 @@ Give each new extension its own source, build script and short README under `ext
 
 ## Building and activating
 
-Build from `apps/rmcsv-native/` using `sh scripts/build-macos.sh` or `./scripts/build-windows.ps1`. Both platforms bundle the Go transport. Mac CI signs ad hoc. The Windows tray and Clipboard helper require the matching .NET 10 Desktop Runtime. Check clipboard ownership, sleep and both pairing confirmations on Windows when hardware is available. [Desktop build commands](apps/rmcsv-native/README.md)
+Build from `apps/rmcsv-native/` using `sh scripts/build-macos.sh` or `./scripts/build-windows.ps1`. Mac CI signs ad hoc. Windows ships just `rmcsv.exe` for each architecture, including the tray and clipboard. Check clipboard ownership, sleep and both pairing confirmations on Windows when hardware is available. [Desktop build commands](apps/rmcsv-native/README.md)
 
 From the relevant extension directory, `python3 scripts/build-tablet.py` builds locally. The Qt builder in `tools/qt-cross/` keeps experimental `--arch arm64` output under `build/arm64/`, separate from the ARMv7 install inputs. `tools/tablet_package.py` creates the SHA-256 manifest and file modes that the installers check. Preserve the manifest and active QMD ownership checks when changing install, update or rollback. For offline clipboard firmware checks, pass `--image` and `--hashtab` to `scripts/verify-firmware.py`. Its live mode, the device installers and the physical-screen utilities use SSH. Deploy only owned files under the home partition, preserve backups and let the user determine when xochitl reloads.
 

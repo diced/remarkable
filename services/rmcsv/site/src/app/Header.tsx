@@ -1,5 +1,6 @@
 import { lazy, Suspense } from 'react';
 
+import type { ReaderSession } from '../auth/useReaderSession';
 import type { Section } from './useRoute';
 import { useColorMode } from './useColorMode';
 
@@ -17,9 +18,18 @@ interface HeaderProps {
   hash: string;
   canLeave: () => boolean;
   forget: () => void;
+  chatGPTConnection: ReaderSession['chatGPTConnection'];
 }
 
-export function Header({ canForget, browsing, section, hash, canLeave, forget }: HeaderProps) {
+export function Header({
+  canForget,
+  browsing,
+  section,
+  hash,
+  canLeave,
+  forget,
+  chatGPTConnection,
+}: HeaderProps) {
   const { mode, change } = useColorMode();
   const colorControl = (
     <label className='flex items-center gap-2 text-xs text-muted-foreground'>
@@ -62,7 +72,11 @@ export function Header({ canForget, browsing, section, hash, canLeave, forget }:
       <div className='ms-auto'>
         {canForget ? (
           <Suspense fallback={colorControl}>
-            <AccountMenu key={hash} forget={forget}>
+            <AccountMenu
+              key={hash}
+              forget={forget}
+              chatGPTConnection={browsing ? chatGPTConnection : undefined}
+            >
               {colorControl}
             </AccountMenu>
           </Suspense>

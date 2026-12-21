@@ -77,7 +77,7 @@ func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, 
 			}
 			preview = b
 		}
-		if err := s.deposit(vaultID, dir, proposalID, r.Body, preview); err != nil {
+		if err := s.deposit(vaultID, dir, proposalID, r.Body, preview, nil); err != nil {
 			respondError(w, err)
 			return
 		}
@@ -179,7 +179,7 @@ func (s *Store) serveProposals(w http.ResponseWriter, r *http.Request, vaultID, 
 	_, _ = io.Copy(w, f)
 }
 
-func (s *Store) deposit(id, dir, name string, body io.Reader, preview []byte) error {
+func (s *Store) deposit(id, dir, name string, body io.Reader, preview []byte, authorize func() error) error {
 	f, err := os.CreateTemp(s.staging(), ".writing-")
 	if err != nil {
 		return err
@@ -203,6 +203,11 @@ func (s *Store) deposit(id, dir, name string, body io.Reader, preview []byte) er
 	mu := s.stripe(id)
 	mu.Lock()
 	defer mu.Unlock()
+	if authorize != nil {
+		if err := authorize(); err != nil {
+			return err
+		}
+	}
 	if err = os.Mkdir(dir, 0700); err != nil && !errors.Is(err, fs.ErrExist) {
 		return err
 	}

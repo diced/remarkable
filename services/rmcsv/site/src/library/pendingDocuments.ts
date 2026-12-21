@@ -64,6 +64,26 @@ function refreshPaths(docs: Map<string, LibraryDocument>, ownTrash: ReadonlySet<
   }
 }
 
+// Resolve paths against the signed library only. Duplicate names at any
+// level are ambiguous, even when just one sibling has the requested child.
+function indexFolders(signed: Library['docs']) {
+  const folders = new Map<string, string | null>();
+  for (const doc of signed.values()) {
+    if (doc.kind !== 'folder' || doc.trash) continue;
+    const key = doc.parent + '\0' + doc.title;
+    folders.set(key, folders.has(key) ? null : doc.id);
+  }
+  return (path: string) => {
+    let parent = '';
+    for (const name of path.split('/')) {
+      const id = folders.get(parent + '\0' + name);
+      if (!id) return null;
+      parent = id;
+    }
+    return parent;
+  };
+}
+
 export function projectDocuments(
   signed: Library['docs'],
   signedTrash: ReadonlySet<string>,
@@ -77,16 +97,23 @@ export function projectDocuments(
   const docs = new Map(signed);
   const ownTrash = new Set(signedTrash);
   const blocked = new Set<string>();
+  let resolveFolder: ReturnType<typeof indexFolders> | undefined;
   let hierarchyChanged = false;
   for (const { id, entry, conflict } of items) {
     const c = entry?.change;
     const target = entry ? documentID(entry) : '';
     const doc = docs.get(target);
+    let destination: string | null | undefined;
+    if (entry?.mcpFolder && !doc) {
+      resolveFolder ??= indexFolders(signed);
+      destination = resolveFolder(entry.mcpFolder);
+    }
     // When the tablet has published but has yet to remove the proposal, keep the actual native files.
     if (
       conflict ||
       !entry ||
       !c ||
+      destination === null ||
       entry.dependsOn.some((dep) => blocked.has(dep)) ||
       ('document' in c && !doc) ||
       ('parent' in c &&
@@ -104,9 +131,11 @@ export function projectDocuments(
             : undefined,
         message: conflict
           ? 'Could not sync this change to the tablet.'
-          : entry
-            ? 'Waiting for a related library change.'
-            : 'Could not open this encrypted change.',
+          : destination === null
+            ? 'The upload folder is missing or ambiguous.'
+            : entry
+              ? 'Waiting for a related library change.'
+              : 'Could not open this encrypted change.',
       });
       continue;
     }
@@ -117,7 +146,7 @@ export function projectDocuments(
         id: target,
         version: entry.id,
         title: c.name,
-        parent: c.parent,
+        parent: destination ?? c.parent,
         kind,
         folder: '',
         trash: false,

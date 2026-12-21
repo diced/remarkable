@@ -137,7 +137,7 @@ func (v changeSource) stageChange(ctx context.Context, dir, document string, p t
 	}
 	switch p.Action {
 	case "rename":
-		if !validChangeTitle(p.Name) {
+		if !wire.ValidChangeTitle(p.Name) {
 			return errors.New("invalid name")
 		}
 		m.set("visibleName", p.Name)

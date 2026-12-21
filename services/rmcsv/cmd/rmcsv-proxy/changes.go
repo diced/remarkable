@@ -18,6 +18,7 @@ type tabletProposal struct {
 	Base      string   `json:"base"`
 	Action    string   `json:"action"`
 	Document  string   `json:"document,omitempty"`
+	Folder    string   `json:"folder,omitempty"`
 	Parent    string   `json:"parent,omitempty"`
 	Name      string   `json:"name,omitempty"`
 	Format    string   `json:"format,omitempty"`
@@ -38,6 +39,9 @@ func decodeProposal(plain []byte) (tabletProposal, []byte, error) {
 	}
 	data := plain[4+n:]
 	if json.Unmarshal(plain[4:4+n], &p) != nil || p.Version != 1 || p.Base == "" || len(data) > wire.MaxProposalFile || len(p.Name) > 1024 || len(p.Document) > 36 || len(p.Parent) > 36 {
+		return p, nil, invalid
+	}
+	if p.Folder != "" && (p.Action != "upload" || p.Format != "pdf" || p.Parent != "" || len(p.DependsOn) != 0) {
 		return p, nil, invalid
 	}
 	if len(p.DependsOn) > 32 {
@@ -77,7 +81,9 @@ func describeProposal(p tabletProposal, n int) string {
 	}
 	if p.Parent != "" || p.Action == "move" || p.Action == "restore" || p.Action == "folder" || p.Action == "upload" {
 		parent := p.Parent
-		if parent == "" {
+		if p.Folder != "" {
+			parent = p.Folder
+		} else if parent == "" {
 			parent = "My files"
 		}
 		details = append(details, fmt.Sprintf("parent=%q", parent))

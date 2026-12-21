@@ -77,6 +77,10 @@ To check two-way sync, make a small edit with the tablet on Wi-Fi. After it sync
 
 Screen Share uses the tablet’s native pen and display updates. The website shows **Live · WebRTC** when it connects to the tablet over WebRTC. If that connection fails, **Live · encrypted relay** forwards the same updates through the rmcsv server. Both paths are end-to-end encrypted. You can optionally set `ICE_SERVERS` to a JSON array of STUN/TURN servers for WebRTC.
 
+## ChatGPT
+
+Attach a PDF and ask “@rmcsv send this to my reMarkable in Work/Inbox.” Enable `RMCSV_MCP_ORIGIN` to serve `/mcp` on the same HTTPS host. The server sees the incoming PDF in memory and encrypts it for the tablet before storing it. Your computer can be off. [Update the tablet proxy and connect ChatGPT](CHATGPT.md)
+
 ## Mac and Windows
 
 Update the server before the [desktop app](../../apps/rmcsv-native/README.md). Keep the existing v2 volume, URL and accounts. These features need no tablet update.

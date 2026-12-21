@@ -17,12 +17,12 @@ const ScreenShare = lazy(async () => ({ default: (await import('../screen/Screen
 
 export function App() {
   const session = useReaderSession();
-  const { library } = session;
+  const library = session.connectingChatGPT ? null : session.library;
   const leaveWarning = useRef('');
   const route = useRoute(library, leaveWarning);
   const canLeave = () => confirmLeave(leaveWarning);
   const content = useRef<HTMLElement>(null);
-  const title = library ? viewTitle(route, library) : session.title;
+  const title = library ? viewTitle(route, library) : session.library ? 'Connect ChatGPT' : session.title;
   useEffect(() => {
     document.title = title ? title + ' · rmcsv' : 'rmcsv';
   }, [title]);
@@ -71,6 +71,7 @@ export function App() {
           if (canLeave()) void session.forget();
         }}
         browsing={Boolean(library)}
+        chatGPTConnection={session.chatGPTConnection}
         section={route.section}
         hash={route.hash}
       />

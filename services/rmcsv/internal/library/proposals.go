@@ -82,6 +82,9 @@ func ReadProposal(ctx context.Context, o *vault.Owner, id string) ([]byte, error
 	if len(b) < wire.MinProposalSize {
 		return nil, fmt.Errorf("%w: short encrypted proposal", ErrInvalidProposal)
 	}
+	if box, ok := bytes.CutPrefix(b, []byte(wire.MCPPrefix)); ok {
+		return openMCPUpload(o, id, box)
+	}
 	key, err := hkdf.Key(sha256.New, o.Key, b[:32], "rmcsv/v2/proposal", 32)
 	if err != nil {
 		return nil, err
@@ -113,7 +116,35 @@ func RetireProposal(ctx context.Context, o *vault.Owner, id string) error {
 
 // ProposalBaseline checks both the writer's pin and the current relay head before
 // exposing verified native metadata hashes to the tablet conflict check.
-func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[string]string, error) {
+func ProposalBaseline(ctx context.Context, o *vault.Owner, base, folder string) (map[string]string, string, error) {
+	m, err := proposalManifest(ctx, o, base)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(m.Entries) == 0 {
+		return nil, "", ErrInvalidProposal
+	}
+	parent := ""
+	if folder != "" {
+		docs, err := m.catalog(ctx, &o.Access)
+		if err != nil {
+			return nil, "", err
+		}
+		parent, err = uploadParent(docs, folder)
+		if err != nil {
+			return nil, "", ErrInvalidProposal
+		}
+	}
+	hashes := make(map[string]string)
+	for _, entry := range m.Entries {
+		if !entry.Dir && !strings.Contains(entry.Path, "/") && strings.HasSuffix(entry.Path, ".metadata") {
+			hashes[entry.Path] = entry.Hash
+		}
+	}
+	return hashes, parent, nil
+}
+
+func proposalManifest(ctx context.Context, o *vault.Owner, base string) (*manifest, error) {
 	signature, err := base64.StdEncoding.DecodeString(base)
 	if o.Checkpoint == nil || err != nil || len(signature) != ed25519.SignatureSize {
 		return nil, fmt.Errorf("%w: invalid or missing signed proposal base", ErrInvalidProposal)
@@ -147,11 +178,5 @@ func ProposalBaseline(ctx context.Context, o *vault.Owner, base string) (map[str
 	if m.Epoch != o.Epoch {
 		return nil, fmt.Errorf("%w: proposal predates the current encryption period", ErrInvalidProposal)
 	}
-	hashes := make(map[string]string)
-	for _, entry := range m.Entries {
-		if !entry.Dir && !strings.Contains(entry.Path, "/") && strings.HasSuffix(entry.Path, ".metadata") {
-			hashes[entry.Path] = entry.Hash
-		}
-	}
-	return hashes, nil
+	return m, nil
 }

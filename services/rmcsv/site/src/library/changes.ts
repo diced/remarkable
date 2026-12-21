@@ -12,6 +12,7 @@ export const maxChanges = 32;
 const maxHeader = 8192;
 const maxOverhead = 64 + maxHeader;
 const label = 'rmcsv/v2/proposal';
+const mcpPrefix = encoder.encode('rmcsv-mcp-v1');
 const identifier = /^[a-f0-9]{64}$/;
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 export type PendingChange = {
@@ -20,6 +21,8 @@ export type PendingChange = {
   base: string;
   created: number | null;
   dependsOn: string[];
+  // Only the tablet and readers can resolve a hosted upload's folder path.
+  mcpFolder?: string;
 };
 type IndexEntry = { id: string; conflict?: boolean; preview?: string };
 
@@ -99,6 +102,44 @@ function readAction(v: Record<string, unknown>): LibraryChange {
   }
   throw Error('Invalid encrypted library change.');
 }
+async function openProposal(access: Access, id: string, bytes: Uint8Array<ArrayBuffer>, preview: boolean) {
+  const context = preview ? label + '-preview' : label;
+  const key = await keyFor(access, context, bytes.subarray(0, 32), 'decrypt');
+  return new Uint8Array(
+    await crypto.subtle.decrypt(
+      cryptParameters(access, id, context, bytes.subarray(32, 44)),
+      key,
+      bytes.subarray(44),
+    ),
+  );
+}
+
+function validName(name: string) {
+  return !!name.trim() && encoder.encode(name).length <= 512 && !/[/\\\p{Cc}]/u.test(name);
+}
+
+// Anyone with the upload public key can seal this envelope. Only accept the
+// tablet's PDF import fields, never a mutation of an existing document.
+const uploadFields = new Set(['version', 'base', 'action', 'format', 'name', 'parent', 'folder', 'created']);
+function mcpFolder(header: Record<string, unknown>, change: LibraryChange) {
+  const folder = header.folder === undefined ? '' : header.folder;
+  if (
+    change.action !== 'upload' ||
+    change.format !== 'pdf' ||
+    change.parent !== '' ||
+    !validName(change.name) ||
+    !header.base ||
+    Object.keys(header).some((key) => !uploadFields.has(key)) ||
+    typeof folder !== 'string' ||
+    encoder.encode(folder).length > 2048
+  )
+    throw Error('Invalid encrypted PDF upload.');
+  const parts = folder ? folder.split('/') : [];
+  if (parts.length > 128 || parts.some((name) => !validName(name) || name === '.' || name === '..'))
+    throw Error('Invalid upload folder.');
+  return folder;
+}
+
 async function open(
   access: Access,
   id: string,
@@ -106,16 +147,15 @@ async function open(
   preview: boolean,
   keepFile: boolean,
 ) {
-  const context = preview ? label + '-preview' : label;
   if (bytes.length < 64) throw Error('Incomplete encrypted library change.');
-  const key = await keyFor(access, context, bytes.subarray(0, 32), 'decrypt');
-  const plain = new Uint8Array(
-    await crypto.subtle.decrypt(
-      cryptParameters(access, id, context, bytes.subarray(32, 44)),
-      key,
-      bytes.subarray(44),
-    ),
-  );
+  const mcp = mcpPrefix.every((b, i) => bytes[i] === b);
+  let plain: Uint8Array<ArrayBuffer>;
+  if (mcp) {
+    const { openMcpUpload } = await import('../protocol/mcp');
+    plain = await openMcpUpload(access, id, bytes.subarray(mcpPrefix.length), preview);
+  } else {
+    plain = await openProposal(access, id, bytes, preview);
+  }
   try {
     const n = new DataView(plain.buffer).getUint32(0);
     if (!n || n > maxHeader || n > plain.length - 4) throw Error('Invalid encrypted library change.');
@@ -141,13 +181,24 @@ async function open(
     ) {
       throw Error('Invalid library upload.');
     }
-    const change = {
+    const change: PendingChange = {
       id,
       change: readAction(v),
       base: v.base,
       created: typeof v.created === 'number' ? v.created : null,
       dependsOn: (v.dependsOn ?? []) as string[],
     };
+    if (mcp) {
+      change.mcpFolder = mcpFolder(v, change.change);
+      if (!preview) {
+        const decode = new TextDecoder();
+        if (
+          !decode.decode(payload.subarray(0, 1024)).includes('%PDF-') ||
+          !decode.decode(payload.subarray(-65536)).includes('%%EOF')
+        )
+          throw Error('Incomplete PDF upload.');
+      }
+    }
     return { entry: change, file: keepFile && payload.length ? new Blob([payload]) : undefined };
   } finally {
     plain.fill(0);
@@ -201,10 +252,7 @@ export async function dismissConflict(access: Access, id: string, signal: AbortS
 async function validateChange(change: LibraryChange, file?: Blob) {
   if ((change.action === 'upload') !== Boolean(file)) throw Error('An upload requires a file.');
   if (file && (!file.size || file.size > maxUpload)) throw Error('Choose a file between 1 byte and 64 MiB.');
-  if (
-    'name' in change &&
-    (!change.name.trim() || encoder.encode(change.name).length > 512 || /[/\\\p{Cc}]/u.test(change.name))
-  )
+  if ('name' in change && !validName(change.name))
     throw Error('Choose a name without slashes or control characters, up to 512 UTF-8 bytes.');
   if (file && change.action === 'upload' && change.format === 'pdf') {
     const [first, last] = await Promise.all([file.slice(0, 1024).text(), file.slice(-65536).text()]);

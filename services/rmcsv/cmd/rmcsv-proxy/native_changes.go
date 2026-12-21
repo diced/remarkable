@@ -96,10 +96,16 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, i
 		return r, library.ErrInvalidProposal
 	}
 	base, ok := bases[p.Base]
-	if !ok {
-		base, err = library.ProposalBaseline(ctx, o, p.Base)
+	if !ok || p.Folder != "" {
+		// Resolve a hosted upload's path against its own signed snapshot.
+		// checkAncestors then verifies that the current graph still agrees.
+		var parent string
+		base, parent, err = library.ProposalBaseline(ctx, o, p.Base, p.Folder)
 		if err != nil {
 			return r, err
+		}
+		if p.Folder != "" {
+			p.Parent = parent
 		}
 		bases[p.Base] = base
 	}

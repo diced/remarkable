@@ -57,6 +57,7 @@ function overlay(state: SessionChanges, access: Access): Library {
       full.entry.change.format !== entry.change.format ||
       full.entry.change.name !== entry.change.name ||
       full.entry.change.parent !== entry.change.parent ||
+      full.entry.mcpFolder !== entry.mcpFolder ||
       full.entry.base !== entry.base
     ) {
       throw Error('The encrypted upload does not match its library entry.');

@@ -100,12 +100,10 @@ impl Workspace {
                     .child(panel.w(px(width)).p(px(5.)).child(items))
                     .into_any_element()
             }
-            // Anchor the search field at the same height as the list grows.
-            // Only the sheet occludes clicks, so the empty area still dismisses it.
-            Overlay::QuickOpen(picker) => column()
-                .h(px(350.))
-                .max_h(w.viewport_size().height - px(24.))
-                .child(panel.p(px(10.)).child(self.quick_open_view(picker, cx)))
+            Overlay::QuickOpen(picker) => panel
+                .overflow_hidden()
+                .p(px(10.))
+                .child(self.quick_open_view(picker, cx))
                 .into_any_element(),
             Overlay::Operation(request) => panel
                 .p(px(16.))

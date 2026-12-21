@@ -93,6 +93,14 @@ func CatalogSince(ctx context.Context, a *vault.Access, previousHeadID string) (
 	if err != nil {
 		return nil, nil, err
 	}
+	docs, err := m.catalog(ctx, a)
+	if err != nil {
+		return nil, nil, err
+	}
+	return docs, h, nil
+}
+
+func (m *manifest) catalog(ctx context.Context, a *vault.Access) ([]Document, error) {
 	var metadata []entry
 	for _, e := range m.Entries {
 		if id, ok := strings.CutSuffix(e.Path, ".metadata"); ok && nativeID.MatchString(id) {
@@ -102,7 +110,7 @@ func CatalogSince(ctx context.Context, a *vault.Access, previousHeadID string) (
 	docs := make([]Document, 0, len(metadata))
 	indices := make(map[string]int, len(metadata))
 	key := epochKey(a, m.Epoch)
-	err = visitEntryBatches(ctx, a, slices.Values(metadata), func(e entry, chunks map[string][]byte) error {
+	err := visitEntryBatches(ctx, a, slices.Values(metadata), func(e entry, chunks map[string][]byte) error {
 		meta, raw, err := readMetadata(ctx, a, key, e, chunks)
 		clear(raw)
 		if err != nil {
@@ -114,12 +122,12 @@ func CatalogSince(ctx context.Context, a *vault.Access, previousHeadID string) (
 		return nil
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if err := assignFolders(docs, indices); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	return docs, h, nil
+	return docs, nil
 }
 
 func assignFolders(docs []Document, indices map[string]int) error {

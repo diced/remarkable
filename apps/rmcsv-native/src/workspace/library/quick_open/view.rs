@@ -1,30 +1,35 @@
 use super::*;
+
 const HEIGHT: f32 = 48.;
-
-fn result_footer(p: Palette) -> Div {
-    row()
-        .mt(px(4.))
-        .min_h(px(24.))
-        .line_height(px(16.))
-        .border_t_1()
-        .border_color(rgb(p.line))
-        .pt(px(5.))
-        .px(px(7.))
-        .gap(px(12.))
-}
-
-fn search_hint() -> Div {
-    row().min_h(px(20.)).px(px(7.)).gap(px(8.))
-}
 
 impl Workspace {
     pub(in crate::workspace) fn quick_open_view(&self, picker: &QuickOpen, cx: &mut Cx) -> Div {
-        let p = self.palette;
+        // Keep the field and footer anchored while filenames and ink arrive separately.
+        let results = self.quick_results(picker, cx);
+        column()
+            .w(px(484.))
+            .child(self.value.clone())
+            .child(results.mt(px(8.)).h(px(VISIBLE_ROWS as f32 * HEIGHT)))
+            .child(self.quick_footer(picker, cx))
+    }
+
+    fn quick_results(&self, picker: &QuickOpen, cx: &mut Cx) -> Div {
         let count = picker.rows.len();
-        let body = column().w(px(484.)).gap(px(8.)).child(self.value.clone());
-        let footer = self.quick_footer(picker, cx);
         if count == 0 {
-            return body.child(footer);
+            // A new query can briefly have no rows while the index catches up.
+            if picker.ink.busy() {
+                return column();
+            }
+            let hint = if picker.query.is_empty() {
+                "No files or folders yet"
+            } else if picker.too_long {
+                "Try a shorter search"
+            } else if picker.ink.progress.partial {
+                "No matches on the pages searched"
+            } else {
+                "No matches"
+            };
+            return row().justify_center().child(label(hint, self.palette));
         }
         let list = uniform_list(
             "quick-open-list",
@@ -38,14 +43,7 @@ impl Workspace {
                     .collect()
             }),
         );
-        body.child(
-            column()
-                .child(
-                    scroll_list("quick-results", list, &picker.scroll, p)
-                        .h(px(count.min(VISIBLE_ROWS) as f32 * HEIGHT)),
-                )
-                .child(footer),
-        )
+        scroll_list("quick-results", list, &picker.scroll, self.palette)
     }
 
     fn quick_open_row(&self, picker: &QuickOpen, i: usize, cx: &Cx) -> Option<Stateful<Div>> {
@@ -141,15 +139,10 @@ impl Workspace {
     fn quick_footer(&self, picker: &QuickOpen, cx: &Cx) -> Div {
         let p = self.palette;
         let progress = &picker.ink.progress;
-        let empty = picker.rows.is_empty();
-        if picker.query.is_empty() && empty {
-            return search_hint().child(label("No files or folders yet", p));
-        }
-        if picker.too_long {
-            return search_hint().child(label("Try a shorter search", p));
-        }
         let count = picker.rows.len();
-        let summary = if picker.query.is_empty() {
+        let summary = if count == 0 {
+            String::new()
+        } else if picker.query.is_empty() {
             "Suggested".to_owned()
         } else if progress.limited || picker.candidates.len() > LIMIT {
             format!("{count}+ results")
@@ -158,21 +151,19 @@ impl Workspace {
         } else {
             format!("{count} results")
         };
-        let status = if picker.ink.busy() {
-            if progress.total > 0 {
-                format!(
-                    "Searching handwriting · {} of {}",
-                    progress.scanned, progress.total
-                )
-            } else {
-                "Searching handwriting…".into()
-            }
+        let status = if picker.ink.busy() && progress.total > 0 {
+            format!(
+                "Searching handwriting · {} of {}",
+                progress.scanned, progress.total
+            )
+        } else if count == 0 && picker.ink.busy() {
+            "Searching handwriting…".into()
         } else if let Some(warning) = progress.warning {
             warning.into()
         } else if progress.partial {
             "Some pages couldn’t be searched.".into()
-        } else if empty {
-            "No matches".into()
+        } else if count == 0 {
+            "Esc   Close".into()
         } else {
             let folder = picker
                 .selection()
@@ -186,28 +177,33 @@ impl Workspace {
             }
             .into()
         };
-        if empty {
-            search_hint()
-        } else {
-            result_footer(p)
-                .child(label(summary, p).flex_shrink_0())
-                .child(filler())
-        }
-        .child(label(status, p).truncate().min_w_0())
-        .when(progress.partial && progress.done, |r| {
-            r.child(
-                focusable(button("retry-ink", "Retry", false, p).h(px(23.)), p).on_click(
-                    cx.listener(|s, _, w, cx| {
-                        if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
-                            picker.ink = InkSearch::default();
-                            picker.update_ink(&s.library, &s.session, cx);
-                            picker.merge();
-                            w.focus(&s.value.focus_handle(cx), cx);
-                            cx.notify();
-                        }
-                    }),
-                ),
-            )
-        })
+        row()
+            .mt(px(4.))
+            .h(px(30.))
+            .flex_shrink_0()
+            .line_height(px(16.))
+            .border_t_1()
+            .border_color(rgb(p.line))
+            .pt(px(5.))
+            .px(px(7.))
+            .gap(px(12.))
+            .child(label(summary, p).flex_shrink_0())
+            .child(filler())
+            .child(label(status, p).truncate().min_w_0())
+            .when(progress.partial && progress.done, |r| {
+                r.child(
+                    focusable(button("retry-ink", "Retry", false, p).h(px(23.)), p).on_click(
+                        cx.listener(|s, _, w, cx| {
+                            if let Some(Overlay::QuickOpen(picker)) = &mut s.overlay {
+                                picker.ink = InkSearch::default();
+                                picker.update_ink(&s.library, &s.session, cx);
+                                picker.merge();
+                                w.focus(&s.value.focus_handle(cx), cx);
+                                cx.notify();
+                            }
+                        }),
+                    ),
+                )
+            })
     }
 }

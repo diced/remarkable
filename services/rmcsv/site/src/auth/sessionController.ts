@@ -1,7 +1,7 @@
 import { rememberedAccess, defaultRelay } from './sessionBootstrap';
 import { waitForSignal } from '../lib/waitForSignal';
 import type { Library } from '../library/types';
-import type { Access } from '../protocol/types';
+import { isRecord, type Access } from '../protocol/types';
 import { openGrant } from '../protocol/crypto';
 import { LibraryKeyError, readLibrary, renewAccess } from '../library/library';
 import { currentLibrary } from '../library/pending';
@@ -15,7 +15,7 @@ import {
   type PendingInvite,
   type SavedState,
 } from './storage';
-import { getGrant, parseInvite, relayURL } from '../protocol/transport';
+import { fetchRelay, getGrant, parseInvite, parseJSON, readBytes, relayURL } from '../protocol/transport';
 
 type Phase = 'loading' | 'login' | 'renew' | 'pair' | 'approval' | 'status' | 'library';
 type LoginMethod = 'password' | 'passkey';
@@ -416,6 +416,73 @@ export function openSession(publish: (view: SessionView) => void) {
   function onShow(event: PageTransitionEvent) {
     if (event.persisted) reload();
   }
+
+  // Only the combined site may send its library credential to these routes.
+  // An explicit remote relay URL must never authorize the site hosting the UI.
+  const requests = new URLSearchParams(location.search).getAll('connect_chatgpt');
+  const request = requests.length === 1 && /^[a-f0-9]{64}$/.test(requests[0]) ? requests[0] : '';
+  function localLibrary() {
+    return access &&
+      view.library &&
+      view.configuredRelay === location.origin &&
+      relayURL(access.url) === location.origin
+      ? access
+      : null;
+  }
+  async function chatGPTConnection(method: 'GET' | 'DELETE') {
+    const owner = localLibrary();
+    if (!owner && method === 'GET') return false;
+    if (!owner) throw Error('This library is no longer open.');
+    await currentStore().requireCurrent();
+    if (owner !== localLibrary()) throw Error('This library is no longer open.');
+    const response = await fetchRelay(
+      '/mcp/connection?vault=' + owner.vault,
+      owner.readToken,
+      { method },
+      lifetime.signal,
+    );
+    if (method === 'DELETE') {
+      if (response.status !== 204) throw Error('Could not disconnect ChatGPT.');
+      return false;
+    }
+    if (response.status === 404) return false;
+    if (!response.ok) throw Error('Could not check the ChatGPT connection.');
+    const status = parseJSON(await readBytes(response, 1024));
+    return isRecord(status) && status.connected === true;
+  }
+  async function approveChatGPT(signal: AbortSignal) {
+    const owner = localLibrary();
+    if (!owner || !request) throw Error('Start the connection from ChatGPT using this library’s own server.');
+    const { mcpIdentity } = await import('../protocol/mcp');
+    const { pub: recipient } = await mcpIdentity(owner);
+    await currentStore().requireCurrent();
+    signal.throwIfAborted();
+    if (owner !== localLibrary()) throw Error('This library is no longer open.');
+    // Return the short-lived OAuth request cookie only on explicit approval.
+    const response = await fetch('/mcp/approve', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { Authorization: 'Bearer ' + owner.readToken, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ request, vault: owner.vault, recipient }),
+      signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
+      redirect: 'error',
+      referrerPolicy: 'no-referrer',
+      cache: 'no-store',
+    });
+    if (!response.ok) throw Error('Could not approve uploads. Start a new connection in ChatGPT.');
+    const result = parseJSON(await readBytes(response, 16 << 10));
+    const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
+    if (
+      !isRecord(result) ||
+      typeof result.redirect !== 'string' ||
+      !result.redirect.startsWith(callback + '?') ||
+      result.redirect.includes('#')
+    )
+      throw Error('Invalid ChatGPT callback.');
+    signal.throwIfAborted();
+    location.replace(result.redirect);
+  }
+
   async function forget() {
     if (lifetime.signal.aborted || !openedStore) return;
     freeze();
@@ -441,6 +508,9 @@ export function openSession(publish: (view: SessionView) => void) {
     signal: lifetime.signal,
     forget,
     authenticate,
+    connectingChatGPT: Boolean(request),
+    approveChatGPT: () => run(approveChatGPT, 'Connecting ChatGPT…'),
+    chatGPTConnection,
     requireCurrent: async () => {
       lifetime.signal.throwIfAborted();
       await currentStore().requireCurrent();

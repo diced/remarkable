@@ -18,10 +18,10 @@ import (
 	"strings"
 	"time"
 	"unicode"
-	"unicode/utf8"
 
 	"rmcsv/internal/library"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 var documentUUID = regexp.MustCompile("(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -40,10 +40,6 @@ func readFields(b []byte) (documentFields, error) {
 		return nil, errors.New("invalid native document descriptor")
 	}
 	return m, nil
-}
-
-func validChangeTitle(s string) bool {
-	return strings.TrimSpace(s) != "" && utf8.ValidString(s) && len(s) <= 512 && !strings.ContainsAny(s, "/\\") && strings.IndexFunc(s, unicode.IsControl) < 0
 }
 
 func stageFile(dir, name string, r io.Reader, limit int64) error {
@@ -275,7 +271,7 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 
 func stageNewDocument(dir, id string, p tabletProposal, payload []byte) error {
 	title := p.Name
-	if !validChangeTitle(title) {
+	if !wire.ValidChangeTitle(title) {
 		return errors.New("invalid document name")
 	}
 	m := newDocumentFields(title, p.Parent, "DocumentType")
@@ -288,7 +284,7 @@ func stageNewDocument(dir, id string, p tabletProposal, payload []byte) error {
 		m, err = stageArchive(dir, id, m, payload)
 	case p.Format == "pdf" || p.Format == "epub":
 		if p.Format == "pdf" {
-			if !bytes.Contains(payload[:min(1024, len(payload))], []byte("%PDF-")) || !bytes.Contains(payload[max(0, len(payload)-65536):], []byte("%%EOF")) {
+			if !wire.HasPDFMarkers(payload) {
 				return errors.New("incomplete PDF file")
 			}
 		} else {

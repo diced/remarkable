@@ -42,6 +42,9 @@ jobs:
         with:
           go-version-file: services/rmcsv/go.mod
           cache: false
+      - name: Test encrypted uploads and native sync
+        if: matrix.target == 'linux-x86_64'
+        run: go test -mod=readonly ./...
       - name: Build client
         env:
           CGO_ENABLED: '0'

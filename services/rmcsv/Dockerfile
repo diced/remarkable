@@ -20,6 +20,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p -m 0700 /layout/data
 
 FROM scratch
+COPY --from=compiler /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=web /src/dist/ /www/
 COPY --from=compiler --chown=10001:10001 /layout/ /
 COPY --from=compiler /out/rmcsv /usr/local/bin/rmcsv

@@ -196,6 +196,20 @@ pub(super) struct Pending {
 }
 
 impl Pending {
+    // The public envelope marker is only a display hint. Leave the header
+    // absent so this client cannot project, edit or recover an unverified PDF.
+    pub(super) fn waiting_for_pdf(&self) -> bool {
+        !self.conflict
+            && self.header.is_none()
+            && self.preview.as_ref().is_some_and(|preview| {
+                STANDARD.decode(preview).is_ok_and(|bytes| {
+                    bytes.starts_with(b"rmcsv-mcp-v1")
+                        && bytes.len() > crypto::OVERHEAD + 4
+                        && bytes.len() <= Change::UPLOAD_OVERHEAD
+                })
+            })
+    }
+
     pub fn upload_id(&self) -> Option<String> {
         matches!(self.header.as_ref()?.change, Change::Upload { .. }).then(|| self.target())
     }
@@ -642,6 +656,31 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pending_pdf_hint_never_grants_access_or_masks_conflicts() {
+        let mut packet = [0; 128];
+        packet[..12].copy_from_slice(b"rmcsv-mcp-v1");
+        let mut item = Pending {
+            id: "a".repeat(64),
+            conflict: false,
+            header: None,
+            preview: Some(STANDARD.encode(packet)),
+        };
+        assert!(item.waiting_for_pdf());
+        assert!(item.upload_id().is_none());
+        item.conflict = true;
+        assert!(!item.waiting_for_pdf());
+        item.conflict = false;
+        for preview in [
+            STANDARD.encode(&packet[..12]),
+            STANDARD.encode([0; 128]),
+            "bad!".into(),
+        ] {
+            item.preview = Some(preview);
+            assert!(!item.waiting_for_pdf());
+        }
+    }
 
     #[test]
     fn upload_progress_counts_only_payload_and_never_recounts_retries() {

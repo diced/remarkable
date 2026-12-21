@@ -5,7 +5,43 @@ import type { ReaderSession } from './useReaderSession';
 
 type AuthProps = { session: ReaderSession };
 export function Auth({ session }: AuthProps) {
-  const { phase, title, hint } = session;
+  const { phase, title } = session;
+  const hint =
+    session.hint ||
+    (session.connectingChatGPT && phase === 'login'
+      ? 'Sign in to review a request from ChatGPT to send PDFs to your reMarkable.'
+      : '');
+  if (session.connectingChatGPT && session.library) {
+    return (
+      <section className='mx-auto my-8 grid max-w-[23rem] gap-4 px-(--page-gutter) text-sm leading-relaxed'>
+        <h1 className='text-2xl font-semibold tracking-tight'>Connect ChatGPT?</h1>
+        <p>
+          Allow ChatGPT to add PDFs to this reMarkable library for 30 days. ChatGPT cannot read, edit or
+          delete your existing documents.
+        </p>
+        <p className='text-xs text-muted-foreground'>
+          This server receives each PDF before encrypting it for sync. Your existing library stays encrypted.
+          Update the tablet proxy before sending files.
+        </p>
+        <p className='text-xs text-muted-foreground'>
+          Continue only if you started this request in ChatGPT. Connecting replaces any previous ChatGPT
+          connection. You can disconnect in the account menu.
+        </p>
+        <div className='flex flex-wrap gap-2'>
+          <Button disabled={session.busy} onClick={session.approveChatGPT}>
+            Allow PDF uploads
+          </Button>
+          <Button
+            variant='outline'
+            disabled={session.busy}
+            onClick={() => location.replace(new URL('.', location.href))}
+          >
+            Cancel
+          </Button>
+        </div>
+      </section>
+    );
+  }
   if (phase === 'loading' || phase === 'library') return null;
   const pairing = phase === 'pair' || phase === 'approval';
   return (

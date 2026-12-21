@@ -61,6 +61,10 @@ func run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	handler, err = st.WithMCP(os.Getenv("RMCSV_MCP_ORIGIN"), handler)
+	if err != nil {
+		return err
+	}
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err

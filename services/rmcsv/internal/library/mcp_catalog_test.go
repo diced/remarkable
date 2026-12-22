@@ -5,11 +5,13 @@ import (
 	"encoding/base64"
 	"image"
 	"image/jpeg"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"rmcsv/internal/relay"
@@ -29,7 +31,13 @@ func TestMCPRefreshCatalog(t *testing.T) {
 	store, err := relay.Open(t.TempDir(), token)
 	check(err)
 	defer store.Close()
-	server := httptest.NewServer(store)
+	var reads atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && (strings.Contains(r.URL.Path, "/objects/") || strings.Contains(r.URL.Path, "/object-batch/")) {
+			reads.Add(1)
+		}
+		store.ServeHTTP(w, r)
+	}))
 	defer server.Close()
 	o, err := vault.NewOwner(server.URL)
 	check(err)
@@ -59,6 +67,7 @@ func TestMCPRefreshCatalog(t *testing.T) {
 	write(book+".local", "private")
 	write(book+".thumbnails/one.png", "private preview")
 	write(book+".cache/data.png", "private cache")
+	write(book+".ocr", "not a reader-authenticated record")
 	write(book+"/other.txt", "private note")
 	write(trash+".metadata", `{"type":"CollectionType","visibleName":"Trash folder","parent":"trash"}`)
 	write(hidden+".metadata", `{"type":"DocumentType","visibleName":"Hidden","parent":"`+trash+`"}`)
@@ -95,6 +104,18 @@ func TestMCPRefreshCatalog(t *testing.T) {
 	}
 	if !slices.Equal(paths, []string{book + ".content", book + "/gone.rm", book + "/one.rm", book + "/one/figure.jpg", book + "/two.rm"}) {
 		t.Fatalf("unexpected native files: %v", paths)
+	}
+	// An isolated handwriting change needs only the signed manifest. The
+	// old derived OCR entry must disappear until the current inventory
+	// confirms it, even when a similarly named private file is present.
+	version := all.Documents[0].OCRVersion
+	all.Documents[0].Files = append(initial, wire.MCPFile{
+		Path: book + ".ocr", Hash: digest([]byte("prior")), Size: 5, Chunks: []string{strings.Repeat("a", 64)},
+	})
+	reads.Store(0)
+	check(refreshMCPCatalog(ctx, o, &all, neverPreview))
+	if reads.Load() != 1 || !wire.ValidID(version) || all.Documents[0].OCRVersion != version || len(all.Documents[0].Files) != len(initial) {
+		t.Fatal("same-head refresh reread descriptors or trusted the previous OCR entry")
 	}
 	write(book+".metadata", `{"type":"DocumentType","visibleName":"Notes","pinned":true,"lastModified":"1712345678000","parent":"`+folder+`"}`)
 	write(book+".content", `{"fileType":"notebook","cPages":{"pages":[
@@ -186,38 +207,5 @@ func TestMCPRefreshCatalog(t *testing.T) {
 	check(refreshMCPCatalog(ctx, o, &selected, neverPreview))
 	if len(selected.Documents[0].Pages) != 0 {
 		t.Fatal("synthetic page followed a new native ID")
-	}
-}
-
-func TestMCPSheetOrder(t *testing.T) {
-	modern := `{"cPages":{"pages":[
-		{"id":"same","idx":{"value":"z"}},
-		{"id":"first","idx":"a","deleted":{"value":{}}},
-		{"id":"same","idx":"a","redir":{"value":3}},
-		{"id":"removed","deleted":{"value":{"site":1}}},
-		{"id":4,"idx":"b","template":{"value":"Lined"}}
-	]}}`
-	deleted := map[string]bool{}
-	pages, err := mcpSheetOrder([]byte(modern), nil, true, 20, nil, deleted)
-	if err != nil || len(pages) != 3 || pages[0].id != "first" || pages[1].id != "same" || pages[1].source != 3 || pages[2].id != "4" || pages[2].template != "Lined" || !pages[2].stable || !deleted["removed"] {
-		t.Fatalf("modern pages: %v, %v", pages, err)
-	}
-	legacy := `{"pages":["last","first"],"redirectionPageMap":[2,-1],"pageCount":"3"}`
-	pages, err = mcpSheetOrder([]byte(legacy), nil, true, 50, []string{"Blank", "Grid\r"}, nil)
-	if err != nil || len(pages) != 3 || pages[0].source != 2 || pages[1].template != "Grid" || pages[1].source != -1 || pages[2].stable || pages[2].id != "2" {
-		t.Fatalf("legacy pages: %v, %v", pages, err)
-	}
-	pages, err = mcpSheetOrder([]byte(`{}`), map[string]string{"old": "x", "first": "y"}, false, 0, nil, nil)
-	if err != nil || len(pages) != 2 || pages[0].id != "first" || !pages[0].stable {
-		t.Fatalf("unlisted notebook scene order: %v, %v", pages, err)
-	}
-	pages, err = mcpSheetOrder([]byte(`{"cPages":{"pages":[]}}`), nil, true, 2, nil, nil)
-	if err != nil || len(pages) != 2 || pages[0].stable || pages[1].source != 1 {
-		t.Fatalf("PDF synthetic sheets: %v, %v", pages, err)
-	}
-	for _, invalid := range []string{`{"pageCount":20001}`, `{"pages":["../ink"]}`, `{"cPages":{"pages":[null]}}`, `{"cPages":{"pages":[{"id":"a","idx":42}]}}`} {
-		if _, err := mcpSheetOrder([]byte(invalid), nil, false, 0, nil, nil); err == nil {
-			t.Errorf("accepted invalid pages: %s", invalid)
-		}
 	}
 }

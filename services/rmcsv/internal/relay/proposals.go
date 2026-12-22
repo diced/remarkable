@@ -378,6 +378,9 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 		if m, ok := r.Context().Value(mcpWatchKey{}).(*mcpService); ok {
 			if g, err := m.loadGrant(id); err == nil && g.autoRefresh() {
 				io.WriteString(h, "chatgpt:"+g.Connection+":"+g.AutoSelection)
+				if g.All {
+					io.WriteString(h, ":ink:"+m.inkGeneration(id))
+				}
 			}
 		}
 		current := hex.EncodeToString(h.Sum(nil))
@@ -410,6 +413,12 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 
 func (s *Store) wakeTablet(id string) {
 	s.changedLocked(id, "proposals")
+	s.wakeProposalWatcher(id)
+}
+
+// Handwriting only invalidates the All share. It must not feed back into
+// desktop library notifications or create a new signed tablet revision.
+func (s *Store) wakeProposalWatcher(id string) {
 	if wait, ok := s.proposalWake.LoadAndDelete(id); ok {
 		close(wait.(chan struct{}))
 	}

@@ -79,7 +79,7 @@ Screen Share uses the tablet’s native pen and display updates. The website sho
 
 ## ChatGPT
 
-[Connect ChatGPT to rmcsv](CHATGPT.md) to send PDFs and EPUBs, save text notes and create folders. You can enable search, share selected pages or all current and future synced documents, and allow renaming, moving and favoriting. The tablet can update the share on sync without a browser or desktop. The server can read uploads and explicitly shared information. Sharing works from the last prepared copy while your tablet sleeps. Update the proxy and server together, set `RMCSV_MCP_ORIGIN` and reconnect to choose permissions and duration.
+[Connect ChatGPT to rmcsv](CHATGPT.md) to send PDFs and EPUBs, save text notes and create folders. You can search handwriting, typed notes and PDFs, export page ranges as PDFs, and allow renaming, moving and favoriting. Choose selected pages or all current and future synced documents. Handwriting search uses the native app’s opt-in synced index. The tablet can update the share on sync without a browser or desktop. The server can read uploads and explicitly shared information. Sharing works from the last prepared copy while your tablet sleeps. Update the proxy and server together, set `RMCSV_MCP_ORIGIN` and reconnect to choose permissions and duration.
 
 ## Mac and Windows
 

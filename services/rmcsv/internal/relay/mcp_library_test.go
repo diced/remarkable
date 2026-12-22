@@ -56,7 +56,8 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 			t.Fatalf("missing %s", tool)
 		}
 	}
-	if strings.Contains(tools, "read_pages") || strings.Contains(tools, "search_library") {
+	if strings.Contains(tools, "read_pages") || strings.Contains(tools, "search_library") ||
+		strings.Contains(tools, "search_content") || strings.Contains(tools, "export_pdf") {
 		t.Fatal("create-only connection exposed library tools")
 	}
 	call := func(name string, args map[string]any, success bool) string {
@@ -114,6 +115,16 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	}
 	call("read_pages", map[string]any{"id": item, "pages": []int{1}}, false)
 	call("read_pages", map[string]any{"id": item, "pages": []int{2, 2}}, false)
+	call("read_pages", map[string]any{"id": item, "page_range": "2", "mode": "ocr"}, false)
+	call("search_content", map[string]any{"query": "Research"}, false)
+	call("export_pdf", map[string]any{"id": item}, false)
+	call("export_pdf", map[string]any{"id": item, "page_range": "1-2"}, false)
+	if os.Getenv("RMCSV_MCP_RENDERER_DIR") != "" {
+		body := call("export_pdf", map[string]any{"id": item, "pages": []int{2}, "delivery": "inline"}, true)
+		if !strings.Contains(body, `"blob":"JVBER`) || strings.Contains(body, "/mcp/exports/") {
+			t.Fatal("selected-only inline export was not an embedded PDF")
+		}
+	}
 	call("list_folder", map[string]any{"folder_id": item}, false)
 	if body := call("list_folder", map[string]any{"folder_id": folder}, true); !strings.Contains(body, item) || !strings.Contains(body, `"total":1`) {
 		t.Fatal("folder filter failed")

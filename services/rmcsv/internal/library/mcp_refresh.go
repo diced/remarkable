@@ -75,6 +75,7 @@ func RefreshMCP(ctx context.Context, o *vault.Owner, preview MCPPreview) error {
 		return errSharePermission
 	}
 	prior := make(map[string][]string)
+	previous := s.Documents
 	for _, d := range s.Documents {
 		for _, f := range d.Files {
 			prior[f.Hash] = f.Chunks
@@ -85,6 +86,9 @@ func RefreshMCP(ctx context.Context, o *vault.Owner, preview MCPPreview) error {
 	}
 	if s.All {
 		if err = copyMCPFiles(ctx, o, &r, key, s, prior); err != nil {
+			return err
+		}
+		if err = copyMCPOCR(ctx, o, &r, key, s, previous); err != nil {
 			return err
 		}
 		seen := make(map[string]bool)
@@ -147,13 +151,9 @@ func copyMCPFiles(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, key [
 				remaining -= int64(n)
 				sealed := box.Seal(nil, nil, plain, aad)
 				clear(plain)
-				address := digest(sealed)
-				_, status, err := request(ctx, &o.Access, o.WriteToken, "PUT", "/chatgpt/"+r.Connection+"/"+address, sealed, 4096)
+				address, err := putMCPChunk(ctx, o, r, sealed)
 				if err != nil {
 					return err
-				}
-				if status != http.StatusNoContent {
-					return errors.New("unexpected ChatGPT file response")
 				}
 				f.Chunks[j] = address
 			}
@@ -164,4 +164,16 @@ func copyMCPFiles(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, key [
 		}
 	}
 	return nil
+}
+
+func putMCPChunk(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, sealed []byte) (string, error) {
+	address := digest(sealed)
+	_, status, err := request(ctx, &o.Access, o.WriteToken, "PUT", "/chatgpt/"+r.Connection+"/"+address, sealed, 4096)
+	if err != nil {
+		return "", err
+	}
+	if status != http.StatusNoContent {
+		return "", errors.New("unexpected ChatGPT file response")
+	}
+	return address, nil
 }

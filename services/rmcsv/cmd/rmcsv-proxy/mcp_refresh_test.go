@@ -193,6 +193,22 @@ func TestMCPAutomaticSync(t *testing.T) {
 		t.Fatal("backup changed")
 	}
 	manage := "/mcp/connection?vault=" + o.Vault
+	// Saving the same all-document permission must never replace a ready
+	// tablet copy with the browser's metadata-only bootstrap snapshot.
+	request("PUT", manage, o.ReadToken, encode(map[string]any{"connection": conn, "autoProof": proof, "snapshot": box, "all": true}), 204)
+	if !strings.Contains(call("search_library", struct{}{}), `"all_pages":true`) {
+		t.Fatal("refresh made previously shared files unavailable")
+	}
+	check(backend.refreshMCP(ctx))
+	// Return to catalog only. This is a real consent change so it retires
+	// the old share immediately, even with the tablet asleep.
+	share.All = false
+	catalog, err := share.Seal(o.Vault, conn, key)
+	check(err)
+	request("PUT", manage, o.ReadToken, encode(map[string]any{"connection": conn, "snapshot": catalog}), 204)
+	if strings.Contains(call("search_library", struct{}{}), `"all_pages":true`) {
+		t.Fatal("selection change retained the previous files")
+	}
 	// The relay can read a shared copy with the access token but cannot
 	// manufacture an authenticated automatic refresh from that permission.
 	request("PUT", manage, o.ReadToken, encode(map[string]any{"connection": conn, "autoProof": strings.Repeat("0", 64), "snapshot": box, "all": true}), 204)

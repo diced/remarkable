@@ -135,11 +135,12 @@ export function strokeSVG(stroke: RmStroke, widths: number[]) {
     if (penColour === 'grey-overlap') ink = '#000000';
   }
   if (colour.a !== undefined) ink = 'rgb(' + [colour.r, colour.g, colour.b].join(',') + ')';
-  const alpha = colour.a
-    ? colour.a / 255
-    : pen === 'shader' || (marker && penColour === 'grey-overlap')
-      ? 0.251
-      : 1;
+  // Some SVG renderers ignore CSS darken, especially on transparent overlays.
+  // Keep the marker translucent there as well as in composited exports.
+  const alpha = Math.min(
+    colour.a ? colour.a / 255 : 1,
+    pen === 'shader' || (marker && penColour === 'grey-overlap') ? 0.251 : marker ? 0.4 : 1,
+  );
   const opacity =
     (alpha === 1 ? '' : ' opacity="' + coord(alpha) + '"') + (marker ? ' style="mix-blend-mode:darken"' : '');
   const first = points[0],

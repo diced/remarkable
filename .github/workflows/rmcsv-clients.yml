@@ -6,6 +6,7 @@ on:
       - 'services/rmcsv/cmd/rmcsv-*/**'
       - 'services/rmcsv/internal/**'
       - 'services/rmcsv/site/**'
+      - 'services/rmcsv/search/**'
       - 'services/rmcsv/go.mod'
       - 'services/rmcsv/go.sum'
       - '.github/workflows/rmcsv-clients.yml'
@@ -85,7 +86,17 @@ jobs:
           corepack pnpm fmt:check
           corepack pnpm build
           corepack pnpm build:renderer
+          rustc --edition=2024 -O ../search/main.rs -o renderer-dist/search
+          rustc --edition=2024 --test ../search/main.rs -o "$RUNNER_TEMP/search-tests"
+          "$RUNNER_TEMP/search-tests"
           node --experimental-strip-types --test test/*.test.ts
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version-file: services/rmcsv/go.mod
+          cache: false
+      - name: Exercise the bundled renderer and search worker through MCP
+        working-directory: services/rmcsv
+        run: RMCSV_MCP_RENDERER_DIR="$PWD/site" go test -mod=readonly -race -run 'MCP|HostedChatGPT' ./internal/relay ./cmd/rmcsv-proxy
       - name: Package static reader
         working-directory: services/rmcsv/site/dist
         run: zip -q -r "$GITHUB_WORKSPACE/rmcsv-reader-site.zip" .

@@ -83,7 +83,8 @@ function extendSheet(page: PDFPage, art: Artwork) {
   page.setCropBox(box.x - l, box.y - b, box.width + l + r, box.height + b + t);
 }
 
-async function readArtwork(book: RenderedDocument, index: number, signal: AbortSignal) {
+type PDFBook = Pick<RenderedDocument, 'pages' | 'renderArtwork' | 'render'>;
+async function readArtwork(book: PDFBook, index: number, signal: AbortSignal) {
   try {
     return await book.renderArtwork(index, signal);
   } catch {
@@ -92,9 +93,14 @@ async function readArtwork(book: RenderedDocument, index: number, signal: AbortS
   }
 }
 
+export function sourceDimensions(page: PDFPage) {
+  const display = overlayPlacement(page);
+  const unit = page.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber() ?? 1;
+  return { width: display.width * unit, height: display.height * unit };
+}
+
 type SourcePDF = Awaited<ReturnType<typeof openSource>>;
-async function openSource(book: RenderedDocument, signal: AbortSignal) {
-  const bytes = await book.originalPDF(signal);
+export async function openSource(bytes: Uint8Array, signal: AbortSignal) {
   try {
     signal.throwIfAborted();
     const input = await PDFDocument.load(bytes, { updateMetadata: false });
@@ -107,13 +113,14 @@ async function openSource(book: RenderedDocument, signal: AbortSignal) {
 }
 
 type Progress = (done: number, total: number) => void;
-async function pdfBytes(
-  book: RenderedDocument,
+export async function pdfBytes(
+  book: PDFBook,
   pages: number[],
   source: SourcePDF | undefined,
   signal: AbortSignal,
   warn: (messages: string[]) => void,
   progress: Progress,
+  options: { maxBytes?: number; parseSVG?: Parameters<typeof vectorArtwork>[1] } = {},
 ) {
   signal.throwIfAborted();
   const output = await PDFDocument.create();
@@ -122,6 +129,10 @@ async function pdfBytes(
   // A single pdf-lib copier shares fonts and images across visible originals.
   // Decide visibility while rendering so hidden originals never enter the output.
   const copier = source && PDFObjectCopier.for(source.input.context, output.context);
+  const maxBytes = options.maxBytes ?? limit;
+  function checkSize(bytes: number) {
+    if (bytes > maxBytes) throw Error('This PDF exceeds the ' + (maxBytes >> 20) + ' MiB export limit.');
+  }
   let embeddedSize = 0;
   for (const [position, number] of pages.entries()) {
     signal.throwIfAborted();
@@ -141,13 +152,22 @@ async function pdfBytes(
       if (art) {
         warn(art.warnings);
         if (page) extendSheet(page, art);
+        if (
+          sheet.sourcePage === null &&
+          !sheet.scene &&
+          (!sheet.template || sheet.template.toLowerCase() === 'blank')
+        ) {
+          output.addPage([art.width, art.height]);
+          progress(position + 1, pages.length);
+          continue;
+        }
       }
       if (art && (page || sheet.sourcePage === null || !art.documentVisible)) {
-        const form = vectorArtwork(art.svg);
+        const form = vectorArtwork(art.svg, options.parseSVG);
         const images = form ? await embedArtworkImages(output, form.images, signal) : null;
         if (form && images) {
           embeddedSize += form.size;
-          if (embeddedSize > limit) throw Error('This PDF exceeds the 256 MiB browser export limit.');
+          checkSize(embeddedSize);
           const target = page ?? output.addPage([art.width, art.height]);
           drawVectorPage(
             target,
@@ -167,7 +187,7 @@ async function pdfBytes(
       try {
         signal.throwIfAborted();
         embeddedSize += bytes.length;
-        if (embeddedSize > limit) throw Error('This PDF exceeds the 256 MiB browser export limit.');
+        checkSize(embeddedSize);
         const png = await output.embedPng(bytes);
         const dest = page ?? output.addPage([result.width, result.height]);
         dest.drawImage(
@@ -184,7 +204,7 @@ async function pdfBytes(
   signal.throwIfAborted();
   const result = await output.save();
   signal.throwIfAborted();
-  if (result.length > limit) throw Error('This PDF exceeds the 256 MiB browser export limit.');
+  checkSize(result.length);
   return new Uint8Array(result.buffer as ArrayBuffer, result.byteOffset, result.byteLength);
 }
 
@@ -236,7 +256,7 @@ export async function exportDocument(
   };
   const source =
     (format === 'pdf' || format === 'zip') && pages.some((n) => book.pages[n - 1].sourcePage !== null)
-      ? await openSource(book, signal)
+      ? await openSource(await book.originalPDF(signal), signal)
       : undefined;
   try {
     if (format === 'pdf') {

@@ -6,11 +6,13 @@ on:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
+      - 'services/rmcsv/search/**'
       - '.github/workflows/rmcsv-native-windows.yml'
   pull_request:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
+      - 'services/rmcsv/search/**'
       - '.github/workflows/rmcsv-native-windows.yml'
 
 permissions:

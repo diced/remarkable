@@ -155,6 +155,13 @@ func (m *mcpService) saveGrant(vault string, g *mcpGrant, snapshot []byte) error
 	if manual && (g.autoRefresh() || prev.autoRefresh()) {
 		m.store.wakeTablet(vault)
 	}
+	if len(snapshot) != 0 || !g.shared() {
+		m.progress.Delete(vault)
+		m.exports.forget(vault)
+		if manual || !g.shared() {
+			m.cache.forget(vault)
+		}
+	}
 	return m.retireShare(vault, prev, *g)
 }
 
@@ -180,6 +187,9 @@ func (m *mcpService) revokeGrant(vault string) error {
 	if err := removeOptional(m.grantPath(vault)); err != nil {
 		return err
 	}
+	m.cache.forget(vault)
+	m.exports.forget(vault)
+	m.progress.Delete(vault)
 	if json.Unmarshal(record, &g) == nil {
 		return m.retireShare(vault, g, mcpGrant{})
 	}

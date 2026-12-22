@@ -1,6 +1,6 @@
 //! One encrypted posting list per document. The same index serves Find,
 //! library search and the background worker, scoped to this signed-in session.
-use super::{Line, Query, Target, Word};
+use super::{Line, Query, Target, Word, matching::gram};
 use serde::{Deserialize, Serialize};
 use std::{
     borrow::Cow,
@@ -106,11 +106,6 @@ mod deltas {
 // Each posting packs a three-byte substring hash and a sheet number.
 // The document reader caps page counts at 20,000. Hash collisions only
 // cost a candidate check; the original text decides every match.
-fn gram(bytes: &[u8]) -> u32 {
-    let key = u32::from_be_bytes([0, bytes[0], bytes[1], bytes[2]]);
-    key.wrapping_mul(0x9e37_79b1) & 0xffff_0000
-}
-
 impl Record {
     pub fn new(source: [u8; 32]) -> Self {
         Self {
@@ -192,16 +187,6 @@ impl Record {
             self.index_bytes() + self.pages.iter().map(|s| s.bytes()).sum::<usize>()
         })
     }
-}
-
-pub(super) fn keys(text: &str, fuzzy: bool) -> Vec<u32> {
-    if !fuzzy {
-        return text.as_bytes().windows(3).map(gram).collect();
-    }
-    // Space candidates by characters, even when a character spans multiple bytes.
-    text.char_indices()
-        .filter_map(|(i, _)| text.as_bytes()[i..].get(..3).map(gram))
-        .collect()
 }
 
 // Compact per-document presence map for an open library search. Hash

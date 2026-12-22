@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
+      - 'services/rmcsv/search/**'
       - 'apps/rmcsv-ios/AppIcon.icon/**'
       - 'extensions/clipboard/cmd/rmcsv-link/**'
       - 'extensions/clipboard/internal/transport/**'
@@ -15,6 +16,7 @@ on:
     paths:
       - 'apps/rmcsv-native/**'
       - 'apps/rmcsv-core/**'
+      - 'services/rmcsv/search/**'
       - 'apps/rmcsv-ios/AppIcon.icon/**'
       - 'extensions/clipboard/cmd/rmcsv-link/**'
       - 'extensions/clipboard/internal/transport/**'

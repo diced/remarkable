@@ -60,11 +60,40 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 		return errors.New("ChatGPT refresh requires the current encryption period")
 	}
 	next := wire.MCPSnapshot{
+		InkReset:  s.InkReset,
 		All:       s.All,
 		Ready:     s.All,
 		Base:      base64.StdEncoding.EncodeToString(o.Checkpoint.Signature),
 		Created:   time.Now().UnixMilli(),
 		Documents: []wire.MCPDocument{},
+	}
+	// An OCR upload or clear can wake us between tablet revisions. The
+	// authenticated All snapshot already contains the verified metadata and
+	// live-page filter for this exact root. Rebuild the transfer plan using
+	// the signed manifest without rereading every descriptor.
+	if s.All && s.Ready && s.Base == next.Base {
+		for _, prior := range s.Documents {
+			d := prior
+			d.Files = nil
+			for _, f := range prior.Files {
+				if f.Path == d.ID+".ocr" {
+					continue
+				}
+				e, ok := m.find(f.Path)
+				if !ok || e.Dir || e.Hash != f.Hash || e.Size != f.Size {
+					return errFileChecksum
+				}
+				f.Chunks = slices.Clone(e.Chunks)
+				d.Files = append(d.Files, f)
+			}
+			d.OCRVersion = m.mcpInkVersion(o.Key, &d)
+			next.Documents = append(next.Documents, d)
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		*s = next
+		return nil
 	}
 	var details []wire.MCPDocument
 	docs, err := m.readCatalog(ctx, &o.Access, func(meta nativeMetadata) {
@@ -114,6 +143,9 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 		}
 		d := details[i]
 		d.ID, d.Title, d.Kind, d.Parent, d.Folder = doc.ID, doc.Title, doc.Kind, doc.Parent, doc.Folder
+		if s.All {
+			d.OCRVersion = m.mcpInkVersion(o.Key, &d)
+		}
 		if old, ok := selected[d.ID]; ok && d.Kind == old.Kind && d.Kind != "folder" {
 			if err := refreshMCPSheets(ctx, o, m, previous, &d, old, next.Created, s.Created, preview); err != nil {
 				return err
@@ -169,11 +201,11 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 		}
 		// For PDFs without an explicit native page list only the renderer
 		// can determine an exact count. Zero means unknown.
-		pages, err := mcpSheetOrder(raw, scenes, pdf, 0, nil, removed)
+		pages, err := wire.MCPSheetOrder(raw, scenes, pdf, 0, nil, removed)
 		if err == nil {
 			d.PageCount = len(pages)
 			for _, page := range pages {
-				delete(removed, page.id)
+				delete(removed, page.ID)
 			}
 			if pdf && pages == nil {
 				// An unindexed PDF may use numeric scene basenames for
@@ -213,7 +245,7 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 		content, ok := m.find(doc.ID + ".content")
 		canRead := ok && !content.Dir && content.Size <= 16<<20
 		for e := range m.packageMembers(doc.ID) {
-			if !e.Dir && wire.ValidMCPFile(doc.ID, e.Path) && (canRead || !strings.HasPrefix(e.Path, doc.ID+"/")) {
+			if !e.Dir && e.Path != doc.ID+".ocr" && wire.ValidMCPFile(doc.ID, e.Path) && (canRead || !strings.HasPrefix(e.Path, doc.ID+"/")) {
 				details[i].Files = append(details[i].Files, wire.MCPFile{
 					Path: e.Path, Size: e.Size, Hash: e.Hash, Chunks: slices.Clone(e.Chunks),
 				})
@@ -229,7 +261,7 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 }
 
 type mcpPageSet struct {
-	pages    []mcpSheet
+	pages    []wire.MCPSheet
 	scenes   map[string]string
 	manifest *manifest
 	doc      string
@@ -241,14 +273,14 @@ func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPD
 		if !e.Dir && strings.HasPrefix(e.Path, d.ID+"/") && strings.HasSuffix(e.Path, ".rm") {
 			id := strings.TrimSuffix(path.Base(e.Path), ".rm")
 			if set.scenes[id] != "" {
-				return nil, errMCPPages
+				return nil, wire.ErrMCPPages
 			}
 			set.scenes[id] = e.Path
 		}
 	}
 	content, ok := m.find(d.ID + ".content")
 	if !ok || content.Dir || content.Size > 16<<20 {
-		return nil, errMCPPages
+		return nil, wire.ErrMCPPages
 	}
 	raw, err := readDescriptor(ctx, &o.Access, o.Key, *content, nil)
 	if err != nil {
@@ -258,7 +290,7 @@ func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPD
 	var templates []string
 	if e, ok := m.find(d.ID + ".pagedata"); ok {
 		if e.Dir || e.Size > 2<<20 {
-			return nil, errMCPPages
+			return nil, wire.ErrMCPPages
 		}
 		data, err := readDescriptor(ctx, &o.Access, o.Key, *e, nil)
 		if err != nil {
@@ -268,17 +300,17 @@ func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPD
 		clear(data)
 	}
 	_, pdf := m.find(d.ID + ".pdf")
-	set.pages, err = mcpSheetOrder(raw, set.scenes, pdf, d.PageCount, templates, nil)
+	set.pages, err = wire.MCPSheetOrder(raw, set.scenes, pdf, d.PageCount, templates, nil)
 	return set, err
 }
 
-func (set *mcpPageSet) lookup(id string) (mcpSheet, int) {
-	var p mcpSheet
+func (set *mcpPageSet) lookup(id string) (wire.MCPSheet, int) {
+	var p wire.MCPSheet
 	number := 0
 	for i, sheet := range set.pages {
-		if sheet.id == id {
+		if sheet.ID == id {
 			if number != 0 {
-				return mcpSheet{}, 0 // Ambiguous legacy ID.
+				return wire.MCPSheet{}, 0 // Ambiguous legacy ID.
 			}
 			p, number = sheet, i+1
 		}
@@ -289,17 +321,17 @@ func (set *mcpPageSet) lookup(id string) (mcpSheet, int) {
 // The first hex digit distinguishes a synthetic offset, a native sheet and a
 // sheet with ink. Bind the remaining digest to the rendered inputs only. A
 // reorder or an unrelated edit in .content must not replace a sharp original.
-func (set *mcpPageSet) inputs(key []byte, p mcpSheet) (string, map[string]NativeObject) {
+func (set *mcpPageSet) inputs(key []byte, p wire.MCPSheet) (string, map[string]NativeObject) {
 	files := make(map[string]NativeObject)
 	tag := "0"
-	if p.stable {
+	if p.Stable {
 		tag = "1"
-		if set.scenes[p.id] != "" {
+		if set.scenes[p.ID] != "" {
 			tag = "2"
 		}
 	}
 	h := hmac.New(sha256.New, key)
-	h.Write([]byte("rmcsv/v2/chatgpt/sheet\x00" + set.doc + "\x00" + p.id + "\x00" + strconv.FormatInt(p.source, 10) + "\x00" + p.template))
+	h.Write([]byte("rmcsv/v2/chatgpt/sheet\x00" + set.doc + "\x00" + p.ID + "\x00" + strconv.FormatInt(p.Source, 10) + "\x00" + p.Template))
 	for e := range set.manifest.packageMembers(set.doc) {
 		if e.Dir {
 			continue
@@ -307,13 +339,13 @@ func (set *mcpPageSet) inputs(key []byte, p mcpSheet) (string, map[string]Native
 		name := e.Path
 		switch {
 		case name == set.doc+".content", name == set.doc+".pagedata", name == set.doc+".pdf", name == set.doc+".epub":
-		case name == set.scenes[p.id], strings.HasPrefix(name, set.doc+"/"+p.id+"/"):
-		case strings.HasSuffix(name, ".template") && path.Base(name) == p.template+".template":
+		case name == set.scenes[p.ID], strings.HasPrefix(name, set.doc+"/"+p.ID+"/"):
+		case strings.HasSuffix(name, ".template") && path.Base(name) == p.Template+".template":
 		default:
 			continue
 		}
 		files[name] = NativeObject{Hash: e.Hash, Size: e.Size, Chunks: e.Chunks, Epoch: set.manifest.Epoch}
-		if p.stable && (name == set.doc+".content" || name == set.doc+".pagedata") {
+		if p.Stable && (name == set.doc+".content" || name == set.doc+".pagedata") {
 			continue // Already represented by the selected source and template.
 		}
 		h.Write([]byte("\x00" + name + "\x00" + e.Hash))
@@ -361,13 +393,13 @@ func refreshMCPSheets(ctx context.Context, o *vault.Owner, m, previous *manifest
 		case p.Version == "":
 			// The old revision is outside recent history. A numeric ID may
 			// have been a fallback position in the old document.
-			if _, err := strconv.Atoi(p.ID); err == nil || !sheet.stable {
+			if _, err := strconv.Atoi(p.ID); err == nil || !sheet.Stable {
 				continue
 			}
 		case p.Version == version:
-		case !sheet.stable || p.Version[0] == '0' || (p.Version[0] == '2' && current.scenes[p.ID] == ""):
+		case !sheet.Stable || p.Version[0] == '0' || (p.Version[0] == '2' && current.scenes[p.ID] == ""):
 			continue // Never follow a synthetic position or a deleted scene.
-		case preview != nil && sheet.source != -2:
+		case preview != nil && sheet.Source != -2:
 			if jpeg := preview(d.ID, p.ID, files); len(jpeg) > 0 && len(jpeg) <= 1<<20 {
 				p.JPEG, p.Captured, p.Preview, p.Version = jpeg, now, true, version
 			}

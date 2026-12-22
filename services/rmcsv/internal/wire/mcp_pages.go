@@ -1,11 +1,10 @@
-package library
+package wire
 
 import (
 	"cmp"
 	"encoding/json"
 	"errors"
 	"math"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,22 +13,20 @@ import (
 
 // Mirror the web reader's viewer/pages.ts. Only explicit native IDs and
 // legacy scene basenames identify sheets independently of their positions.
-type mcpSheet struct {
-	id, index, template string
-	order               int
-	source              int64
-	stable              bool
+type MCPSheet struct {
+	ID, Template string
+	index        string
+	order        int
+	Source       int64
+	Stable       bool
 }
 
-var (
-	mcpSheetID  = regexp.MustCompile(`^[A-Za-z0-9_-]{1,120}$`)
-	errMCPPages = errors.New("invalid native page list")
-)
+var ErrMCPPages = errors.New("invalid native page list")
 
 func sheetID(v any) string {
 	switch v := v.(type) {
 	case string:
-		if mcpSheetID.MatchString(v) {
+		if mcpPageID.MatchString(v) {
 			return v
 		}
 	case float64:
@@ -71,7 +68,8 @@ func sheetSource(v any) int64 {
 	return -2
 }
 
-func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount int, templates []string, deleted map[string]bool) ([]mcpSheet, error) {
+// MCPSheetOrder parses the native document order, recording explicit tombstones when requested.
+func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount int, templates []string, deleted map[string]bool) ([]MCPSheet, error) {
 	const limit = 20000
 	var content struct {
 		Modern struct {
@@ -82,15 +80,15 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		Redirects []any `json:"redirectionPageMap"`
 	}
 	if json.Unmarshal(raw, &content) != nil || len(content.Modern.Pages) > 100000 {
-		return nil, errMCPPages
+		return nil, ErrMCPPages
 	}
 	modern := content.Modern.Pages
 	if modern != nil && (len(modern) > 0 || !hasPDF) {
-		pages := make([]mcpSheet, 0, min(limit, len(modern)))
+		pages := make([]MCPSheet, 0, min(limit, len(modern)))
 		byID := make(map[string]int)
 		for order, row := range modern {
 			if row == nil {
-				return nil, errMCPPages
+				return nil, ErrMCPPages
 			}
 			id := sheetID(row["id"])
 			if sheetDeleted(row["deleted"]) {
@@ -102,7 +100,7 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 			idx := sheetField(row["idx"])
 			index, ok := idx.(string)
 			if id == "" || (!ok && idx != nil) {
-				return nil, errMCPPages
+				return nil, ErrMCPPages
 			}
 			// Browser string comparison sorts by UTF-16 code units.
 			var units strings.Builder
@@ -111,7 +109,7 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 				units.WriteByte(byte(unit))
 			}
 			template, _ := sheetField(row["template"]).(string)
-			p := mcpSheet{id: id, index: units.String(), order: order, source: sheetSource(sheetField(row["redir"])), template: template, stable: true}
+			p := MCPSheet{ID: id, index: units.String(), order: order, Source: sheetSource(sheetField(row["redir"])), Template: template, Stable: true}
 			if i, exists := byID[id]; exists {
 				if p.index < pages[i].index {
 					pages[i] = p
@@ -119,12 +117,12 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 				continue
 			}
 			if len(pages) == limit {
-				return nil, errMCPPages
+				return nil, ErrMCPPages
 			}
 			byID[id] = len(pages)
 			pages = append(pages, p)
 		}
-		slices.SortFunc(pages, func(a, b mcpSheet) int {
+		slices.SortFunc(pages, func(a, b MCPSheet) int {
 			return cmp.Or(strings.Compare(a.index, b.index), cmp.Compare(a.order, b.order))
 		})
 		return pages, nil
@@ -138,16 +136,16 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		if count != "" {
 			n, err := strconv.ParseFloat(count, 64)
 			if err != nil {
-				return nil, errMCPPages
+				return nil, ErrMCPPages
 			}
 			stated = n
 		}
 	case nil:
 	default:
-		return nil, errMCPPages
+		return nil, ErrMCPPages
 	}
 	if stated < 0 || stated > limit || math.Trunc(stated) != stated {
-		return nil, errMCPPages
+		return nil, ErrMCPPages
 	}
 	count := max(int(stated), len(content.Pages), len(content.Redirects))
 	var fallback []string
@@ -168,30 +166,30 @@ func mcpSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		}
 	}
 	if count < 0 || count > limit {
-		return nil, errMCPPages
+		return nil, ErrMCPPages
 	}
-	pages := make([]mcpSheet, count)
+	pages := make([]MCPSheet, count)
 	for i := range pages {
 		p := &pages[i]
-		p.source = -1
+		p.Source = -1
 		switch {
 		case i < len(content.Pages) && content.Pages[i] != nil:
-			p.id, p.stable = sheetID(content.Pages[i]), true
+			p.ID, p.Stable = sheetID(content.Pages[i]), true
 		case i < len(fallback):
-			p.id, p.stable = sheetID(fallback[i]), true
+			p.ID, p.Stable = sheetID(fallback[i]), true
 		default:
-			p.id = strconv.Itoa(i)
+			p.ID = strconv.Itoa(i)
 		}
-		if p.id == "" {
-			return nil, errMCPPages
+		if p.ID == "" {
+			return nil, ErrMCPPages
 		}
 		if i < len(content.Redirects) {
-			p.source = sheetSource(content.Redirects[i])
+			p.Source = sheetSource(content.Redirects[i])
 		} else if hasPDF {
-			p.source = int64(i)
+			p.Source = int64(i)
 		}
 		if i < len(templates) {
-			p.template = strings.TrimSuffix(templates[i], "\r")
+			p.Template = strings.TrimSuffix(templates[i], "\r")
 		}
 	}
 	return pages, nil

@@ -1,18 +1,31 @@
 import { isRecord } from '../src/protocol/types';
+import type { RenderRequest } from './pages';
 
 // The relay bounds stdin and the lifetime of this single-use process. A path
 // in the manifest is only a lookup key for the bytes immediately following it.
-function manifest(header: Buffer) {
+function manifest(header: Buffer): RenderRequest {
   const request: unknown = JSON.parse(header.toString('utf8'));
   if (!isRecord(request)) throw Error();
-  const { id, pages, files } = request;
+  const { id, files, action = 'render' } = request;
+  const width = action === 'render' ? (request.width ?? 1440) : 1440;
+  const paths = request.paths ?? [];
+  const pages = request.pages ?? [];
   if (
     typeof id !== 'string' ||
     !/^[a-zA-Z0-9_-]{1,120}$/.test(id) ||
     !Array.isArray(pages) ||
-    pages.length < 1 ||
-    pages.length > 3 ||
+    (action !== 'render' && action !== 'text' && action !== 'pdf') ||
+    typeof width !== 'number' ||
+    !Number.isInteger(width) ||
+    width < 128 ||
+    width > 3072 ||
+    (action === 'render' && (pages.length < 1 || pages.length > 48)) ||
+    pages.length > 20_000 ||
     pages.some((page) => !Number.isSafeInteger(page) || page < 1) ||
+    !Array.isArray(paths) ||
+    paths.some(
+      (path) => typeof path !== 'string' || (!path.startsWith(id + '.') && !path.startsWith(id + '/')),
+    ) ||
     !Array.isArray(files)
   )
     throw Error();
@@ -34,7 +47,14 @@ function manifest(header: Buffer) {
     data.set(path, new Uint8Array(size));
     remaining -= size;
   }
-  return { id, pages: pages as number[], data };
+  return {
+    id,
+    pages: pages as number[],
+    data,
+    paths: [...new Set<string>([...paths, ...data.keys()])],
+    action,
+    width,
+  };
 }
 
 // Read into independent buffers. PDF.js takes ownership of its original, so
@@ -51,7 +71,7 @@ async function input() {
       const end = chunk.indexOf(10);
       const part = end === -1 ? chunk : chunk.subarray(0, end);
       length += part.length;
-      if (length > 4 << 20) throw Error();
+      if (length > 16 << 20) throw Error();
       header.push(part);
       if (end === -1) continue;
       request = manifest(Buffer.concat(header));
@@ -81,7 +101,15 @@ process.env.DISABLE_SYSTEM_FONTS_LOAD = '1';
 try {
   const request = await input();
   const { render } = await import('./pages');
-  process.stdout.write(JSON.stringify(await render(request)));
+  const output = await render(request);
+  // Avoid duplicating large PDF buffers as two or three base64 strings.
+  if ('pdf' in output) {
+    process.stdout.write(
+      '{"count":' + output.count + ',"warnings":' + JSON.stringify(output.warnings) + ',"pdf":"',
+    );
+    process.stdout.write(output.pdf.toString('base64'));
+    process.stdout.write('"}');
+  } else process.stdout.write(JSON.stringify(output));
 } catch {
   process.exitCode = 1;
 }

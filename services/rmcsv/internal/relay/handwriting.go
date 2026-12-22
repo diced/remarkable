@@ -33,6 +33,69 @@ type inkStore struct {
 	records    map[string]string
 	bytes      int64
 	generation string
+	// Guarded by the vault stripe alone. The desktop cursor above fences
+	// clears, but intentionally stays valid through a batch of PUTs.
+	autoInk, lastStamp string
+	reset              string
+	resetLoaded        bool
+}
+
+// This marker sits outside the record directory so a clear remains visible
+// across a restart or a quick repopulation of the same document versions.
+func (d *inkStore) resetPath() string { return d.dir + ".reset" }
+
+func (d *inkStore) resetLocked() string {
+	if !d.resetLoaded {
+		raw, err := readSmall(d.resetPath(), 64)
+		if err == nil && wire.ValidID(string(raw)) {
+			d.reset = string(raw)
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			// An unreadable marker cannot match an approved generation.
+			return "invalid"
+		}
+		d.resetLoaded = true
+	}
+	return d.reset
+}
+
+// Caller holds the vault stripe. A mismatch with snapshot.InkReset means
+// even an offline tablet's formerly shared OCR must no longer be served.
+func (m *mcpService) inkReset(vault string) string {
+	return m.store.inkFor(vault).resetLocked()
+}
+
+// A directory timestamp survives restarts. A changed file is atomically
+// renamed into this directory, so individual packets need not be opened.
+func (d *inkStore) stamp() string {
+	reset := d.resetLocked()
+	info, err := os.Stat(d.dir)
+	if err != nil {
+		return tokenHash("empty handwriting:" + reset)
+	}
+	return tokenHash("handwriting:" + reset + ":" + strconv.FormatInt(info.ModTime().UnixNano(), 10))
+}
+
+// Called with the vault stripe held. Never acquire inkStore.mu here:
+// writers acquire it before the stripe to fence stale desktop uploads.
+func (m *mcpService) inkGeneration(vault string) string {
+	d := m.store.inkFor(vault)
+	if d.autoInk == "" {
+		d.autoInk = d.stamp()
+		d.lastStamp = d.autoInk
+	}
+	return d.autoInk
+}
+
+func (s *Store) changedInkLocked(id string, d *inkStore) {
+	stamp := d.stamp()
+	if stamp == d.lastStamp {
+		// Coarse filesystem clocks can give two renames the same time.
+		d.autoInk = randomID()
+	} else {
+		d.autoInk = stamp
+	}
+	d.lastStamp = stamp
+	s.wakeProposalWatcher(id)
 }
 
 func (s *Store) inkFor(id string) *inkStore {
@@ -259,6 +322,7 @@ func (s *Store) putInk(r *http.Request, id string, d *inkStore, name string) err
 	}
 	d.records[name] = version
 	d.bytes += n - old
+	s.changedInkLocked(id, d)
 	return syncDir(d.dir)
 }
 
@@ -290,9 +354,16 @@ func (s *Store) detachInk(id string, d *inkStore, cursor, old string) error {
 	if d.cursor(head) != cursor {
 		return errConflict
 	}
-	if err = os.Rename(d.dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	reset := randomID()
+	if err = writeAtomic(d.resetPath(), []byte(reset)); err != nil {
 		return err
 	}
+	d.reset, d.resetLoaded = reset, true
+	if err = os.Rename(d.dir, old); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		s.changedInkLocked(id, d)
+		return err
+	}
+	s.changedInkLocked(id, d)
 	d.records = nil
 	return syncDir(s.vaultDir(id))
 }

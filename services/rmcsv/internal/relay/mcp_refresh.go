@@ -11,9 +11,14 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"rmcsv/internal/wire"
 )
+
+type mcpProgress struct {
+	Chunks, Bytes, UpdatedMS int64
+}
 
 // Only the tablet can authenticate the proof for this encrypted snapshot.
 func (g mcpGrant) autoRefresh() bool {
@@ -128,12 +133,25 @@ func (m *mcpService) refreshSnapshot(vault string, update *wire.MCPRefresh) (*wi
 		return nil, errDamaged
 	}
 	id := head.ID()
+	var ink, reset string
+	if g.All {
+		reset = m.inkReset(vault)
+		if reset != "" && !wire.ValidID(reset) {
+			return nil, errDamaged
+		}
+		ink = m.inkGeneration(vault)
+	}
+	current := g.AutoHead == id && (!g.All || g.AutoInk == ink)
 	if update != nil {
-		if update.Head != id || g.AutoHead == id || update.Connection != g.Connection || update.All != g.All ||
+		// Older tablets do not echo an ink generation and never send an
+		// OCR derivative. Updated tablets must still have the exact index
+		// they observed before fetching or reusing encrypted OCR chunks.
+		if update.Head != id || current || update.Connection != g.Connection || update.All != g.All ||
+			(update.InkGeneration != "" && (update.InkGeneration != ink || update.InkReset != reset)) ||
 			update.Mode != g.Mode || update.Expires != g.expires() || update.SnapshotID != g.SnapshotID {
 			return nil, errConflict
 		}
-		g.AutoProof, g.AutoHead = update.AutoProof, id
+		g.AutoProof, g.AutoHead, g.AutoInk = update.AutoProof, id, ink
 		if err := m.saveGrant(vault, &g, update.Snapshot); err != nil {
 			return nil, err
 		}
@@ -155,7 +173,7 @@ func (m *mcpService) refreshSnapshot(vault string, update *wire.MCPRefresh) (*wi
 		}
 		return nil, nil
 	}
-	if g.AutoHead == id {
+	if current {
 		return nil, nil
 	}
 	box, err := readSmall(m.snapshotPath(vault, g.SnapshotID), maxShareBox)
@@ -166,7 +184,9 @@ func (m *mcpService) refreshSnapshot(vault string, update *wire.MCPRefresh) (*wi
 		return nil, errDamaged
 	}
 	return &wire.MCPRefresh{
-		Connection: g.Connection, Mode: g.Mode, Expires: g.expires(), Head: id, All: g.All,
+		InkReset:      reset,
+		InkGeneration: ink,
+		Connection:    g.Connection, Mode: g.Mode, Expires: g.expires(), Head: id, All: g.All,
 		SnapshotID: g.SnapshotID, Snapshot: box, AutoProof: g.AutoProof,
 	}, nil
 }
@@ -304,5 +324,14 @@ func (m *mcpService) putMCPChunk(vault, connection, id string, r *http.Request) 
 	} else if !errors.Is(err, fs.ErrExist) {
 		return err
 	}
-	return writeAtomic(filepath.Join(dir, id), data)
+	if err := writeAtomic(filepath.Join(dir, id), data); err != nil {
+		return err
+	}
+	value, _ := m.progress.Load(vault)
+	progress, _ := value.(mcpProgress)
+	progress.Chunks++
+	progress.Bytes += int64(len(data))
+	progress.UpdatedMS = time.Now().UnixMilli()
+	m.progress.Store(vault, progress)
+	return nil
 }

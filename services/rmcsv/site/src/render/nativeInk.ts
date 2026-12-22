@@ -227,7 +227,7 @@ export async function nativeArtwork(
           visible(rect.x + rect.width + anchorX, rect.y + rect.height + anchorY);
           result.push(
             content(
-              `<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="rgb(${r},${g},${b})" fill-opacity=".4"/>`,
+              `<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="rgb(${r},${g},${b})" fill-opacity=".4" style="mix-blend-mode:darken"/>`,
             ),
           );
         }

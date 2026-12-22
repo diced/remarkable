@@ -98,6 +98,10 @@ func (m *mcpService) handler(next http.Handler) http.Handler {
 		case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server":
 			serve = m.metadata
 		default:
+			if strings.HasPrefix(path, "/mcp/exports/") {
+				serve = m.downloadPDF
+				break
+			}
 			// The native /v2 client may use a different address from the
 			// public OAuth origin. Keep this route off the browser allowlist.
 			if native, ok := strings.CutPrefix(path, "/v2/vaults/"); ok {

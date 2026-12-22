@@ -359,8 +359,9 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                   <>
                     <p>
                       Your rmcsv server and ChatGPT can read all current and future synced documents and pages
-                      outside Trash, including original files and handwriting. Use a server you trust. Your
-                      vault keys stay private.
+                      outside Trash, including original files and handwriting. ChatGPT can search synced
+                      recognition text and export shared pages as PDFs. Use a server you trust. Your vault
+                      keys stay private.
                     </p>
                     <p className={hintStyle}>
                       {!existing?.all && 'Bring your updated tablet online once to prepare access. '}
@@ -373,8 +374,8 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                     <p className={hintStyle}>
                       Sharing gives this server and ChatGPT the titles, folders, IDs, types, favorites and
                       modification dates of {docs.size.toLocaleString()} synced items, plus the pages you
-                      choose. It excludes Trash and pending changes. The shared copy works while the tablet
-                      sleeps.
+                      choose. ChatGPT can export those images as a PDF. It excludes Trash, pending changes and
+                      the handwriting index. The shared copy works while the tablet sleeps.
                     </p>
                     <label className='flex items-start gap-2'>
                       <input

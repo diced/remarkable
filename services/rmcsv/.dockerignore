@@ -4,6 +4,7 @@
 !cmd/rmcsv/*.go
 !internal/relay/*.go
 !internal/wire/*.go
+!search/*.rs
 !site/package.json
 !site/pnpm-lock.yaml
 !site/pnpm-workspace.yaml

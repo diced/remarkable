@@ -27,15 +27,17 @@ const (
 // MCPRefresh is exchanged only with the tablet writer. Head and SnapshotID
 // identify the signed revision and the encrypted selection being replaced.
 type MCPRefresh struct {
-	Connection string   `json:"connection"`
-	Mode       string   `json:"mode"`
-	Expires    int64    `json:"expires"`
-	Head       string   `json:"head"`
-	SnapshotID string   `json:"snapshotID"`
-	Snapshot   []byte   `json:"snapshot"`
-	AutoProof  string   `json:"autoProof"`
-	All        bool     `json:"all,omitempty"`
-	Keep       []string `json:"keep,omitempty"`
+	InkReset      string   `json:"inkReset,omitempty"`
+	InkGeneration string   `json:"inkGeneration,omitempty"`
+	Connection    string   `json:"connection"`
+	Mode          string   `json:"mode"`
+	Expires       int64    `json:"expires"`
+	Head          string   `json:"head"`
+	SnapshotID    string   `json:"snapshotID"`
+	Snapshot      []byte   `json:"snapshot"`
+	AutoProof     string   `json:"autoProof"`
+	All           bool     `json:"all,omitempty"`
+	Keep          []string `json:"keep,omitempty"`
 }
 
 var errInvalidShare = errors.New("invalid ChatGPT share")
@@ -44,6 +46,7 @@ var mcpPageID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,120}$`)
 // MCPSnapshot indexes a separately encrypted share. It contains selected
 // page images or references to complete shared files, never a vault key.
 type MCPSnapshot struct {
+	InkReset  string        `json:"inkReset,omitempty"`
 	All       bool          `json:"all,omitempty"`
 	Ready     bool          `json:"ready,omitempty"`
 	Base      string        `json:"base"`
@@ -51,16 +54,26 @@ type MCPSnapshot struct {
 	Documents []MCPDocument `json:"documents"`
 }
 type MCPDocument struct {
-	Files     []MCPFile `json:"files,omitempty"`
-	ID        string    `json:"id"`
-	Title     string    `json:"title"`
-	Parent    string    `json:"parent"`
-	Folder    string    `json:"folder"`
-	Kind      string    `json:"kind"`
-	Modified  *int64    `json:"modified"`
-	Pinned    bool      `json:"pinned"`
-	PageCount int       `json:"pageCount,omitempty"`
-	Pages     []MCPPage `json:"pages,omitempty"`
+	OCRVersion string    `json:"ocrVersion,omitempty"`
+	Files      []MCPFile `json:"files,omitempty"`
+	ID         string    `json:"id"`
+	Title      string    `json:"title"`
+	Parent     string    `json:"parent"`
+	Folder     string    `json:"folder"`
+	Kind       string    `json:"kind"`
+	Modified   *int64    `json:"modified"`
+	Pinned     bool      `json:"pinned"`
+	PageCount  int       `json:"pageCount,omitempty"`
+	Pages      []MCPPage `json:"pages,omitempty"`
+}
+
+// MCPOCRPage holds only the portable text of an authenticated desktop
+// recognition record. Page numbers exposed by MCP are one-based.
+type MCPOCRPage struct {
+	Number       int      `json:"number"`
+	Text         string   `json:"text"`
+	Alternatives []string `json:"alternatives,omitempty"`
+	Confidence   float64  `json:"confidence,omitempty"`
 }
 
 // MCPFile is a reference to a separately encrypted copy. It never contains
@@ -85,7 +98,7 @@ func ValidMCPFile(id, name string) bool {
 		return false
 	}
 	switch name {
-	case id + ".content", id + ".pagedata", id + ".pdf", id + ".epub":
+	case id + ".content", id + ".pagedata", id + ".pdf", id + ".epub", id + ".ocr":
 		return true
 	}
 	if strings.HasPrefix(name, id+"/") {
@@ -113,6 +126,9 @@ func (s *MCPSnapshot) ClearPages() {
 func validDocumentID(s string) bool { return len(s) == 36 && uuid.Validate(s) == nil }
 
 func (s *MCPSnapshot) Validate() error {
+	if s.InkReset != "" && (!s.All || !ValidID(s.InkReset)) {
+		return errInvalidShare
+	}
 	base, err := base64.StdEncoding.Strict().DecodeString(s.Base)
 	if err != nil || len(base) != 64 || len(s.Base) != 88 || s.Created <= 0 || s.Documents == nil || len(s.Documents) > 10000 || s.Ready && !s.All {
 		return errInvalidShare
@@ -120,6 +136,9 @@ func (s *MCPSnapshot) Validate() error {
 	docs := make(map[string]bool, len(s.Documents))
 	count := 0
 	for _, d := range s.Documents {
+		if d.OCRVersion != "" && (!s.Ready || !ValidID(d.OCRVersion) || (d.Kind != "notebook" && d.Kind != "pdf")) {
+			return errInvalidShare
+		}
 		if !validDocumentID(d.ID) || docs[d.ID] || d.Parent != "" && !validDocumentID(d.Parent) ||
 			d.Title == "" || len(d.Title) > 4096 || len(d.Folder) > 65536 || d.PageCount < 0 {
 			return errInvalidShare

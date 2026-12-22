@@ -119,7 +119,15 @@ const common =
   'style fill stroke stroke-width fill-opacity opacity stroke-opacity stroke-linejoin stroke-linecap stroke-miterlimit';
 // Only convert the finite, generated drawing vocabulary we understand. Masks,
 // text and unfamiliar SVG features use the composited canvas as a whole.
-export function vectorArtwork(svg: string): Form | null {
+export interface ArtworkElement {
+  readonly localName: string;
+  readonly firstElementChild: ArtworkElement | null;
+  readonly childElementCount: number;
+  readonly children: Iterable<ArtworkElement>;
+  getAttribute(key: string): string | null;
+  getAttributeNames(): string[];
+}
+export function vectorArtwork(svg: string, parse?: (svg: string) => ArtworkElement | null): Form | null {
   if (
     svg.length > 32_000_000 ||
     (svg.length > 16_000_000 &&
@@ -127,8 +135,8 @@ export function vectorArtwork(svg: string): Form | null {
   )
     return null;
   try {
-    const root = new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
-    if (root.localName !== 'svg') return null;
+    const root = parse ? parse(svg) : new DOMParser().parseFromString(svg, 'image/svg+xml').documentElement;
+    if (root?.localName !== 'svg') return null;
     const [x, y, width, height] = args(root.getAttribute('viewBox') ?? '');
     if (x !== 0 || y !== 0 || !(width > 0 && height > 0)) return null;
     const lines = ['1 0 0 -1 0 ' + numberToString(height) + ' cm'];
@@ -137,7 +145,7 @@ export function vectorArtwork(svg: string): Form | null {
     const images = new Map<string, string>(),
       clips = new Map<string, string>();
     let count = 0;
-    function visit(el: Element, depth: number) {
+    function visit(el: ArtworkElement, depth: number) {
       const kind = el.localName;
       if (!Object.hasOwn(shapes, kind) || depth > 80 || ++count > 16000) throw unsupported;
       const group = kind === 'svg' || kind === 'g' || kind === 'defs';

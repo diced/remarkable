@@ -33,7 +33,7 @@ func TestTabletShareRefresh(t *testing.T) {
 	store, err := Open(t.TempDir(), randomID())
 	check(err)
 	defer store.Close()
-	m := &mcpService{store: store, origin: "https://notes.example"}
+	m := &mcpService{store: store, origin: "https://notes.example", uploads: make(chan struct{}, 2)}
 	pub, key, err := ed25519.GenerateKey(nil)
 	check(err)
 	vault := hex.EncodeToString(pub)
@@ -51,6 +51,8 @@ func TestTabletShareRefresh(t *testing.T) {
 	}
 	head := commit(wire.Head{})
 	route := "/v2/vaults/" + vault + "/chatgpt"
+	inkURL := "/v2/vaults/" + vault + "/handwriting"
+	var inkCursor string
 	browser := "/mcp/connection?vault=" + vault
 	handler, err := store.WithMCP("", store)
 	check(err)
@@ -58,6 +60,9 @@ func TestTabletShareRefresh(t *testing.T) {
 		t.Helper()
 		r := httptest.NewRequest(method, m.origin+path, bytes.NewReader(body))
 		r.Header.Set("Authorization", "Bearer "+token)
+		if strings.HasPrefix(path, inkURL) && method != "GET" {
+			r.Header.Set("X-Rmcsv-Index", inkCursor)
+		}
 		if path == browser {
 			r.Header.Set("Origin", m.origin)
 		}
@@ -69,8 +74,7 @@ func TestTabletShareRefresh(t *testing.T) {
 		return w.Body.Bytes()
 	}
 	request("GET", route, writer, nil, 404)
-	handler, err = store.WithMCP(m.origin, store)
-	check(err)
+	handler = m.handler(store)
 	request("GET", route, writer, nil, 204)
 	request("GET", route, reader, nil, 401)
 	request("PUT", route, reader, nil, 401)
@@ -145,6 +149,10 @@ func TestTabletShareRefresh(t *testing.T) {
 	request("PUT", route+"/"+randomID()+"/"+id, writer, blob, 409)
 	request("PUT", path, writer, blob, 204)
 	request("PUT", path, writer, blob, 204)
+	value, ok := m.progress.Load(vault)
+	if progress, valid := value.(mcpProgress); !ok || !valid || progress.Chunks != 1 || progress.Bytes != int64(len(blob)) || progress.UpdatedMS <= 0 {
+		t.Fatal("invalid progress or duplicate chunk counted twice")
+	}
 	request("GET", path, writer, nil, 405)
 	request("GET", "/v2/vaults/"+vault+"/objects/"+id, reader, nil, 404)
 	read, err := m.readMCPChunk(vault, g.Connection, id)
@@ -174,6 +182,7 @@ func TestTabletShareRefresh(t *testing.T) {
 		func(r *wire.MCPRefresh) { r.Expires = 0 },
 		func(r *wire.MCPRefresh) { r.SnapshotID = randomID() },
 		func(r *wire.MCPRefresh) { r.All = false },
+		func(r *wire.MCPRefresh) { r.InkGeneration = randomID() },
 		func(r *wire.MCPRefresh) { r.Keep = []string{randomID()} },
 	} {
 		stale := update
@@ -195,6 +204,9 @@ func TestTabletShareRefresh(t *testing.T) {
 	wait = make(chan struct{})
 	store.proposalWake.Store(vault, wait)
 	request("PUT", route, writer, encode(update), 204)
+	if _, ok = m.progress.Load(vault); ok {
+		t.Fatal("finished refresh retained in-flight progress")
+	}
 	request("GET", route, writer, nil, 204)
 	request("PUT", route, writer, encode(update), 409)
 	current, err := m.loadGrant(vault)
@@ -213,12 +225,85 @@ func TestTabletShareRefresh(t *testing.T) {
 		t.Fatal("unused chunk survived publication")
 	}
 
+	// Handwriting PUTs do not advance the signed tablet head or invalidate a
+	// desktop scan's cursor, but they must change the All refresh generation.
+	loadInkCursor := func() string {
+		var inventory struct {
+			Cursor string `json:"cursor"`
+		}
+		check(json.Unmarshal(request("GET", inkURL, reader, nil, 200), &inventory))
+		return inventory.Cursor
+	}
+	inkCursor = loadInkCursor()
+	slot := inkURL + "/" + randomID()
+	packet := bytes.Repeat([]byte{1}, minInkRecord)
+	request("PUT", slot, reader, packet, 204)
+	select {
+	case <-wait:
+	default:
+		t.Fatal("new handwriting did not wake the tablet")
+	}
+	writing := get()
+	writing.Keep = []string{id}
+	inkWatch := cursor()
+	if writing.Head != head.ID() || writing.InkGeneration == update.InkGeneration || inkWatch == first || loadInkCursor() != inkCursor {
+		t.Fatal("ink-only refresh changed the wrong cursor")
+	}
+	wait = make(chan struct{})
+	store.proposalWake.Store(vault, wait)
+	request("PUT", slot, reader, packet, 204)
+	select {
+	case <-wait:
+		t.Fatal("idempotent OCR write woke the tablet")
+	default:
+	}
+	packet[0]++
+	request("PUT", slot, reader, packet, 204)
+	request("PUT", route, writer, encode(writing), 409)
+	writing = get()
+	writing.Keep = []string{id}
+	request("PUT", route, writer, encode(writing), 204)
+	request("GET", route, writer, nil, 204)
+	inkWatch = cursor()
+	wait = make(chan struct{})
+	store.proposalWake.Store(vault, wait)
+	request("DELETE", inkURL, reader, nil, 204)
+	select {
+	case <-wait:
+	default:
+		t.Fatal("clearing handwriting did not wake the tablet")
+	}
+	cleared := get()
+	if cleared.Head != head.ID() || cursor() == inkWatch || !wire.ValidID(cleared.InkReset) || cleared.InkReset == writing.InkReset {
+		t.Fatal("clear did not invalidate prior OCR")
+	}
+	store.ink.Delete(vault) // Simulate a cold process loading the durable marker.
+	cold := get()
+	if cold.InkReset != cleared.InkReset || cold.InkGeneration != cleared.InkGeneration {
+		t.Fatal("handwriting reset was not durable")
+	}
+	cleared.Keep = []string{id}
+	request("PUT", route, writer, encode(cleared), 204)
+	request("GET", route, writer, nil, 204)
+	// A pre-OCR tablet does not echo either field. Its ordinary file
+	// refresh must still commit exactly once.
+	head = commit(head)
+	legacy := get()
+	legacy.InkGeneration, legacy.InkReset = "", ""
+	legacy.Keep = []string{id}
+	request("PUT", route, writer, encode(legacy), 204)
+	request("GET", route, writer, nil, 204)
+	wait = make(chan struct{})
+	store.proposalWake.Store(vault, wait)
+
 	manual := map[string]any{"connection": g.Connection, "snapshot": seal(true), "all": true}
 	request("PUT", browser, reader, encode(manual), 400)
 	manual["autoProof"] = randomID()
+	beforeManual := cursor()
 	request("PUT", browser, reader, encode(manual), 204)
-	if cursor() == first || get().AutoProof != manual["autoProof"] {
-		t.Fatal("same-head manual update was skipped")
+	retry := get()
+	if cursor() == beforeManual || retry.AutoProof != legacy.AutoProof || !bytes.Equal(retry.Snapshot, legacy.Snapshot) {
+		t.Fatal("same-head refresh must wake the tablet and preserve its last verified share")
 	}
 	select {
 	case <-wait:
@@ -244,6 +329,13 @@ func TestTabletShareRefresh(t *testing.T) {
 	request("PUT", path, writer, blob, 409)
 	selection.Snapshot, selection.AutoProof = seal(false), randomID()
 	request("PUT", route, writer, encode(selection), 204)
+	request("GET", route, writer, nil, 204)
+	beforeInk := cursor()
+	inkCursor = loadInkCursor()
+	request("PUT", slot, reader, packet, 204)
+	if cursor() != beforeInk {
+		t.Fatal("handwriting changed a selection-only watch")
+	}
 	request("GET", route, writer, nil, 204)
 
 	request("PUT", browser, reader, encode(manual), 204)

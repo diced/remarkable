@@ -103,6 +103,7 @@ test('all documents skips selection and discloses future page and original file 
   );
   assert(html.includes('all current and future'));
   assert(html.includes('original files and handwriting'));
+  assert(html.includes('recognition text') && html.includes('export shared pages as PDFs'));
   assert(!html.includes('Choose a document…'));
 });
 

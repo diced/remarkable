@@ -35,10 +35,13 @@ const (
 )
 
 type mcpService struct {
-	store   *Store
-	origin  string
-	client  *http.Client
-	uploads chan struct{}
+	cache    shareCache
+	exports  exportStore
+	progress sync.Map
+	store    *Store
+	origin   string
+	client   *http.Client
+	uploads  chan struct{}
 
 	mu            sync.Mutex
 	flows         map[string]mcpFlow
@@ -64,6 +67,7 @@ type mcpGrant struct {
 	Used                               []string
 	Mode, Connection, SnapshotID       string
 	AutoProof, AutoHead, AutoSelection string
+	AutoInk                            string
 	All                                bool
 	Updated                            int64
 	AccessBox, RefreshBox              []byte
@@ -425,10 +429,24 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Connection changed", 409)
 			return
 		}
+		if g.All && update.All && g.AutoHead != "" {
+			// No selection changed. Keep the tablet-authenticated snapshot
+			// and its proof readable while asking the tablet to refresh.
+			// Never attach the new browser proof to the old ciphertext.
+			g.AutoInk, g.AutoSelection = "", randomID()
+			if err = m.saveGrant(vault, &g, nil); err != nil {
+				respondError(w, err)
+				return
+			}
+			m.store.wakeTablet(vault)
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
 		// The browser re-encrypts the snapshot for the existing grant. This
 		// endpoint cannot decrypt the contents or grant broader permissions.
 		// Consent applies only to this ciphertext. Omission opts back out.
 		g.AutoProof, g.AutoHead, g.All = update.AutoProof, "", update.All
+		g.AutoInk = ""
 		if err = m.saveGrant(vault, &g, update.Snapshot); err != nil {
 			respondError(w, err)
 			return

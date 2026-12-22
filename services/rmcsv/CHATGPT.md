@@ -32,7 +32,11 @@ Compact search groups matches by document and confidence. Each group reports `ma
 
 The two calls work when matches establish the requested page set. A single heading does not tell you where an assignment ends. If only the title matches, inspect nearby pages or use a known length. You can omit both selection fields to export the whole book, use `"pages":[9,4,7]` for specific pages in that order or add `"context_pages":2` for two neighbors on each side. Overlaps appear once.
 
-The default response includes a PDF resource link and a clickable HTTPS link. Anyone with that temporary link can download the file for up to five minutes. A replaced share, expired access, disconnect, server restart or export eviction can end it sooner. Keep `/mcp/exports/*` out of access logs and caches. Use `"delivery":"inline"` with clients that can save an embedded MCP PDF resource without using a link. Selected-page connections can export only the saved images they explicitly shared.
+Return the `download_url` from `export_pdf` unchanged. The same URL appears in the PDF resource link and clickable text. Set `file_name` to name an excerpt without changing the notebook. For clients that can save embedded files, `"delivery":"inline"` returns the same PDF bytes without issuing a link.
+
+Anyone with the temporary link can download the file for up to five minutes. A replaced share, expired access, disconnect, server restart or export eviction can end it sooner. Repeat `export_pdf` with the same selection and returned `revision` to renew the link. Keep `/mcp/exports/*` out of access logs and caches.
+
+**If highlights cover writing or the PDF looks pixelated**, start a fresh export from the synced document. Older chats can contain JPEG previews with opaque highlights. A PDF assembled from those images cannot recover hidden ink. `read_pages` now reports the exact range and revision to use with `export_pdf`. Check the export's `source` field. With `synced_document`, the renderer uses the original page geometry and preserves vector strokes where supported. With `saved_images`, only the explicitly shared images are available.
 
 ## Shortcuts for searching and reading
 

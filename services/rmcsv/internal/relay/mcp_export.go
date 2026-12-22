@@ -27,6 +27,20 @@ type exportInput struct {
 	Pages         []int  `json:"pages,omitempty" jsonschema:"Ordered one-based page numbers. Omit both selections for the entire document."`
 	PageRange     string `json:"page_range,omitempty" jsonschema:"Instead of pages, specify ranges like 2-8,12,20-21."`
 	Delivery      string `json:"delivery,omitempty" jsonschema:"link (default, anyone with the temporary URL can download) or inline (embedded MCP PDF resource)."`
+	FileName      string `json:"file_name,omitempty" jsonschema:"Optional download name for this excerpt. Does not rename the notebook or change the PDF."`
+}
+
+// Clients that consume only structured results still get the original file
+// link. Inline delivery never creates a second, unauthenticated download.
+type exportResult struct {
+	DownloadURL    string   `json:"download_url,omitempty" jsonschema:"Return this PDF link unchanged. Anyone with the URL can download for up to five minutes."`
+	FileName       string   `json:"file_name"`
+	PageCount      int      `json:"page_count"`
+	Bytes          int      `json:"bytes"`
+	Revision       string   `json:"revision" jsonschema:"Reuse with the same selection to renew an expired link."`
+	Source         string   `json:"source" jsonschema:"synced_document or saved_images"`
+	CatalogCurrent bool     `json:"catalog_current"`
+	Warnings       []string `json:"warnings,omitempty"`
 }
 
 // Pin a bounded number of recent exports so image-cache churn does not
@@ -169,7 +183,7 @@ func exportName(title string) string {
 	return name + ".pdf"
 }
 
-func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in exportInput) (*mcp.CallToolResult, any, error) {
+func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in exportInput) (*mcp.CallToolResult, *exportResult, error) {
 	if in.Delivery != "" && in.Delivery != "link" && in.Delivery != "inline" {
 		return nil, nil, errors.New("choose delivery link or inline")
 	}
@@ -274,14 +288,22 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 		n = r.Count
 	}
 	name := exportName(d.Title)
+	if strings.TrimSpace(in.FileName) != "" {
+		name = exportName(in.FileName)
+	}
+	out := &exportResult{
+		FileName: name, PageCount: n, Bytes: len(r.PDF), Revision: s.pageRevision(d),
+		Source: "synced_document", CatalogCurrent: s.current, Warnings: r.Warnings,
+	}
 	msg := fmt.Sprintf("PDF · %d pages · %d bytes.", n, len(r.PDF))
-	if in.AnnotatedOnly || in.ContextPages != 0 {
+	if len(pages) > 0 {
 		msg += " Source pages " + searchClip(pageRanges(pages), 256) + "."
 	}
 	if !s.current {
 		msg += " A newer tablet revision is pending."
 	}
 	if !s.All {
+		out.Source = "saved_images"
 		msg += " Saved page images only, which may predate recent edits."
 	}
 	if len(r.Warnings) > 0 {
@@ -289,12 +311,14 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 	}
 	var resource mcp.Content
 	if in.Delivery == "inline" {
+		msg += " Save the embedded PDF bytes unchanged."
 		resource = &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "rmcsv://export/" + k.revision + ".pdf", MIMEType: "application/pdf", Blob: r.PDF}}
 	} else {
 		ticket := m.exports.issue(exportLink{vault: s.vault, connection: s.grant.Connection, snapshot: s.grant.SnapshotID, name: name, pdf: r})
 		uri := m.resource() + "/exports/" + ticket + ".pdf"
-		msg += " [Download PDF](" + uri + "). Anyone with this link can download for up to five minutes."
+		out.DownloadURL = uri
+		msg += " [Download PDF](" + uri + "). Return this link unchanged. Anyone with it can download for up to five minutes."
 		resource = &mcp.ResourceLink{URI: uri, Name: name, MIMEType: "application/pdf", Size: new(int64(len(r.PDF)))}
 	}
-	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}, resource}}, nil, nil
+	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: msg}, resource}}, out, nil
 }

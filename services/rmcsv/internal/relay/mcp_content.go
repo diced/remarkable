@@ -703,7 +703,7 @@ func (m *mcpService) readPages(ctx context.Context, req *mcp.CallToolRequest, in
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, page := range pages {
+		for i, page := range pages {
 			captured := page.Captured
 			if captured == 0 {
 				captured = s.Created
@@ -717,6 +717,9 @@ func (m *mcpService) readPages(ctx context.Context, req *mcp.CallToolRequest, in
 			}
 			if wantText {
 				label += " Selected page images have no synced OCR."
+			}
+			if i == 0 {
+				label += " For a PDF use export_pdf with these page numbers. Only saved images are shared."
 			}
 			addText(label)
 			addImage(page.JPEG)
@@ -783,12 +786,17 @@ func (m *mcpService) readPages(ctx context.Context, req *mcp.CallToolRequest, in
 				}
 			}
 			if reduced {
-				warnings = append(warnings, "Preview quality was reduced to fit the image limits. Use export_pdf for full detail.")
+				warnings = append(warnings, "Preview quality was reduced to fit the image limits.")
 			}
 		}
-		header := fmt.Sprintf("%q · %d pages · synced %s", doc.Title, count, isoTime(s.Created))
+		header := fmt.Sprintf("%q · %d pages · synced %s.", doc.Title, count, isoTime(s.Created))
+		if wantImages {
+			// Preserve the exact order, including expanded context pages. Never
+			// issue a bearer download link just because someone viewed a page.
+			header += fmt.Sprintf(" JPEG previews only. For a PDF call export_pdf with the same id, page_range %q and revision %q. Never assemble previews into a PDF.", pageRanges(numbers), s.pageRevision(doc))
+		}
 		if !s.current {
-			header += ". A newer tablet revision is pending."
+			header += " A newer tablet revision is pending."
 		}
 		if len(warnings) > 0 {
 			header += " " + strings.Join(warnings, " ")

@@ -173,7 +173,7 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	call("export_pdf", map[string]any{"id": item, "page_range": "1-2"}, false)
 	if os.Getenv("RMCSV_MCP_RENDERER_DIR") != "" {
 		body := call("export_pdf", map[string]any{"id": item, "pages": []int{2}, "delivery": "inline"}, true)
-		if !strings.Contains(body, `"blob":"JVBER`) || strings.Contains(body, "/mcp/exports/") {
+		if !strings.Contains(body, `"blob":"JVBER`) || !strings.Contains(body, `"source":"saved_images"`) || strings.Contains(body, "/mcp/exports/") {
 			t.Fatal("selected-only inline export was not an embedded PDF")
 		}
 	}

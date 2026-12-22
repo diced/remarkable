@@ -65,11 +65,18 @@ func TestMCPSharedDocumentTools(t *testing.T) {
 		t.Fatalf("incorrect hits %+v", found)
 	}
 	// The HTTP resource can be opened without supplying the MCP OAuth token.
-	result := call("export_pdf", map[string]any{"id": found.Hits[0].ID, "page_range": "41-47"})
+	result := call("export_pdf", map[string]any{"id": found.Hits[0].ID, "page_range": "41-47", "file_name": "Assignment.pdf"})
 	if len(result.Content) != 2 || result.Content[1].Type != "resource_link" || !strings.Contains(result.Content[0].Text, "7 pages") {
 		t.Fatal("missing seven-page download")
 	}
 	uri := result.Content[1].URI
+	var file exportResult
+	if err := json.Unmarshal(result.StructuredContent, &file); err != nil || file.DownloadURL != uri ||
+		file.Source != "synced_document" || file.Revision == "" || file.Revision != found.Revisions[id] ||
+		file.PageCount != 7 || file.FileName != "Assignment.pdf" || file.Bytes != result.Content[1].Size ||
+		!strings.Contains(result.Content[0].Text, "[Download PDF]("+uri+")") || !strings.Contains(result.Content[0].Text, "Source pages 41-47.") {
+		t.Fatal("structured export disagrees with the source selection or the original link")
+	}
 	if !strings.HasPrefix(uri, m.resource()+"/exports/") || strings.Contains(uri, vault) || strings.Contains(uri, id) {
 		t.Fatal("download URL leaked an identifier")
 	}
@@ -83,6 +90,9 @@ func TestMCPSharedDocumentTools(t *testing.T) {
 		if code == 200 && (w.Header().Get("Content-Type") != "application/pdf" || !strings.HasPrefix(w.Header().Get("Content-Disposition"), "attachment;")) {
 			t.Fatal("invalid delivery headers")
 		}
+		if code == 200 && url == file.DownloadURL && !strings.Contains(w.Header().Get("Content-Disposition"), "filename=Assignment.pdf") {
+			t.Fatal("download did not use the requested file name")
+		}
 		return w.Body.Bytes()
 	}
 	pdf := get(uri, 200)
@@ -95,7 +105,7 @@ func TestMCPSharedDocumentTools(t *testing.T) {
 			Content []struct{ Resource struct{ Blob []byte } }
 		}
 	}
-	if !ok || json.Unmarshal(data, &inline) != nil || len(inline.Result.Content) != 2 || !bytes.Equal(pdf, inline.Result.Content[1].Resource.Blob) {
+	if !ok || json.Unmarshal(data, &inline) != nil || len(inline.Result.Content) != 2 || !bytes.Equal(pdf, inline.Result.Content[1].Resource.Blob) || bytes.Contains(data, []byte("download_url")) {
 		t.Fatal("inline resource mismatch")
 	}
 	invalid := func(name string, args any) {
@@ -132,6 +142,9 @@ func TestMCPSharedDocumentTools(t *testing.T) {
 				return
 			}
 			parts := reply.Result.Content
+			if !strings.Contains(parts[0].Text, `export_pdf with the same id, page_range "47,41,45,42" and revision "`+file.Revision+`"`) || bytes.Contains(data, []byte("/mcp/exports/")) {
+				t.Error("preview omitted the ordered export selection or issued a download")
+			}
 			if !strings.Contains(parts[1].Text, "question 7") || !strings.Contains(parts[3].Text, "question 1") {
 				t.Error("page order changed")
 			}
@@ -176,9 +189,11 @@ func TestMCPSharedDocumentTools(t *testing.T) {
 	m.exports.links[tokenHash(ticket)] = link
 	m.exports.mu.Unlock()
 	get(uri, 404)
-	fresh := call("export_pdf", map[string]any{"id": id, "page_range": "41-47"})
+	fresh := call("export_pdf", map[string]any{"id": id, "page_range": "41-47", "revision": file.Revision})
 	uri = fresh.Content[1].URI
-	get(uri, 200)
+	if uri == file.DownloadURL || !bytes.Equal(get(uri, 200), pdf) {
+		t.Fatal("renewing the link should deliver identical PDF bytes under a fresh URL")
+	}
 	mu.Lock()
 	err := m.revokeGrant(vault)
 	mu.Unlock()

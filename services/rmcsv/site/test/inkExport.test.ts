@@ -99,6 +99,7 @@ function run(
   action: 'render' | 'pdf',
   warnings: string[] = [],
   selected = pages,
+  count = 4,
 ) {
   const renderer = resolve(process.env.RMCSV_TEST_RENDERER ?? 'renderer-dist/render.mjs');
   const files = Object.entries(data).map(([path, bytes]) => ({ path, size: bytes.length }));
@@ -117,10 +118,68 @@ function run(
   );
   assert.equal(result.status, 0, result.stderr.toString());
   const output = JSON.parse(result.stdout.toString());
-  assert.equal(output.count, 4);
+  assert.equal(output.count, count);
   assert.deepEqual(output.warnings, warnings);
   return output;
 }
+
+test('notebook pages 59–65 keep vector handwriting under blue highlighter on normal and extended sheets', async () => {
+  const ids = Array.from({ length: 87 }, (_, i) => 'sheet-' + (i + 1));
+  const selected = [59, 60, 61, 62, 63, 64, 65];
+  const rows = [480, 2160, 760, 2400, 1040, 2640, 1320];
+  // Desktop rounds to whole points and adds 47 paper units below extended ink.
+  const heights = [594, 722, 594, 798, 594, 874, 594];
+  const data: Record<string, Uint8Array> = {
+    'book.content': Buffer.from(JSON.stringify({ fileType: 'notebook', pages: ids })),
+  };
+  for (const [i, number] of selected.entries()) {
+    const y = rows[i];
+    const writing = Array.from({ length: 61 }, (_, j) => [
+      240 + j * 12,
+      y + 40 * Math.sin((j * Math.PI) / 6),
+    ]);
+    const highlight = [
+      [100, y],
+      [1280, y],
+    ];
+    data['book/' + ids[number - 1] + '.rm'] = scene([17, 0, 28, writing], [18, 14, 140, highlight]);
+  }
+  const previews = run(data, 'render', [], selected, ids.length).images;
+  const bytes = Buffer.from(run(data, 'pdf', [], selected, ids.length).pdf, 'base64');
+  const task = getDocument({ data: Uint8Array.from(bytes), verbosity: 0 });
+  try {
+    const pdf = await task.promise;
+    assert.equal(pdf.numPages, selected.length);
+    assert.equal(previews.length, selected.length);
+    for (const [i, number] of selected.entries()) {
+      const page = await pdf.getPage(i + 1);
+      assert.deepEqual(page.view, [0, 0, 445, heights[i]]);
+      const ops = await page.getOperatorList();
+      assert(ops.fnArray.includes(OPS.paintFormXObjectBegin));
+      assert(!ops.fnArray.includes(OPS.paintImageXObject));
+      const viewport = page.getViewport({ scale: 702 / 445 });
+      const canvas = createCanvas(702, Math.round(viewport.height));
+      await page.render({ canvas: canvas as unknown as HTMLCanvasElement, viewport }).promise;
+      const preview = createCanvas(702, canvas.height).getContext('2d');
+      preview.drawImage(await loadImage(Buffer.from(previews[i], 'base64')), 0, 0);
+      for (const ctx of [preview, canvas.getContext('2d')]) {
+        const pixel = (x: number) => ctx.getImageData(x / 2, rows[i] / 2, 1, 1).data;
+        const blue = pixel(1100);
+        assert(
+          [190, 234, 254].every((v, c) => Math.abs(v - blue[c]) < 10),
+          `page ${number} blue: ${blue}`,
+        );
+        const ink = pixel(600);
+        assert(
+          ink.slice(0, 3).every((v) => v < 15),
+          `page ${number} ink: ${ink}`,
+        );
+      }
+    }
+  } finally {
+    await task.destroy();
+  }
+});
 
 test('fineliner and highlighter sample averages round like the native PDF', async () => {
   const data = await fixture();

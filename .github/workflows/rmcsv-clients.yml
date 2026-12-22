@@ -84,6 +84,8 @@ jobs:
           corepack pnpm lint
           corepack pnpm fmt:check
           corepack pnpm build
+          corepack pnpm build:renderer
+          node --experimental-strip-types --test test/*.test.ts
       - name: Package static reader
         working-directory: services/rmcsv/site/dist
         run: zip -q -r "$GITHUB_WORKSPACE/rmcsv-reader-site.zip" .

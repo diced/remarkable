@@ -1,15 +1,12 @@
 package relay
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/sha256"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"image/jpeg"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -20,81 +17,15 @@ import (
 )
 
 const (
-	maxShareBytes   = 16 << 20
-	maxShareBox     = maxShareBytes + 12 + 16
-	maxShareRequest = ((maxShareBox+2)/3)*4 + 4096
+	maxShareBox     = wire.MaxMCPShareBox
+	maxShareRequest = wire.MaxMCPShareRequest
 )
 
-// Only the explicitly shared, point-in-time catalog and selected page
-// renders are accessible here. No key that can open a vault is accepted.
-type chatSnapshot struct {
-	Base      string         `json:"base"`
-	Created   int64          `json:"created"`
-	Documents []chatDocument `json:"documents"`
-}
-type chatDocument struct {
-	ID        string     `json:"id"`
-	Title     string     `json:"title"`
-	Parent    string     `json:"parent"`
-	Folder    string     `json:"folder"`
-	Kind      string     `json:"kind"`
-	Modified  *int64     `json:"modified"`
-	Pinned    bool       `json:"pinned"`
-	PageCount int        `json:"pageCount,omitempty"`
-	Pages     []chatPage `json:"pages,omitempty"`
-}
-type chatPage struct {
-	Number int    `json:"number"`
-	JPEG   []byte `json:"jpeg"`
-}
-
-func (s *chatSnapshot) clearPages() {
-	for _, doc := range s.Documents {
-		for _, page := range doc.Pages {
-			clear(page.JPEG)
-		}
-	}
-}
+type chatSnapshot = wire.MCPSnapshot
+type chatDocument = wire.MCPDocument
+type chatPage = wire.MCPPage
 
 func validDocumentID(s string) bool { return len(s) == 36 && uuid.Validate(s) == nil }
-
-func (s *chatSnapshot) validate() error {
-	base, err := base64.StdEncoding.Strict().DecodeString(s.Base)
-	if err != nil || len(base) != 64 || len(s.Base) != 88 || s.Created <= 0 || s.Documents == nil || len(s.Documents) > 10000 {
-		return errInvalid
-	}
-	docs := make(map[string]bool, len(s.Documents))
-	count := 0
-	for _, d := range s.Documents {
-		if !validDocumentID(d.ID) || docs[d.ID] || d.Parent != "" && !validDocumentID(d.Parent) ||
-			d.Title == "" || len(d.Title) > 4096 || len(d.Folder) > 65536 || d.PageCount < 0 {
-			return errInvalid
-		}
-		docs[d.ID] = true
-		switch d.Kind {
-		case "folder":
-			if len(d.Pages) != 0 || d.PageCount != 0 {
-				return errInvalid
-			}
-		case "pdf", "notebook", "epub":
-		default:
-			return errInvalid
-		}
-		seen := map[int]bool{}
-		for _, p := range d.Pages {
-			count++
-			if count > 60 || p.Number <= 0 || p.Number > d.PageCount || seen[p.Number] || len(p.JPEG) > 1<<20 {
-				return errInvalid
-			}
-			config, err := jpeg.DecodeConfig(bytes.NewReader(p.JPEG))
-			if err != nil || config.Width <= 0 || config.Height <= 0 || config.Width > 8192 || config.Height > 8192 || config.Width*config.Height > 8000000 {
-				return errInvalid
-			}
-			seen[p.Number] = true
-		}
-	}
-	return nil
-}
 
 func (g mcpGrant) mode() string {
 	if g.Mode == "" {
@@ -164,34 +95,18 @@ func (g *mcpGrant) unwrapCapability(token string, wrapped []byte) error {
 }
 
 func (g mcpGrant) openSnapshot(vault string, box []byte) (*chatSnapshot, error) {
-	if !g.shared() || len(g.capability) != 32 || len(box) < 28 || len(box) > maxShareBox {
+	if !g.shared() {
 		return nil, errInvalid
 	}
-	h := sha256.New()
-	h.Write([]byte("rmcsv/v2/chatgpt/snapshot-key"))
-	h.Write(g.capability)
-	key := h.Sum(nil)
-	defer clear(key)
-	block, err := aes.NewCipher(key)
+	snapshot, err := wire.OpenMCPSnapshot(vault, g.Connection, g.capability, box)
 	if err != nil {
 		return nil, err
 	}
-	aead, err := cipher.NewGCM(block)
-	if err != nil {
-		return nil, err
-	}
-	aad := []byte("rmcsv/v2/chatgpt/snapshot/" + vault + "/" + g.Connection)
-	plain, err := aead.Open(nil, box[:12], box[12:], aad)
-	if err != nil {
-		return nil, err
-	}
-	defer clear(plain)
-	var s chatSnapshot
-	if decodeRecordBytes(plain, &s) != nil || s.validate() != nil {
-		s.clearPages()
+	if snapshot.All != g.All {
+		snapshot.ClearPages()
 		return nil, errInvalid
 	}
-	return &s, nil
+	return snapshot, nil
 }
 
 func (m *mcpService) snapshotPath(vault, id string) string {
@@ -201,15 +116,23 @@ func (m *mcpService) snapshotPath(vault, id string) string {
 // Hold the vault stripe for storage changes. Publish the encrypted share
 // before its reference so a failed update leaves the previous grant usable.
 func (m *mcpService) saveGrant(vault string, g *mcpGrant, snapshot []byte) error {
-	oldID := ""
+	var prev mcpGrant
 	if len(snapshot) != 0 || !g.shared() {
 		old, err := readSmall(m.grantPath(vault), 128<<10)
 		if err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return err
 		}
-		var prev mcpGrant
-		if json.Unmarshal(old, &prev) == nil && wire.ValidID(prev.SnapshotID) {
-			oldID = prev.SnapshotID
+		if json.Unmarshal(old, &prev) != nil {
+			prev = mcpGrant{}
+		}
+	}
+	// Browser approval and manual selection changes reset AutoHead. Tablet
+	// refreshes and OAuth rotation must never trigger another refresh.
+	manual := len(snapshot) != 0 && g.AutoHead == ""
+	if manual {
+		g.AutoSelection = ""
+		if g.autoRefresh() {
+			g.AutoSelection = randomID()
 		}
 	}
 	if len(snapshot) != 0 {
@@ -229,11 +152,25 @@ func (m *mcpService) saveGrant(vault string, g *mcpGrant, snapshot []byte) error
 	if err := writeAtomic(m.grantPath(vault), b); err != nil {
 		return err
 	}
-	if oldID != "" && oldID != g.SnapshotID {
-		return removeOptional(m.snapshotPath(vault, oldID))
+	if manual && (g.autoRefresh() || prev.autoRefresh()) {
+		m.store.wakeTablet(vault)
 	}
-	return nil
+	return m.retireShare(vault, prev, *g)
 }
+
+// All callers hold the vault stripe. A chunk upload cannot recreate the
+// previous connection's directory after it has been removed.
+func (m *mcpService) retireShare(vault string, prev, current mcpGrant) error {
+	var err error
+	if wire.ValidID(prev.SnapshotID) && prev.SnapshotID != current.SnapshotID {
+		err = removeOptional(m.snapshotPath(vault, prev.SnapshotID))
+	}
+	if prev.All && wire.ValidID(prev.Connection) && (!current.All || prev.Connection != current.Connection) {
+		err = errors.Join(err, os.RemoveAll(m.mcpChunkDir(vault, prev.Connection)))
+	}
+	return err
+}
+
 func (m *mcpService) revokeGrant(vault string) error {
 	var g mcpGrant
 	record, err := readSmall(m.grantPath(vault), 128<<10)
@@ -243,8 +180,8 @@ func (m *mcpService) revokeGrant(vault string) error {
 	if err := removeOptional(m.grantPath(vault)); err != nil {
 		return err
 	}
-	if json.Unmarshal(record, &g) == nil && wire.ValidID(g.SnapshotID) {
-		return removeOptional(m.snapshotPath(vault, g.SnapshotID))
+	if json.Unmarshal(record, &g) == nil {
+		return m.retireShare(vault, g, mcpGrant{})
 	}
 	return nil
 }

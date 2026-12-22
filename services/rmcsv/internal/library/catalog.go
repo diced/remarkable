@@ -27,10 +27,12 @@ type Document struct {
 }
 
 type nativeMetadata struct {
-	Title   string `json:"visibleName"`
-	Type    string `json:"type"`
-	Parent  string `json:"parent"`
-	Deleted bool   `json:"deleted"`
+	Title    string `json:"visibleName"`
+	Type     string `json:"type"`
+	Parent   string `json:"parent"`
+	Deleted  bool   `json:"deleted"`
+	Modified any    `json:"lastModified"`
+	Pinned   any    `json:"pinned"`
 }
 
 // CheckNativeMetadata validates the final serialized form of an edited or
@@ -101,6 +103,12 @@ func CatalogSince(ctx context.Context, a *vault.Access, previousHeadID string) (
 }
 
 func (m *manifest) catalog(ctx context.Context, a *vault.Access) ([]Document, error) {
+	return m.readCatalog(ctx, a, nil)
+}
+
+// Collect the website's extra display fields during the same verified batch
+// read without adding them to the native catalog's exported representation.
+func (m *manifest) readCatalog(ctx context.Context, a *vault.Access, web func(nativeMetadata)) ([]Document, error) {
 	var metadata []entry
 	for _, e := range m.Entries {
 		if id, ok := strings.CutSuffix(e.Path, ".metadata"); ok && nativeID.MatchString(id) {
@@ -119,18 +127,21 @@ func (m *manifest) catalog(ctx context.Context, a *vault.Access) ([]Document, er
 		id := strings.TrimSuffix(e.Path, ".metadata")
 		indices[id] = len(docs)
 		docs = append(docs, m.catalogDocument(id, meta))
+		if web != nil {
+			web(meta)
+		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if err := assignFolders(docs, indices); err != nil {
+	if err := assignFolders(docs, indices, web != nil); err != nil {
 		return nil, err
 	}
 	return docs, nil
 }
 
-func assignFolders(docs []Document, indices map[string]int) error {
+func assignFolders(docs []Document, indices map[string]int, web bool) error {
 	type location struct {
 		path  string
 		trash bool
@@ -145,10 +156,13 @@ func assignFolders(docs []Document, indices map[string]int) error {
 			for parent != "" && parent != "trash" {
 				idx, ok := indices[parent]
 				if !ok {
-					names = append(names, parent)
+					// The web reader stops at an unknown parent.
+					if !web {
+						names = append(names, parent)
+					}
 					break
 				}
-				if len(names) >= 128 {
+				if len(names) >= 128 || (web && docs[idx].Kind != "folder") {
 					return errors.New("invalid native folder hierarchy")
 				}
 				ancestor := &docs[idx]

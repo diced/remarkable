@@ -18,14 +18,22 @@ export interface NativeArtwork {
 const maxPoints = 240_000;
 const maxCharacters = 16_000_000;
 
-function imageElement(image: Capture, index: number, asset: number) {
+export interface NativeImage {
+  name: string;
+  vertices: Capture['vertices'];
+  matrix: [number, number, number, number, number, number];
+  x: number;
+  y: number;
+}
+
+function imageMatrix(image: Capture): NativeImage['matrix'] | undefined {
   const [first, second, , fourth] = image.vertices;
   const du = second.u - first.u,
     dv = second.v - first.v,
     eu = fourth.u - first.u,
     ev = fourth.v - first.v;
   const determinant = du * ev - eu * dv;
-  if (Math.abs(determinant) < 1e-8) return '';
+  if (Math.abs(determinant) < 1e-8) return;
   const dx = second.x - first.x,
     dy = second.y - first.y,
     ex = fourth.x - first.x,
@@ -36,8 +44,11 @@ function imageElement(image: Capture, index: number, asset: number) {
     d = (ey * du - dy * eu) / determinant;
   const tx = first.x - first.u * a - first.v * c,
     ty = first.y - first.u * b - first.v * d;
+  return [a, b, c, d, tx, ty];
+}
+function imageElement(image: Capture, index: number, asset: number, matrix: NativeImage['matrix']) {
   const poly = image.vertices.map((p) => p.x + ',' + p.y).join(' ');
-  return `<clipPath id="crop-${index}"><polygon points="${poly}"/></clipPath><g clip-path="url(#crop-${index})"><use href="#asset-${asset}" transform="matrix(${[a, b, c, d, tx, ty].join(' ')})"/></g>`;
+  return `<clipPath id="crop-${index}"><polygon points="${poly}"/></clipPath><g clip-path="url(#crop-${index})"><use href="#asset-${asset}" transform="matrix(${matrix.join(' ')})"/></g>`;
 }
 
 export async function nativeArtwork(
@@ -45,6 +56,7 @@ export async function nativeArtwork(
   requestedWidth?: number,
   requestedHeight?: number,
   sourcePage = false,
+  drawImage?: (image: NativeImage) => void,
 ): Promise<NativeArtwork> {
   if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
   const format = prepareNative(bytes);
@@ -195,7 +207,13 @@ export async function nativeArtwork(
           let n = images.indexOf(name);
           if (n < 0) n = images.push(name) - 1;
           for (const p of picture.vertices) visible(p.x + anchorX, p.y + anchorY);
-          result.push(content(imageElement(picture, index, n)));
+          const matrix = imageMatrix(picture);
+          if (matrix) {
+            if (drawImage) {
+              drawImage({ name, vertices: picture.vertices, matrix, x: center + anchorX, y: anchorY });
+              result.push('<g/>'); // Keep following erasers in the scene.
+            } else result.push(content(imageElement(picture, index, n, matrix)));
+          }
           hasMarks = true;
           continue;
         }

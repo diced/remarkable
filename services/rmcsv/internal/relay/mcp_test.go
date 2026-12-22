@@ -172,6 +172,19 @@ func TestHostedChatGPT(t *testing.T) {
 		cookie = nil
 		request("POST", "/mcp/approve", readToken, string(approval), 403)
 		cookie = auth.Cookies()[0]
+		if scope == uploadScope {
+			// An older ChatGPT app can still ask for pdf:upload. Never
+			// silently broaden its permission, even with a valid cookie.
+			wider := choice
+			wider.Connection, wider.Mode, wider.Expires = randomID(), "create", new(int64)
+			data, err := json.Marshal(wider)
+			check(err)
+			var failure struct{ Error string }
+			check(json.NewDecoder(request("POST", "/mcp/approve", readToken, string(data), 400).Body).Decode(&failure))
+			if failure.Error != "scope_changed" {
+				t.Fatal("missing specific instructions for an old plugin")
+			}
+		}
 		var reply struct{ Redirect string }
 		check(json.NewDecoder(request("POST", "/mcp/approve", readToken, string(approval), 200).Body).Decode(&reply))
 		cb, err := url.Parse(reply.Redirect)

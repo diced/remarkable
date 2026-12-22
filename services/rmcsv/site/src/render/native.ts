@@ -21,7 +21,7 @@ export interface NativeScene {
 }
 // Attachment bytes are untrusted. Check container dimensions before handing them
 // to the browser's image decoder; never embed SVG, URLs, or HTML from a notebook.
-function rasterType(bytes: Uint8Array): string {
+export function rasterType(bytes: Uint8Array): string {
   const d = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const ok = (w: number, h: number) => w > 0 && h > 0 && w <= 16384 && h <= 16384 && w * h <= 16_000_000;
   if (

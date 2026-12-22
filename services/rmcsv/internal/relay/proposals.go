@@ -373,6 +373,13 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 				h.Write([]byte{0})
 			}
 		}
+		// A changed sharing selection wakes the tablet even with an empty
+		// proposal queue. Its own automatic snapshot PUT keeps this cursor.
+		if m, ok := r.Context().Value(mcpWatchKey{}).(*mcpService); ok {
+			if g, err := m.loadGrant(id); err == nil && g.autoRefresh() {
+				io.WriteString(h, "chatgpt:"+g.Connection+":"+g.AutoSelection)
+			}
+		}
 		current := hex.EncodeToString(h.Sum(nil))
 		if expired || current != cursor {
 			mu.Unlock()

@@ -40,6 +40,7 @@ type nativeBackend struct {
 	rootBackoff        error     // guarded by roots
 	rootRetryAt        time.Time // guarded by roots
 	uploads            chan struct{}
+	shareWake          chan struct{}
 	indexes            nativeIndexCache
 }
 

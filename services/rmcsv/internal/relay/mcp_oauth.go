@@ -43,6 +43,7 @@ type mcpService struct {
 	mu            sync.Mutex
 	flows         map[string]mcpFlow
 	clientChecked time.Time
+	refreshing    sync.Map // vault IDs publishing full shares or pruning their chunks
 }
 
 type mcpFlow struct {
@@ -56,15 +57,17 @@ type mcpFlow struct {
 // The reader credential, vault keys and plaintext share capability never go
 // into a grant file. The capability is unwrapped only for a live token.
 type mcpGrant struct {
-	Resource                     string
-	Recipient                    string
-	AccessHash, RefreshHash      string
-	AccessUntil, RefreshUntil    time.Time
-	Used                         []string
-	Mode, Connection, SnapshotID string
-	Updated                      int64
-	AccessBox, RefreshBox        []byte
-	capability                   []byte
+	Resource                           string
+	Recipient                          string
+	AccessHash, RefreshHash            string
+	AccessUntil, RefreshUntil          time.Time
+	Used                               []string
+	Mode, Connection, SnapshotID       string
+	AutoProof, AutoHead, AutoSelection string
+	All                                bool
+	Updated                            int64
+	AccessBox, RefreshBox              []byte
+	capability                         []byte
 }
 
 func tokenHash(s string) string {
@@ -166,11 +169,16 @@ func (m *mcpService) authorize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id, browser := randomID(), randomID()
+	// A second authorization (for example a mobile browser reopening a
+	// link) must not replace the first request's still-valid browser cookie.
+	existing, _ := r.Cookie(flowCookie)
 	m.mu.Lock()
 	now := time.Now()
 	for key, flow := range m.flows {
 		if !flow.expires.After(now) {
 			delete(m.flows, key)
+		} else if existing != nil && wire.ValidID(existing.Value) && existing.Value == flow.browser {
+			browser = existing.Value
 		}
 	}
 	if len(m.flows) >= 256 {
@@ -181,12 +189,20 @@ func (m *mcpService) authorize(w http.ResponseWriter, r *http.Request) {
 	m.flows[id] = mcpFlow{expires: now.Add(10 * time.Minute), scope: q.Get("scope"), browser: browser, state: q.Get("state"), challenge: q.Get("code_challenge")}
 	m.mu.Unlock()
 	http.SetCookie(w, &http.Cookie{Name: flowCookie, Value: browser, Path: "/", Secure: true, HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
-	http.Redirect(w, r, m.origin+"/?connect_chatgpt="+id, http.StatusSeeOther)
+	target := m.origin + "/?connect_chatgpt=" + id
+	if q.Get("scope") == uploadScope {
+		// The current consent screen cannot issue its broader permissions
+		// in a cached PDF-only flow. Explain before asking for a password.
+		target += "&chatgpt_scope=pdf"
+	}
+	http.Redirect(w, r, target, http.StatusSeeOther)
 }
 
 type chatApproval struct {
 	Request, Vault, Recipient    string
 	Mode, Connection, Capability string
+	AutoProof                    string
+	All                          bool
 	// Explicit zero keeps access until disconnect. A missing duration must
 	// never accidentally create an unlimited grant.
 	Expires  *int64
@@ -195,6 +211,16 @@ type chatApproval struct {
 
 func (m *mcpService) approvedGrant(in chatApproval) (mcpGrant, error) {
 	g := mcpGrant{Resource: m.resource(), Recipient: in.Recipient, Mode: in.Mode, Connection: in.Connection}
+	if in.AutoProof != "" {
+		if !g.shared() || !wire.ValidID(in.AutoProof) {
+			return g, errInvalid
+		}
+		g.AutoProof = in.AutoProof
+	}
+	if in.All && !g.autoRefresh() {
+		return g, errInvalid
+	}
+	g.All = in.All
 	if in.Mode == "" && in.Connection == "" && len(in.Snapshot) == 0 && in.Capability == "" && in.Expires == nil {
 		// A sign-in already in progress in a previous reader can grant only
 		// the old PDF permission and its original 30-day lifetime.
@@ -220,7 +246,7 @@ func (m *mcpService) approvedGrant(in chatApproval) (mcpGrant, error) {
 		if err != nil {
 			return g, errInvalid
 		}
-		share.clearPages()
+		share.ClearPages()
 	} else if in.Capability != "" || len(in.Snapshot) > 0 {
 		return g, errInvalid
 	}
@@ -228,9 +254,16 @@ func (m *mcpService) approvedGrant(in chatApproval) (mcpGrant, error) {
 }
 
 func (m *mcpService) approve(w http.ResponseWriter, r *http.Request) {
+	fail := func(status int, reason string) {
+		replyJSON(w, status, map[string]string{"error": reason})
+	}
 	cookie, err := r.Cookie(flowCookie)
-	if r.Method != "POST" || r.Header.Get("Origin") != m.origin || err != nil || !wire.ValidID(cookie.Value) || bearer(r) == "" {
-		http.Error(w, "Authorization required", 403)
+	if r.Method != "POST" || r.Header.Get("Origin") != m.origin || bearer(r) == "" {
+		fail(403, "authorization_required")
+		return
+	}
+	if err != nil || !wire.ValidID(cookie.Value) {
+		fail(403, "browser_required")
 		return
 	}
 	// A large page share requires a matching, unexpired browser flow.
@@ -244,7 +277,7 @@ func (m *mcpService) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	m.mu.Unlock()
 	if !started {
-		http.Error(w, "ChatGPT request expired", 400)
+		fail(400, "request_expired")
 		return
 	}
 	select {
@@ -255,8 +288,12 @@ func (m *mcpService) approve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in chatApproval
-	if decodeRecord(r.Body, maxShareRequest, &in) != nil || !wire.ValidID(in.Vault) || !wire.ValidID(in.Recipient) || m.store.authorized(in.Vault, bearer(r), false) != nil {
-		http.Error(w, "Authorization required", 403)
+	if err := decodeRecord(r.Body, maxShareRequest, &in); err != nil {
+		respondError(w, err)
+		return
+	}
+	if !wire.ValidID(in.Vault) || !wire.ValidID(in.Recipient) || m.store.authorized(in.Vault, bearer(r), false) != nil {
+		fail(403, "authorization_required")
 		return
 	}
 	if _, err := m.store.latest(in.Vault); err != nil {
@@ -265,15 +302,21 @@ func (m *mcpService) approve(w http.ResponseWriter, r *http.Request) {
 	}
 	grant, err := m.approvedGrant(in)
 	if err != nil {
-		http.Error(w, "Invalid ChatGPT permissions or shared pages", 400)
+		fail(400, "invalid_share")
 		return
 	}
 	code := randomID()
 	m.mu.Lock()
 	flow, ok := m.flows[in.Request]
-	if !ok || !flow.expires.After(time.Now()) || flow.browser != cookie.Value || (flow.scope != "" && flow.scope != grant.scope()) {
+	if !ok || !flow.expires.After(time.Now()) || flow.browser != cookie.Value {
 		m.mu.Unlock()
-		http.Error(w, "ChatGPT request expired or permissions changed", 400)
+		fail(400, "request_expired")
+		return
+	}
+	if flow.scope != "" && flow.scope != grant.scope() {
+		m.mu.Unlock()
+		// Never issue broader permissions under an old PDF-only request.
+		fail(400, "scope_changed")
 		return
 	}
 	pending := len(in.Snapshot)
@@ -311,7 +354,7 @@ func (m *mcpService) loadGrant(vault string) (mcpGrant, error) {
 	if json.Unmarshal(b, &grant) != nil || !wire.ValidID(grant.Recipient) || grant.Resource != m.resource() ||
 		(grant.mode() == "pdf" && grant.RefreshUntil.IsZero()) ||
 		(grant.mode() != "pdf" && (!wire.ValidID(grant.Connection) || (grant.Mode != "create" && !grant.shared()))) ||
-		(grant.shared() && !wire.ValidID(grant.SnapshotID)) {
+		(grant.shared() && !wire.ValidID(grant.SnapshotID)) || (grant.All && !grant.autoRefresh()) {
 		return grant, errUnauthorized
 	}
 	if !grant.RefreshUntil.IsZero() && !grant.RefreshUntil.After(time.Now()) {
@@ -335,6 +378,8 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 	var update struct {
 		Connection string
 		Snapshot   []byte
+		AutoProof  string
+		All        bool
 	}
 	if r.Method == "PUT" {
 		select {
@@ -344,7 +389,9 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Busy", 429)
 			return
 		}
-		if decodeRecord(r.Body, maxShareRequest, &update) != nil || !wire.ValidID(update.Connection) || len(update.Snapshot) < 28 || len(update.Snapshot) > maxShareBox {
+		if decodeRecord(r.Body, maxShareRequest, &update) != nil || !wire.ValidID(update.Connection) ||
+			((update.AutoProof != "" || update.All) && !wire.ValidID(update.AutoProof)) ||
+			len(update.Snapshot) < 28 || len(update.Snapshot) > maxShareBox {
 			http.Error(w, "Invalid snapshot", 400)
 			return
 		}
@@ -360,14 +407,18 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 	case "GET":
 		g, err := m.loadGrant(vault)
 		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, errUnauthorized) {
-			replyJSON(w, 200, map[string]bool{"connected": false})
+			replyJSON(w, 200, map[string]bool{"connected": false, "auto": false, "all": false})
 			return
 		}
 		if err != nil {
 			respondError(w, err)
 			return
 		}
-		replyJSON(w, 200, map[string]any{"connected": true, "mode": g.mode(), "expires": g.expires(), "connection": g.Connection, "updated": g.Updated})
+		replyJSON(w, 200, map[string]any{
+			"connected": true, "mode": g.mode(), "expires": g.expires(), "connection": g.Connection,
+			"updated": g.Updated, "auto": g.autoRefresh(), "all": g.All,
+			"preparing": g.All && g.AutoHead == "",
+		})
 	case "PUT":
 		g, err := m.loadGrant(vault)
 		if err != nil || !g.shared() || g.Connection != update.Connection {
@@ -376,6 +427,8 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 		}
 		// The browser re-encrypts the snapshot for the existing grant. This
 		// endpoint cannot decrypt the contents or grant broader permissions.
+		// Consent applies only to this ciphertext. Omission opts back out.
+		g.AutoProof, g.AutoHead, g.All = update.AutoProof, "", update.All
 		if err = m.saveGrant(vault, &g, update.Snapshot); err != nil {
 			respondError(w, err)
 			return

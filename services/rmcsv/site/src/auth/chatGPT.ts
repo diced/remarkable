@@ -1,14 +1,21 @@
 import { parsePages } from '../export/selection';
 import { base64 } from '../lib/base64';
 import type { Library, LibraryDocument } from '../library/types';
-import { chatCapability } from '../protocol/chatCapability';
+import { chatAutoProof, chatCapability } from '../protocol/chatCapability';
 import { hex } from '../protocol/transport';
 import { isRecord, type Access } from '../protocol/types';
 
 type ShareMode = 'catalog' | 'organize';
-type Share = { mode: ShareMode; connection: string; expires: number; updated?: number };
+type Sharing = { auto: boolean; all: boolean };
+type Share = Sharing & {
+  mode: ShareMode;
+  connection: string;
+  expires: number;
+  updated?: number;
+  preparing?: boolean;
+};
 export type ChatGPTConnection = Share | { mode: 'pdf' | 'create'; expires?: number };
-export type Approval = { mode: 'create' | ShareMode; days: 0 | 30 | 90 | 365 };
+export type Approval = Sharing & { mode: 'create' | ShareMode; days: 0 | 30 | 90 | 365 };
 export type PageChoice = { doc: LibraryDocument; pages: string };
 export type ShareRequest = {
   grant: Approval | Share;
@@ -33,7 +40,15 @@ export function readConnection(status: unknown): ChatGPTConnection | null {
       typeof connection === 'string' &&
       /^[0-9a-f]{64}$/.test(connection)
     )
-      return { mode, connection, expires, updated: typeof updated === 'number' ? updated : undefined };
+      return {
+        mode,
+        connection,
+        expires,
+        updated: typeof updated === 'number' ? updated : undefined,
+        auto: status.auto === true || status.all === true,
+        all: status.all === true,
+        preparing: status.preparing === true,
+      };
   }
   throw Error('Invalid ChatGPT connection.');
 }
@@ -71,14 +86,16 @@ async function jpeg(canvas: HTMLCanvasElement) {
   throw Error('This page exceeds 1 MiB. Remove it from the selection.');
 }
 
-type Sheet = { number: number; jpeg: string };
+type Sheet = { number: number; jpeg: string; id?: string };
 type Entry = Pick<LibraryDocument, 'id' | 'title' | 'parent' | 'folder' | 'kind' | 'modified' | 'pinned'> & {
   pages?: Sheet[];
   pageCount?: number;
 };
 
 async function snapshot(docs: Library['docs'], request: ShareRequest, signal: AbortSignal) {
-  const { library, selections, progress } = request;
+  const { library, grant, progress } = request;
+  // Whole-library access is prepared by the tablet. Never render all files in the browser.
+  const selections = grant.all ? [] : request.selections;
   if (docs.size > 10_000) throw Error('ChatGPT can search up to 10,000 library items.');
   const entries = new Map<string, Entry>();
   let bytes = 0;
@@ -118,7 +135,9 @@ async function snapshot(docs: Library['docs'], request: ShareRequest, signal: Ab
           const data = await jpeg(canvas);
           bytes += data.length;
           checkSize(bytes);
-          entry.pages.push({ number, jpeg: data });
+          const page: Sheet = { number, jpeg: data };
+          if (grant.auto) page.id = reader.pages[number - 1].id;
+          entry.pages.push(page);
         } finally {
           canvas.width = 0;
         }
@@ -128,7 +147,12 @@ async function snapshot(docs: Library['docs'], request: ShareRequest, signal: Ab
     }
   }
   signal.throwIfAborted();
-  const json = { base: library.head.signature, created: Date.now(), documents: Array.from(entries.values()) };
+  const json = {
+    base: library.head.signature,
+    created: Date.now(),
+    documents: Array.from(entries.values()),
+    ...(grant.all && { all: true }),
+  };
   const plaintext = utf8.encode(JSON.stringify(json));
   checkSize(plaintext.length);
   return plaintext;
@@ -152,7 +176,7 @@ async function seal(
   const sealed = new Uint8Array(iv.length + ciphertext.byteLength);
   sealed.set(iv);
   sealed.set(new Uint8Array(ciphertext), iv.length);
-  return base64(sealed);
+  return sealed;
 }
 
 export async function prepareShare(
@@ -174,10 +198,16 @@ export async function prepareShare(
   const plaintext = await snapshot(docs, request, signal);
   const capability = await chatCapability(owner, mode, connection, expires);
   try {
-    const encrypted = await seal(plaintext, capability, owner.vault, connection);
-    return approving
-      ? { connection, expires, mode, capability: hex(capability), snapshot: encrypted }
-      : { connection, snapshot: encrypted };
+    const sealed = await seal(plaintext, capability, owner.vault, connection);
+    const payload = {
+      connection,
+      snapshot: base64(sealed),
+      ...(grant.all && { all: true }),
+      ...((grant.auto || grant.all) && {
+        autoProof: hex(await chatAutoProof(owner, mode, connection, expires, sealed)),
+      }),
+    };
+    return approving ? { ...payload, expires, mode, capability: hex(capability) } : payload;
   } finally {
     capability.fill(0);
     plaintext.fill(0);

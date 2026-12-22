@@ -20,8 +20,8 @@ import (
 	"rmcsv/internal/wire"
 )
 
-// WithMCP mounts only the connector and its OAuth routes on the combined
-// listener. An empty origin keeps the normal website and API unchanged.
+// WithMCP mounts the connector, OAuth and the tablet's share refresh route.
+// An empty origin keeps the normal website and API unchanged.
 func (s *Store) WithMCP(origin string, next http.Handler) (http.Handler, error) {
 	if origin == "" {
 		return next, nil
@@ -61,6 +61,8 @@ func (m *mcpService) toolServer(mode string) *mcp.Server {
 	return server
 }
 
+type mcpWatchKey struct{}
+
 func (m *mcpService) handler(next http.Handler) http.Handler {
 	origin, _ := url.Parse(m.origin)
 	servers := make(map[string]*mcp.Server)
@@ -81,7 +83,8 @@ func (m *mcpService) handler(next http.Handler) http.Handler {
 	})(transport)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var serve http.HandlerFunc
-		switch r.URL.EscapedPath() {
+		path := r.URL.EscapedPath()
+		switch path {
 		case "/mcp":
 			serve = protected.ServeHTTP
 		case "/mcp/authorize":
@@ -95,6 +98,18 @@ func (m *mcpService) handler(next http.Handler) http.Handler {
 		case "/.well-known/oauth-protected-resource", "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-authorization-server":
 			serve = m.metadata
 		default:
+			// The native /v2 client may use a different address from the
+			// public OAuth origin. Keep this route off the browser allowlist.
+			if native, ok := strings.CutPrefix(path, "/v2/vaults/"); ok {
+				vault, route, _ := strings.Cut(native, "/")
+				if route == "chatgpt" || strings.HasPrefix(route, "chatgpt/") {
+					m.tabletRefresh(w, r, vault, strings.TrimPrefix(route, "chatgpt"))
+					return
+				}
+				if strings.HasPrefix(route, "proposals/watch/") {
+					r = r.WithContext(context.WithValue(r.Context(), mcpWatchKey{}, m))
+				}
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

@@ -109,8 +109,8 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 		t.Fatal("search failed to return just the requested metadata")
 	}
 	page := call("read_pages", map[string]any{"id": item, "pages": []int{2}}, true)
-	if !strings.Contains(page, base64.StdEncoding.EncodeToString(photo.Bytes())) {
-		t.Fatal("wrong JPEG")
+	if !strings.Contains(page, base64.StdEncoding.EncodeToString(photo.Bytes())) || !strings.Contains(page, "Image captured "+isoTime(snap.Created)) {
+		t.Fatal("wrong JPEG or missing manual capture time")
 	}
 	call("read_pages", map[string]any{"id": item, "pages": []int{1}}, false)
 	call("read_pages", map[string]any{"id": item, "pages": []int{2, 2}}, false)
@@ -120,14 +120,20 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	}
 	oldAccess := access
 	var refresh string
-	access, refresh = signIn(share("organize"))
+	captured := snap.Created - time.Hour.Milliseconds()
+	snap.Documents[1].Pages[0].Captured = captured
+	snap.Documents[1].Pages[0].Preview = true
+	choice = share("organize")
+	choice.AutoProof = randomID()
+	access, refresh = signIn(choice)
 	request("POST", "/mcp", oldAccess, list, 401)
 	tools = read(request("POST", "/mcp", access, list, 200))
 	if !strings.Contains(tools, "move_item") || strings.Contains(tools, "delete_item") {
 		t.Fatal("unexpected organization permissions")
 	}
-	if !strings.Contains(read(request("GET", path, reader, "", 200)), `"expires":0`) {
-		t.Fatal("no-expiry preference lost")
+	status := read(request("GET", path, reader, "", 200))
+	if !strings.Contains(status, `"expires":0`) || !strings.Contains(status, `"auto":true`) || strings.Contains(status, choice.AutoProof) {
+		t.Fatal("unexpected connection status")
 	}
 	g, err := m.loadGrant(vault)
 	check(err)
@@ -144,13 +150,16 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	}
 	check(json.NewDecoder(request("POST", "/mcp/token", "", form.Encode(), 200).Body).Decode(&tokens))
 	access = tokens.Access
-	call("read_pages", map[string]any{"id": item, "pages": []int{2}}, true)
+	page = call("read_pages", map[string]any{"id": item, "pages": []int{2}}, true)
+	if !strings.Contains(page, "Image captured "+isoTime(captured)) || !strings.Contains(page, "saved preview") || !strings.Contains(page, isoTime(snap.Created)) {
+		t.Fatal("preview provenance missing")
+	}
 	call("move_item", map[string]any{"id": folder, "folder_id": folder}, false)
 	call("rename_item", map[string]any{"id": item, "title": "Meetings"}, true)
 	call("move_item", map[string]any{"id": item, "folder_id": "root"}, true)
 	call("set_favorite", map[string]any{"id": item, "favorite": false}, true)
 	call("set_favorite", map[string]any{"id": randomID(), "favorite": true}, false)
-	if body := call("get_sync_status", map[string]any{}, true); !strings.Contains(body, `"pending_changes":7`) {
+	if body := call("get_sync_status", map[string]any{}, true); !strings.Contains(body, `"pending_changes":7`) || !strings.Contains(body, `"auto_refresh":true`) {
 		t.Fatalf("unexpected queue: %s", body)
 	}
 
@@ -190,9 +199,14 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 		t.Fatal("missing updates or notes")
 	}
 	snap.Documents[1].Pages = nil
+	snap.Base = base64.StdEncoding.EncodeToString(make([]byte, 64))
 	updated := seal()
 	request("PUT", path, reader, marshal(map[string]any{"connection": randomID(), "snapshot": updated}), 409)
+	request("PUT", path, reader, marshal(map[string]any{"connection": choice.Connection, "snapshot": updated, "autoProof": "invalid"}), 400)
 	request("PUT", path, reader, marshal(map[string]any{"connection": choice.Connection, "snapshot": updated}), 204)
+	if body := call("get_sync_status", map[string]any{}, true); !strings.Contains(body, `"auto_refresh":false`) || !strings.Contains(body, "Refresh the shared catalog") {
+		t.Fatal("missing manual refresh guidance")
+	}
 	call("read_pages", map[string]any{"id": item, "pages": []int{2}}, false)
 	if _, err := os.Stat(m.snapshotPath(vault, g.SnapshotID)); !os.IsNotExist(err) {
 		t.Fatal("old page snapshot retained")
@@ -225,6 +239,18 @@ func TestChatAccessDuration(t *testing.T) {
 			}
 		} else if err != nil || g.expires() != until {
 			t.Errorf("failed to respect %d days", days)
+		}
+	}
+}
+
+func TestAutoRefreshRequiresSharing(t *testing.T) {
+	m := &mcpService{}
+	for _, in := range []chatApproval{
+		{AutoProof: randomID()},
+		{AutoProof: randomID(), Mode: "create", Connection: randomID(), Expires: new(int64)},
+	} {
+		if _, err := m.approvedGrant(in); err == nil {
+			t.Fatal("accepted automatic sharing without a catalog")
 		}
 	}
 }

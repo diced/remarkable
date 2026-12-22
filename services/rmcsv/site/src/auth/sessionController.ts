@@ -500,7 +500,34 @@ export function openSession(publish: (view: SessionView) => void) {
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
     });
-    if (!response.ok) throw Error('Could not connect. Start a new connection in ChatGPT.');
+    if (!response.ok) {
+      const result = await readBytes(response, 1024)
+        .then(parseJSON)
+        .catch(() => null);
+      const reason = isRecord(result) ? result.error : null;
+      if (reason === 'scope_changed')
+        throw Error(
+          'ChatGPT requested the old PDF-only permission. Refresh the rmcsv tools in ChatGPT and reconnect. If it still asks for PDF access, recreate the custom app with the same MCP URL.',
+        );
+      if (reason === 'browser_required' || reason === 'request_expired')
+        throw Error(
+          'The connection link expired or its cookie is missing. Start again in ChatGPT and approve in the same browser within 10 minutes.',
+        );
+      if (reason === 'invalid_share')
+        throw Error('The server could not open this share. Reload the reader and check your selections.');
+      if (response.status === 403)
+        throw Error(
+          'The server could not verify this sign-in. Sign in again on the rmcsv server used by ChatGPT.',
+        );
+      if (response.status === 413)
+        throw Error('The upload is too large. Choose fewer pages or use automatic access to all documents.');
+      if (response.status === 429) throw Error('The server is busy. Wait a moment and try again.');
+      throw Error(
+        'ChatGPT connection failed (HTTP ' +
+          response.status +
+          '). Check that the server and reader are up to date.',
+      );
+    }
     const result = parseJSON(await readBytes(response, 16 << 10));
     const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
     if (

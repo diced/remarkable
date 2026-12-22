@@ -159,7 +159,7 @@ func relayResponse(ctx context.Context, a *vault.Access, token, method, suffix s
 	req.Header.Set("Accept-Encoding", "identity")
 	if method == "PUT" {
 		kind := "application/json"
-		if strings.HasPrefix(suffix, "/objects/") || suffix == "/screen" {
+		if strings.HasPrefix(suffix, "/objects/") || strings.HasPrefix(suffix, "/chatgpt/") || suffix == "/screen" {
 			kind = "application/octet-stream"
 		}
 		req.Header.Set("Content-Type", kind)

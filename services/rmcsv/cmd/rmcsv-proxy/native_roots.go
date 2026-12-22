@@ -329,5 +329,9 @@ func (b *nativeBackend) saveNative(ctx context.Context, o *vault.Owner, st *nati
 			return err
 		}
 	}
-	return os.Remove(filepath.Join(b.dir, "commit.json"))
+	if err := os.Remove(filepath.Join(b.dir, "commit.json")); err != nil {
+		return err
+	}
+	b.requestMCPRefresh()
+	return nil
 }

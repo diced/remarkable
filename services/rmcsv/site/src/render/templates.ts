@@ -165,7 +165,10 @@ function templateSVG(model: unknown, width: number, height: number): string {
         if (!isRecord(item.position) || typeof item.text !== 'string' || item.text.length > 256)
           throw invalid();
         const size = get(item.fontSize, 24);
-        const measure = document.createElement('canvas').getContext('2d');
+        const measure =
+          typeof document === 'undefined'
+            ? new OffscreenCanvas(1, 1).getContext('2d')
+            : document.createElement('canvas').getContext('2d');
         if (measure) measure.font = size + 'px sans-serif';
         env.set('textWidth', measure?.measureText(item.text).width ?? (size * item.text.length) / 2);
         out.push(

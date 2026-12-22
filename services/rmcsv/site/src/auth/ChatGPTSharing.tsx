@@ -6,7 +6,8 @@ import type { Library, LibraryDocument } from '../library/types';
 import type { ReaderSession } from './useReaderSession';
 import { canSharePages, maxPages, type Approval, type ChatGPTConnection, type PageChoice } from './chatGPT';
 
-const selectStyle = 'min-w-0 rounded-md border border-input bg-card p-2 text-sm';
+const selectStyle =
+  'min-w-0 rounded-md border border-input bg-card p-2 text-sm pointer-coarse:min-h-11 pointer-coarse:text-base';
 const hintStyle = 'text-xs leading-relaxed text-muted-foreground';
 const path = (doc: LibraryDocument) => [doc.folder, doc.title].filter(Boolean).join(' / ');
 
@@ -39,78 +40,114 @@ function SharedPages({
   const available = choices.filter(
     ({ doc, label }) => !chosen.has(doc.id) && label.toLocaleLowerCase().includes(query),
   );
+  function changePages(doc: LibraryDocument, pages: string) {
+    setSelections(selections.map((row) => (row.doc.id === doc.id ? { doc, pages } : row)));
+  }
   return (
     <div className='grid grid-cols-1 gap-2'>
-      <h3 className='font-medium'>Pages for reading and summaries</h3>
+      <h3 className='font-medium'>Share pages for reading and summaries (optional)</h3>
       <p className={hintStyle}>
-        Share images of selected pages, including handwriting, and each selected document’s page count. Use
-        ranges like 1–3, 5 or type “all”. Up to {maxPages} pages and 16 MiB total.
+        Choose a document first, then enter page numbers or choose All pages. Sharing includes page images,
+        handwriting and the document’s page count. Up to {maxPages} pages and 16 MiB total.
       </p>
+      {!choices.length ? (
+        <p className={hintStyle}>No synced documents with readable pages.</p>
+      ) : (
+        selections.length < Math.min(choices.length, maxPages) && (
+          <>
+            {choices.length > 12 && (
+              <div className='grid gap-1'>
+                <label htmlFor='chatgpt-search' className='text-xs'>
+                  Filter documents by title or folder
+                </label>
+                <div className='flex gap-2'>
+                  <Input
+                    id='chatgpt-search'
+                    type='search'
+                    className='pointer-coarse:h-11'
+                    value={search}
+                    onChange={(event) => setSearch(event.target.value)}
+                    placeholder='Search documents'
+                    autoComplete='off'
+                  />
+                  {search && (
+                    <Button variant='outline' onClick={() => setSearch('')}>
+                      Clear search
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+            {available.length ? (
+              <label className='grid min-w-0 gap-1 text-xs'>
+                {selections.length ? 'Add another document' : 'Document'}
+                <select
+                  className={selectStyle}
+                  value=''
+                  onChange={(event) => {
+                    const doc = docs.get(event.target.value);
+                    if (doc) setSelections([{ doc, pages: '1' }, ...selections]);
+                    setSearch('');
+                  }}
+                >
+                  <option disabled value=''>
+                    Choose a document…
+                  </option>
+                  {available.map(({ doc, label }) => (
+                    <option key={doc.id} value={doc.id}>
+                      {label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <output className={hintStyle}>
+                No matching documents. Clear the search, choose a document, then choose All pages to share the
+                entire document.
+              </output>
+            )}
+          </>
+        )
+      )}
       {selections.map(({ doc, pages }) => (
-        <div key={doc.id} className='grid grid-cols-[1fr_auto] items-center gap-2'>
-          <label className='grid min-w-0 gap-1 text-xs wrap-anywhere'>
+        <div
+          key={doc.id}
+          className='grid grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-md border border-border p-2'
+        >
+          <span className='text-sm wrap-anywhere'>
             {choices.find((item) => item.doc === doc)?.label ?? path(doc)}
-            <Input
-              className='h-8 text-sm'
-              aria-label={'Pages of ' + path(doc)}
-              value={pages}
-              maxLength={512}
-              placeholder='1–3, 5 or all'
-              onChange={(event) =>
-                setSelections(
-                  selections.map((row) => (row.doc.id === doc.id ? { doc, pages: event.target.value } : row)),
-                )
-              }
-            />
-          </label>
+          </span>
           <Button
-            className='self-end'
             variant='ghost'
             aria-label={'Remove ' + path(doc)}
             onClick={() => setSelections(selections.filter((row) => row.doc.id !== doc.id))}
           >
             Remove
           </Button>
+          <label className='grid min-w-0 gap-1 text-xs' htmlFor={'pages-' + doc.id}>
+            Pages
+            <Input
+              id={'pages-' + doc.id}
+              className='pointer-coarse:h-11'
+              aria-label={'Pages of ' + path(doc)}
+              value={pages}
+              maxLength={512}
+              placeholder='1–3, 5 or all'
+              autoCapitalize='off'
+              autoComplete='off'
+              onChange={(event) => changePages(doc, event.target.value)}
+            />
+          </label>
+          <Button
+            className='self-end'
+            variant='outline'
+            onClick={() => changePages(doc, 'all')}
+            aria-label={'All pages of ' + path(doc)}
+          >
+            All pages
+          </Button>
         </div>
       ))}
-      {!choices.length ? (
-        <p className={hintStyle}>No synced documents with readable pages.</p>
-      ) : (
-        selections.length < maxPages && (
-          <>
-            {choices.length > 12 && (
-              <Input
-                type='search'
-                className='h-8 text-sm'
-                value={search}
-                onChange={(event) => setSearch(event.target.value)}
-                placeholder='Find by title or folder'
-                aria-label='Find a document'
-              />
-            )}
-            <select
-              aria-label='Add document pages'
-              className={selectStyle}
-              disabled={!available.length}
-              value=''
-              onChange={(event) => {
-                const doc = docs.get(event.target.value);
-                if (doc) setSelections([...selections, { doc, pages: '1' }]);
-                setSearch('');
-              }}
-            >
-              <option disabled value=''>
-                {available.length ? 'Add document pages…' : 'No more matching documents'}
-              </option>
-              {available.map(({ doc, label }) => (
-                <option key={doc.id} value={doc.id}>
-                  {label}
-                </option>
-              ))}
-            </select>
-          </>
-        )
-      )}
     </div>
   );
 }
@@ -124,6 +161,9 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
   const job = useRef<AbortController | null>(null);
   const [mode, setMode] = useState<Approval['mode']>('create');
   const [days, setDays] = useState<Approval['days']>(30);
+  const existing = connection && 'connection' in connection ? connection : null;
+  const [all, setAll] = useState(existing?.all ?? false);
+  const [auto, setAuto] = useState(Boolean(existing?.auto && !existing.all));
   const [selections, setSelections] = useState<PageChoice[]>([]);
   const [progress, setProgress] = useState('');
   const [sending, setSending] = useState(false);
@@ -135,7 +175,7 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
     () => (sharing ? chatGPTDocuments(library) : null),
     [sharing, library, chatGPTDocuments],
   );
-  const changed = selections.some(({ doc }) => docs?.get(doc.id) !== doc);
+  const changed = !all && selections.some(({ doc }) => docs?.get(doc.id) !== doc);
   const busy = session.busy || Boolean(progress);
   useLayoutEffect(() => {
     const modal = dialog.current;
@@ -168,8 +208,8 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
         await session.saveChatGPT(
           {
             library,
-            grant: connection ?? { mode, days },
-            selections,
+            grant: { ...(connection ?? { mode, days }), all, auto: all || auto },
+            selections: all ? [] : selections,
             progress: (message, uploading) => {
               setProgress(message);
               setSending(Boolean(uploading));
@@ -179,9 +219,11 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
         );
         if (connection)
           setDone(
-            selections.length
-              ? 'Catalog and selected pages updated.'
-              : 'Catalog updated. No pages are shared.',
+            all
+              ? 'All documents and pages will be available after your updated tablet syncs.'
+              : selections.length
+                ? 'Catalog and selected pages updated.'
+                : 'Catalog updated. No pages are shared.',
           );
       }
     } catch (cause) {
@@ -259,10 +301,12 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                     checked={sharing}
                     onChange={(event) => {
                       setMode(event.target.checked ? 'catalog' : 'create');
+                      setAll(false);
+                      setAuto(false);
                       setSelections([]);
                     }}
                   />
-                  Allow ChatGPT to search my library and read pages I select
+                  Allow ChatGPT to search my library
                 </label>
                 <label className='flex items-start gap-2 has-disabled:text-muted-foreground'>
                   <input
@@ -278,26 +322,89 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
             )}
             {docs ? (
               <>
-                <p className={hintStyle}>
-                  Sharing gives this server and ChatGPT the titles, folders, IDs, types, favorites and
-                  modification dates of {docs.size.toLocaleString()} synced items, plus the pages you choose.
-                  It excludes Trash and pending changes. The shared copy works while the tablet sleeps and
-                  only updates when you share again.
-                </p>
-                {connection && 'connection' in connection && (
-                  <p className='text-xs'>
-                    {connection.updated
-                      ? 'Last shared ' + new Date(connection.updated).toLocaleString() + '. '
-                      : ''}
-                    Updating replaces all previously shared pages. Leave the list empty to clear them.
-                  </p>
+                <fieldset className='grid min-w-0 gap-2 rounded-md border border-border px-3 py-2'>
+                  <legend className='px-1 font-medium'>What can ChatGPT read?</legend>
+                  <label className='flex items-start gap-2'>
+                    <input
+                      type='radio'
+                      name='chatgpt-access'
+                      value='all'
+                      className='mt-1 size-4 shrink-0'
+                      checked={all}
+                      onChange={() => setAll(true)}
+                    />
+                    <span>
+                      All documents and pages{' '}
+                      <span className='text-xs text-muted-foreground'>(recommended)</span>
+                    </span>
+                  </label>
+                  <label className='flex items-start gap-2'>
+                    <input
+                      type='radio'
+                      name='chatgpt-access'
+                      value='selected'
+                      className='mt-1 size-4 shrink-0'
+                      checked={!all}
+                      onChange={() => setAll(false)}
+                    />
+                    Catalog and selected pages
+                  </label>
+                </fieldset>
+                {existing?.preparing ? (
+                  <output>Waiting for the tablet to finish the first sync. Keep it online.</output>
+                ) : existing?.updated ? (
+                  <p className={hintStyle}>Last shared {new Date(existing.updated).toLocaleString()}.</p>
+                ) : null}
+                {all ? (
+                  <>
+                    <p>
+                      Your rmcsv server and ChatGPT can read all current and future synced documents and pages
+                      outside Trash, including original files and handwriting. Use a server you trust. Your
+                      vault keys stay private.
+                    </p>
+                    <p className={hintStyle}>
+                      {!existing?.all && 'Bring your updated tablet online once to prepare access. '}
+                      Each sync refreshes the library automatically, even with your browser closed. The
+                      60-page selection limit doesn’t apply.
+                    </p>
+                  </>
+                ) : (
+                  <>
+                    <p className={hintStyle}>
+                      Sharing gives this server and ChatGPT the titles, folders, IDs, types, favorites and
+                      modification dates of {docs.size.toLocaleString()} synced items, plus the pages you
+                      choose. It excludes Trash and pending changes. The shared copy works while the tablet
+                      sleeps.
+                    </p>
+                    <label className='flex items-start gap-2'>
+                      <input
+                        className='mt-1 size-4 shrink-0'
+                        type='checkbox'
+                        checked={auto}
+                        aria-describedby='chatgpt-refresh-details'
+                        onChange={(event) => setAuto(event.target.checked)}
+                      />
+                      Refresh automatically when my tablet syncs
+                    </label>
+                    <p id='chatgpt-refresh-details' className={hintStyle}>
+                      {auto
+                        ? 'Each sync shares future titles and other catalog details, even with your browser closed. Only selected pages update, tracked by page ID if they move. Tablet previews may have lower resolution. If a preview is unavailable, the previous image keeps its original date.'
+                        : 'The catalog and selected pages only update when you share again.'}
+                    </p>
+                    {existing && (
+                      <p className='text-xs'>
+                        Updating replaces all previously shared pages. Reselect the pages you want to keep
+                        before saving. Leave the list empty to clear them.
+                      </p>
+                    )}
+                    <SharedPages
+                      library={library}
+                      docs={docs}
+                      selections={selections}
+                      setSelections={setSelections}
+                    />
+                  </>
                 )}
-                <SharedPages
-                  library={library}
-                  docs={docs}
-                  selections={selections}
-                  setSelections={setSelections}
-                />
               </>
             ) : (
               <p className={hintStyle}>
@@ -318,13 +425,15 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
             </p>
           )}
           <div className='flex flex-wrap gap-2'>
-            {(!connection || sharing) && (
+            {(!connection || (sharing && !(existing?.all && all))) && (
               <Button disabled={busy || changed} onClick={() => save()}>
-                {!connection
-                  ? 'Connect ChatGPT'
-                  : selections.length
-                    ? 'Update catalog and pages'
-                    : 'Update catalog and clear pages'}
+                {all
+                  ? 'Share all documents and pages'
+                  : !connection
+                    ? 'Connect ChatGPT'
+                    : selections.length
+                      ? 'Update catalog and pages'
+                      : 'Update catalog and clear pages'}
               </Button>
             )}
             <Button variant='outline' onClick={close} disabled={sending}>

@@ -17,3 +17,5 @@
 !site/public/icons.svg
 !site/src/render/**/*.json
 !site/native-renderer.vite.ts
+!site/renderer/*.ts
+!site/renderer/tsconfig.json

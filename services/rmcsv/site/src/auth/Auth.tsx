@@ -9,6 +9,18 @@ const ChatGPTSharing = lazy(() => import('./ChatGPTSharing'));
 type AuthProps = { session: ReaderSession };
 export function Auth({ session }: AuthProps) {
   const { phase, title } = session;
+  if (session.connectingChatGPT && new URLSearchParams(location.search).get('chatgpt_scope') === 'pdf') {
+    return (
+      <section className='mx-auto my-6 grid max-w-[28rem] gap-3 px-(--page-gutter)'>
+        <h1 className='text-2xl font-semibold'>ChatGPT requested PDF uploads only</h1>
+        <p className='text-sm leading-relaxed'>
+          To share your library, refresh the rmcsv tools in ChatGPT and reconnect. If you see this again,
+          recreate the custom app with the same server URL.
+        </p>
+        <code className='text-sm wrap-anywhere'>{location.origin}/mcp</code>
+      </section>
+    );
+  }
   const hint =
     session.hint ||
     (session.connectingChatGPT && phase === 'login'

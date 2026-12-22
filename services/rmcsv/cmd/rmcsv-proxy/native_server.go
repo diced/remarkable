@@ -209,6 +209,8 @@ func runNativeServer(ctx context.Context, state string, owner *vault.Owner, o na
 		ReadHeaderTimeout: 10 * time.Second, WriteTimeout: 15 * time.Minute, ReadTimeout: 15 * time.Minute, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 32 << 10,
 		ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
+	backend.shareWake = make(chan struct{}, 1)
+	go backend.watchMCP(ctx)
 	go watchNativeQueue(ctx, owner, backend, service)
 	fmt.Println("Serving native sync on", o.listen)
 	err = srv.ServeTLS(listener, "", "")
@@ -231,6 +233,7 @@ func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBa
 			_, err = backend.Head(ctx)
 			if err == nil {
 				cursor = next
+				backend.requestMCPRefresh()
 				service.Notify()
 			}
 		}

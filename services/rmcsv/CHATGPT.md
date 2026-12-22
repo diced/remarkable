@@ -2,7 +2,7 @@
 
 **“@rmcsv summarize pages 2–4 of my design notebook and save the action items in Work.”**
 
-Your rmcsv server hosts the tools at `/mcp`. Your computer can be off. ChatGPT can search your last shared catalog and read the pages you select while the tablet sleeps. The tablet applies queued changes during two-way sync.
+Your rmcsv server hosts the tools at `/mcp`. Your computer can be off. ChatGPT can use the last shared copy while your tablet sleeps. Choose **All documents and pages** once to include future synced documents automatically. The tablet applies queued changes during two-way sync.
 
 ## Choose what to share
 
@@ -16,14 +16,15 @@ Every new connection can create items. Search and organization have separate opt
 
 - **Create** allows one PDF or EPUB per call, up to 64 MiB, plus new folders and text notes. Notes are reflowable EPUBs with up to 32 KiB of plain text. You can annotate them on the tablet. Their text is read-only.
 - **Search** shares a copy of signed titles, folder paths, IDs, types, favorites and modification dates, excluding Trash and pending changes. Search matches titles and paths. Sync status reports the signed revision, queue counts and whether the shared catalog is current.
-- **Reading** is optional even with search enabled. Choose documents and page numbers on the website. The reader renders those pages, including handwriting and PDF annotations, and shares images and page counts. You can select up to 60 pages, subject to 1 MiB per image and a 16 MiB total including the catalog and encoded pages. ChatGPT can request up to three shared pages at a time for transcription or summaries.
-- **Organize** allows moves, renames and favorite changes. The tablet verifies permission and checks each change against the signed revision you shared. Changes to the same item can conflict. Wait for sync and refresh the shared catalog before making another edit to that item.
+- **All documents and pages** automatically includes current and future synced notebooks, PDFs, EPUBs, annotations and page assets outside Trash. Bring the updated tablet online once. It publishes a separate encrypted copy and reuses unchanged files on later syncs. The server renders up to three requested pages at a time, even with your browser closed. The 60-page selection limit does not apply. Allow space for a second copy of the shared documents and time for the first transfer.
+- **Catalog and selected pages** lets you share titles alone or add specific page images. Select a document before entering a page range or choosing **All pages** for that document. Choose up to 60 pages, limited to 1 MiB per image and 16 MiB total including the catalog and encoded pages. **Refresh automatically when my tablet syncs** keeps the catalog current and tracks the selected native page IDs through reordering. A fresh tablet preview can replace an edited page at lower resolution. When a preview is unavailable the last image retains its capture date. New pages require a new selection.
+- **Organize** allows moves, renames and favorite changes. The tablet verifies permission and checks each change against the signed revision you shared. Changes to the same item can conflict. Wait until the tablet syncs and the catalog is current before making another edit to that item.
 
 ## Privacy
 
-ChatGPT receives the information you share through the tools. The rmcsv server processes incoming uploads and notes in memory and encrypts them before queuing. It can read the catalog and selected page images you explicitly share. Only enable this on a host you trust. The browser encrypts the shared copy separately. The data volume stores ciphertext and a connection-specific permission key wrapped for the rotating OAuth tokens. The server gets no vault decryption key, private reader grant, tablet credentials or OpenAI API key.
+ChatGPT receives the information you share through the tools. The rmcsv server processes incoming uploads and notes in memory and encrypts them before queuing. With library access it can read the shared catalog and any selected images. Choosing **All documents and pages** also lets it process complete synced originals, native handwriting and embedded images, including future changes. Only enable this on a host you trust. The browser encrypts the shared copy separately. The data volume stores ciphertext and a connection-specific permission key wrapped for the rotating OAuth tokens. The server gets no vault decryption key, private reader grant, tablet credentials or OpenAI API key.
 
-A shared copy stays available until you replace it, disconnect, or access expires. Later edits, moves and deletions on the tablet do not automatically change that copy. Disconnecting stops future access through rmcsv. It does not undo queued changes or erase information already in chats.
+The tablet checks the signed sync revision and verifies your sharing choice before publishing. A server update alone cannot enable automatic sharing. A manual snapshot stays as shared until you replace it, disconnect or access expires. Automatic shares update after a successful sync. Until then an older copy may still include an item you recently moved to Trash. Ask “@rmcsv check sync status” to see whether the catalog is current and whether initial preparation is still running. Disconnecting stops future access through rmcsv. It does not undo queued changes or erase information already in chats.
 
 ## 1. Update the tablet proxy
 
@@ -61,7 +62,7 @@ docker compose up -d --build sync
 
 The site, sync API, OAuth and MCP share port 8081. No tunnel, additional container or open port is needed.
 
-- Route the whole hostname to rmcsv, preserving the public `Host`, `Authorization`, cookies and query string. Include `/mcp`, `/mcp/*`, `/.well-known/oauth-*` and the website at `/`. Allow at least 120 seconds for upload requests and 24 MiB request bodies for `/mcp/approve` and `/mcp/connection` when sharing pages.
+- Route the whole hostname to rmcsv, preserving the public `Host`, `Authorization`, cookies and query string. Include `/mcp`, `/mcp/*`, `/.well-known/oauth-*` and the website at `/`. Allow at least 120 seconds for upload requests and 24 MiB request bodies for `/mcp/approve` and `/mcp/connection` when sharing pages. Allow up to 36 MiB for the tablet’s `/v2/vaults/{vault}/chatgpt` inventory and 1 MiB plus 28 bytes for individual encrypted chunks.
 - Allow outbound HTTPS to `chatgpt.com` for [client metadata](https://chatgpt.com/oauth/client.json) and to subdomains of `oaiusercontent.com` for [temporary file downloads](https://developers.openai.com/plugins/reference#define-file-inputs). The downloader rejects redirects and other hosts.
 - Keep authorization headers, cookies, query strings, request bodies and download links out of logs. Avoid caching OAuth and MCP responses.
 
@@ -80,12 +81,15 @@ curl -i -X POST https://notes.example.com/mcp
 2. Name it **rmcsv**. Choose **Server URL** and enter `https://notes.example.com/mcp` using your hostname. Choose **OAuth** with **Client ID Metadata Document (CIMD)** and leave static credentials empty. [OpenAI connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
 3. Review the warning, choose **Create as a plugin** and install it. When prompted, sign in on your own rmcsv website.
 4. Choose **30 days** (default), **90 days**, **365 days** or **Until disconnected**. The latter has no scheduled reconnection. Short-lived access tokens still refresh automatically.
-5. For all 11 tools, enable search and organization. Select any pages you want ChatGPT to read. Choose **Connect ChatGPT**. Review the tools shown in ChatGPT.
+5. For all 11 tools, enable search and organization. Choose **All documents and pages** and press **Share all documents and pages**. For narrower access, use **Catalog and selected pages** and press **Connect ChatGPT**. Approve in the same browser within ten minutes. Review the tools shown in ChatGPT.
 6. Start a chat, select **@rmcsv**, attach a PDF or EPUB and ask it to send the file. For a simple test without an attachment, ask “@rmcsv save a note titled Weekend with a short packing list.”
 
 ## Manage the connection
 
-- **Refresh and replace.** Refresh your rmcsv Library and open **Account menu → Manage ChatGPT**. Choose all the pages to keep sharing, then **Update catalog and pages**. With no pages selected, **Update catalog and clear pages** keeps the catalog searchable and removes all previously shared images. This works without a new sign-in to ChatGPT.
+- **Enable automatic sharing on a connected account.** Open **Account menu → Manage ChatGPT**. If search is already enabled, choose **All documents and pages** and confirm. The tablet picks up the choice through its existing sync connection. If you previously granted only uploads, reconnect in ChatGPT to enable search.
+- **Check the first transfer.** Ask “@rmcsv check sync status.” Wait for `preparing_documents` to become false, then ask for a page. Keep the tablet online during preparation. The combined Docker image includes the isolated Node 24 page renderer. For a standalone server, build with `pnpm build:renderer` in `site/` and set `RMCSV_MCP_RENDERER_DIR` to the absolute directory containing `renderer-dist/` and its production `node_modules/` on the server.
+- **Page limits.** A render accepts up to 256 MiB of files per document and returns JPEG images up to 1 MiB each. The encrypted catalog and file index must fit in 16 MiB. An EPUB without a tablet PDF is read as numbered text sections from the book’s reading order, up to 64 MiB compressed and 16 MiB of text resources. Captured images can appear beneath ink or be omitted with a warning when an eraser mask prevents accurate placement.
+- **Refresh and replace selected pages.** Refresh your rmcsv Library and open **Account menu → Manage ChatGPT**. Choose all the pages to keep sharing, then **Update catalog and pages**. With no pages selected, **Update catalog and clear pages** keeps the catalog searchable and removes all previously shared images. This works without a new sign-in to ChatGPT.
 - **Revoke or change access.** Choose **Disconnect ChatGPT** there. Each library supports one connection. Reconnect to change permissions or duration, or after rotating vault keys. For a server-wide shutdown, disconnect first, clear `RMCSV_MCP_ORIGIN` and recreate the service.
 - **Destinations.** Omit the folder for **My files**. Use exact existing folder names and capitalization such as `Work/Inbox`. Sync a new folder before sending items to it. Missing, trashed or ambiguous destinations can result in conflicts.
 - **Queued for tablet sync.** Check the website for pending changes or conflicts. Each successful creation adds a new copy. Check before retrying a timed-out request. If a generated PDF is unavailable to ChatGPT’s file tool, attach the PDF again.

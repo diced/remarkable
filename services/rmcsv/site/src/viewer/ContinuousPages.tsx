@@ -316,7 +316,7 @@ export default function ContinuousPages({
         <PageCanvas
           book={doc}
           number={number}
-          width={box.width}
+          scale={scale}
           ratio={pixelRatio}
           queue={queue}
           priority={priority}

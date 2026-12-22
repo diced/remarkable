@@ -2,6 +2,66 @@ import AppKit
 import XCTest
 @testable import RMCSVClipboard
 
+// Exercise the encoder independently of AppKit, pairing and the live pasteboard.
+final class OutboundTextTests: XCTestCase {
+    func testRejectsPrivateOrInvalidTextBeforeEncoding() async {
+        let encoder = ClipboardEncoder()
+        let cases: [(String, Data)] = [
+            ("text", Data()),
+            ("text", Data([0xff])),
+            ("text", Data("before\0after".utf8)),
+            ("url", Data("https://example.invalid/a\0b".utf8)),
+            ("url", Data("https://user:pass@example.invalid".utf8)),
+            ("text", Data("\u{feff}https://user@example.invalid".utf8)),
+            ("text", Data("  ftp://user@example.invalid \n".utf8)),
+            ("text", Data("Notes\n-----BEGIN EXAMPLE PRIVATE KEY-----".utf8)),
+            ("text", Data(("✓ rmcsv9." + String(repeating: "x", count: 128)).utf8)),
+            ("text", Data(repeating: 65, count: payloadLimit + 1)),
+        ]
+        for manual in [false, true] {
+            for (kind, bytes) in cases {
+                let source = ClipboardSource(kind: kind, bytes: bytes, manual: manual, ttl: 120)
+                let packet = await encoder.encode(source, expiresBy: .max)
+                XCTAssertNil(packet)
+            }
+        }
+    }
+
+    func testPayloadLimitIncludesLastByte() async throws {
+        let encoder = ClipboardEncoder()
+        var bytes = Data(repeating: 65, count: payloadLimit)
+        let source = ClipboardSource(kind: "text", bytes: bytes, manual: true, ttl: 120)
+        let packet = await encoder.encode(source, expiresBy: .max)
+        let (item, frame) = try XCTUnwrap(packet)
+        XCTAssertEqual(item.data, bytes)
+        XCTAssertLessThan(frame.count, frameLimit)
+        bytes[payloadLimit - 1] = 0
+        let rejected = ClipboardSource(kind: "text", bytes: bytes, manual: true, ttl: 120)
+        XCTAssertNil(rejected.item())
+    }
+
+    func testPreservesValidBytesDeadlineAndCancellation() async throws {
+        let encoder = ClipboardEncoder()
+        let deadline = Int64(Date().timeIntervalSince1970) + 30
+        for (kind, text) in [("text", "Notes ✓\nrmcsv9.short"), ("url", "https://example.invalid/a@b")] {
+            let source = ClipboardSource(kind: kind, bytes: Data(text.utf8), manual: false, ttl: 120)
+            let packet = await encoder.encode(source, expiresBy: deadline)
+            let (_, bytes) = try XCTUnwrap(packet)
+            let item = try JSONDecoder().decode(Clip.self, from: bytes)
+            XCTAssertEqual(item.kind, kind)
+            XCTAssertEqual(item.data, source.bytes)
+            XCTAssertEqual(item.expires, deadline)
+            XCTAssertFalse(item.manual)
+            XCTAssertTrue(item.valid(now: Int64(Date().timeIntervalSince1970)))
+            let cancelled = await Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                return await encoder.encode(source, expiresBy: deadline)
+            }.value
+            XCTAssertNil(cancelled)
+        }
+    }
+}
+
 final class ClipboardTests: XCTestCase {
     func testPrivateTypesAndOwnership() throws {
         let pb=NSPasteboard.withUniqueName();defer {pb.releaseGlobally()}

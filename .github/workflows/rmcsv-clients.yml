@@ -94,9 +94,9 @@ jobs:
         with:
           go-version-file: services/rmcsv/go.mod
           cache: false
-      - name: Exercise the bundled renderer and search worker through MCP
+      - name: Test MCP sharing, search and rendering with the race detector
         working-directory: services/rmcsv
-        run: RMCSV_MCP_RENDERER_DIR="$PWD/site" go test -mod=readonly -race -run 'MCP|HostedChatGPT' ./internal/relay ./cmd/rmcsv-proxy
+        run: RMCSV_MCP_RENDERER_DIR="$PWD/site" go test -mod=readonly -race -run 'MCP|HostedChatGPT|ContentSearch' ./internal/relay ./internal/library ./cmd/rmcsv-proxy
       - name: Package static reader
         working-directory: services/rmcsv/site/dist
         run: zip -q -r "$GITHUB_WORKSPACE/rmcsv-reader-site.zip" .

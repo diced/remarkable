@@ -10,6 +10,7 @@
 #include <QQmlEngine>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QTimer>
 #include <cstdio>
 #include <functional>
 #include <memory>
@@ -27,7 +28,7 @@ static bool waitUntil(const std::function<bool()> &condition, int timeout = 6000
 class LocalFixture {
 public:
     QLocalServer server;
-    bool running = true, deny = false, malformed = false, valid = true;
+    bool running = true, deny = false, malformed = false, valid = true, dripNext = false;
     int summary = 0, details = 0, writes = 0;
     LocalFixture() {
         QObject::connect(&server, &QLocalServer::newConnection, &server, [this] {
@@ -62,8 +63,18 @@ public:
                         {"Self", QJsonObject{{"HostName", "Tablet"}, {"Online", running}}},
                         {"TailscaleIPs", QJsonArray{"fd00::1", "100.64.0.1"}},
                         {"CurrentTailnet", QJsonObject{{"Name","example.test"}}}};
-                    if (full) result["Peer"] = QJsonDocument::fromJson(R"({"x":{"HostName":"Mac","TailscaleIPs":["100.64.0.2"],"Online":true,"Active":true,"CurAddr":"1.2.3.4:5","Relay":"lax"},"y":{"HostName":"Desk","Online":true},"z":{"DNSName":"phone.example.","Online":false}})").object();
+                    if (full) result["Peer"] = QJsonDocument::fromJson(R"({"x":{"HostName":"Mac","TailscaleIPs":["fd00::2","100.64.0.2"],"Online":true,"Active":true,"CurAddr":"1.2.3.4:5","Relay":"lax"},"y":{"HostName":"Desk","Online":true},"z":{"DNSName":"phone.example.","Online":false}})").object();
                     response = malformed ? QByteArray("bad json") : QJsonDocument(result).toJson(QJsonDocument::Compact);
+                }
+                if (dripNext) {
+                    // Keep the connection active without completing the response.
+                    dripNext = false;
+                    socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2048\r\n\r\n ");
+                    auto *drip = new QTimer(socket);
+                    QObject::connect(drip, &QTimer::timeout, socket, [socket] { socket->write(" ", 1); });
+                    QObject::connect(socket, &QLocalSocket::disconnected, drip, &QTimer::stop);
+                    drip->start(250);
+                    return;
                 }
                 socket->write("HTTP/1.1 " + QByteArray::number(code) + (code == 200 ? " OK" : " Forbidden") +
                     "\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: " +
@@ -115,11 +126,18 @@ int main(int argc, char **argv) {
     const auto s = link.status();
     const auto online = s.value("online").toList();
     CHECK(online.size() == 2 && online.first().toMap()["name"] == "Mac" && online.first().toMap()["path"] == "direct");
+    CHECK(online.first().toMap()["ip"] == "100.64.0.2");
     CHECK(s["offline"].toList().size() == 1);
     fixture.deny = true;
     link.setConnected(false);
     CHECK(waitUntil([&]{ return !link.changing() && !link.actionError().isEmpty(); }));
     CHECK(fixture.running);
+    link.setDetails(false);
+    CHECK(link.actionError().isEmpty() && link.status()["state"] == "Running");
+    CHECK(!link.status()["detailed"].toBool() && !link.status().contains("online") && !link.status().contains("offline"));
+    link.setDetails(true);
+    CHECK(!link.status()["detailed"].toBool());
+    CHECK(waitUntil([&]{ return link.status()["detailed"].toBool(); }));
     fixture.deny = false;
     link.setConnected(false);
     link.setConnected(false);
@@ -127,6 +145,18 @@ int main(int argc, char **argv) {
     link.setConnected(true);
     CHECK(waitUntil([&]{ return link.status()["state"] == "Running"; }));
     CHECK(fixture.writes == 3 && fixture.valid);
+    fixture.dripNext = true;
+    link.refresh();
+    CHECK(waitUntil([&]{ return link.status()["state"] == "Unavailable"; }, 6500));
+    link.refresh();
+    CHECK(waitUntil([&]{ return link.status()["state"] == "Running"; }));
+    fixture.dripNext = true;
+    link.setConnected(false);
+    CHECK(waitUntil([&]{ return !link.changing() && !link.actionError().isEmpty()
+                              && link.status()["state"] == "Stopped"; }, 6500));
+    CHECK(fixture.writes == 4 && fixture.valid);
+    link.setConnected(true);
+    CHECK(waitUntil([&]{ return link.status()["state"] == "Running"; }));
     fixture.malformed = true;
     link.refresh();
     CHECK(waitUntil([&]{ return link.status()["state"] == "Invalid"; }));

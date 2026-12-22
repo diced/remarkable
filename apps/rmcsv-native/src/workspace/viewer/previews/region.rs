@@ -51,6 +51,10 @@ impl Region {
         })
     }
 
+    pub(super) fn area(self) -> u32 {
+        self.rect[2] * self.rect[3]
+    }
+
     pub(super) fn overlap(self, other: Self) -> u32 {
         if self.full != other.full {
             return 0;

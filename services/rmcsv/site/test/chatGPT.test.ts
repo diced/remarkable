@@ -23,14 +23,15 @@ const vite = await createServer({
       },
       load(id) {
         if (id === '\0synthetic-pages')
-          return 'export const openDocument = (library) => library.openDocument()';
+          return 'export const openDocument = (library, doc) => library.openDocument(doc)';
       },
     },
   ],
 });
 after(() => vite.close());
 const { chatAutoProof } = await vite.ssrLoadModule('/src/protocol/chatCapability.ts');
-const { prepareShare, readConnection } = await vite.ssrLoadModule('/src/auth/chatGPT.ts');
+const { prepareShare, readConnection, shareableDocuments, refreshPageChoices, checkShareUpdate } =
+  await vite.ssrLoadModule('/src/auth/chatGPT.ts');
 const { default: ChatGPTSharing } = await vite.ssrLoadModule('/src/auth/ChatGPTSharing.tsx');
 const secret = Uint8Array.from({ length: 32 }, (_, i) => i);
 const key = await crypto.subtle.importKey('raw', secret, 'HKDF', false, ['deriveKey']);
@@ -105,6 +106,111 @@ test('all documents skips selection and discloses future page and original file 
   assert(html.includes('original files and handwriting'));
   assert(html.includes('recognition text') && html.includes('export shared pages as PDFs'));
   assert(!html.includes('Choose a document…'));
+  assert(!html.includes('Recheck shared files'));
+});
+
+test('rechecking a ready automatic share sends no catalog or approval and keeps the current copy', async () => {
+  const settings = { connected: true, mode: 'catalog', connection, expires, canRecheck: true };
+  for (const all of [false, true]) {
+    const status = readConnection({ ...settings, all, inventoryPending: true });
+    const html = renderToStaticMarkup(
+      createElement(ChatGPTSharing, {
+        session: { chatGPTDocuments: () => docs },
+        connection: status,
+        library,
+        onClose() {},
+      }),
+    );
+    assert.equal(html.includes('Recheck shared files'), all);
+    assert.equal(html.includes('Waiting for the tablet to recheck shared files'), all);
+    if (all) {
+      const body = await prepareShare(
+        owner,
+        docs,
+        { library, grant: status, selections: [], progress() {} },
+        new AbortController().signal,
+      );
+      assert.deepEqual(body, { connection, recheck: true });
+    }
+  }
+});
+
+test('unchanged picks survive unrelated signed updates and render from the new snapshot', async () => {
+  const chosen = { ...doc, version: 'aa'.repeat(32) };
+  const row = { doc: chosen, pages: '2' };
+  const current = { ...chosen };
+  const signed = new Map([[current.id, current]]);
+  const available = shareableDocuments(signed, signed);
+  const selections = refreshPageChoices(available, [row]);
+  assert.equal(selections[0].doc, current);
+  assert.equal(selections[0].pages, '2');
+  assert.equal(refreshPageChoices(available, selections)[0], selections[0]);
+  const opened: unknown[] = [];
+  const request = {
+    library: {
+      ...library,
+      openDocument(value: unknown) {
+        opened.push(value);
+        return library.openDocument();
+      },
+    },
+    grant: { mode: 'catalog', expires, connection, auto: false, all: false },
+    selections,
+    progress() {},
+  };
+  const signal = new AbortController().signal;
+  await prepareShare(owner, available, request, signal);
+  assert.equal(opened[0], current);
+  await assert.rejects(prepareShare(owner, available, { ...request, selections: [row] }, signal), /changed/);
+});
+
+test('changed files, paths, Trash and pending edits still require reselecting the document', async () => {
+  const unversioned = { doc, pages: '2' };
+  assert.equal(refreshPageChoices(new Map([[doc.id, { ...doc }]]), [unversioned])[0], unversioned);
+  const folder = { ...doc, id: crypto.randomUUID(), title: 'Class', kind: 'folder' };
+  const chosen = { ...doc, version: 'aa'.repeat(32), folder: folder.title, parent: folder.id };
+  for (const patch of [
+    { version: 'bb'.repeat(32) },
+    { folder: 'Archive / Class' },
+    { parent: crypto.randomUUID() },
+    { title: 'Edited' },
+    { trash: true },
+    { inheritedTrash: true },
+    { kind: 'pdf' },
+    { pending: true },
+    { pendingParent: true },
+  ]) {
+    const current = { ...chosen, ...patch };
+    const signed = new Map([
+      [current.id, current],
+      [folder.id, folder],
+    ]);
+    const visible = new Map(signed);
+    if (patch.pending) visible.set(current.id, { ...current });
+    if (patch.pendingParent) visible.set(folder.id, { ...folder });
+    const available = shareableDocuments(signed, visible);
+    const selections = refreshPageChoices(available, [{ doc: chosen, pages: '2' }]);
+    assert.equal(selections[0].doc, chosen);
+    const grant = { mode: 'catalog', expires, connection, auto: true, all: false };
+    await assert.rejects(
+      prepareShare(
+        owner,
+        available,
+        { library, selections, grant, progress() {} },
+        new AbortController().signal,
+      ),
+      /changed/,
+    );
+  }
+});
+
+test('a changed or expired connection explains how to recover if Manage ChatGPT disappears', () => {
+  assert.equal(readConnection({ connected: false }), null);
+  for (const recheck of [false, true]) {
+    checkShareUpdate(204, recheck);
+    assert.throws(() => checkShareUpdate(409, recheck), /expired.*Manage ChatGPT.*reconnect from ChatGPT/);
+    assert.throws(() => checkShareUpdate(503, recheck), recheck ? /recheck/ : /catalog/);
+  }
 });
 
 test('approval and replacement authorize the exact encrypted selection or full catalog', async () => {

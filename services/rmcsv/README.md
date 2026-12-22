@@ -72,14 +72,14 @@ To check two-way sync, make a small edit with the tablet on Wi-Fi. After it sync
 | --- | --- |
 | Upload or organize files | **Library** supports search, folders, favorites and Trash. Upload a PDF, EPUB or `.rmdoc` up to 64 MiB. Changes reach an offline tablet when it reconnects. |
 | Read or export a notebook | **Reader** shows handwriting, captures and original PDFs. Export selected pages as PDF, PNG or SVG, or download the original or a `.rmdoc`. |
-| Create a new PDF | **PDF tools** can merge, reorder, crop and split pages. Download the result or send it to the tablet. Cropping retains the underlying content. |
+| Create a new PDF | **PDF tools** can merge, reorder, crop and split pages. Download the result or send it to the tablet. The output preserves default layer visibility but omits alternate layer configurations and flattens the layer list. Cropped and hidden content remains in the file. |
 | Share your tablet screen | Tap **Quick Settings → Screen Share** on the tablet and open **Screen Share** on the signed-in website, in either order. Tap the tablet control again to stop. Update the server image and tablet proxy together. |
 
 Screen Share uses the tablet’s native pen and display updates. The website shows **Live · WebRTC** when it connects to the tablet over WebRTC. If that connection fails, **Live · encrypted relay** forwards the same updates through the rmcsv server. Both paths are end-to-end encrypted. You can optionally set `ICE_SERVERS` to a JSON array of STUN/TURN servers for WebRTC.
 
 ## ChatGPT
 
-[Connect ChatGPT to rmcsv](CHATGPT.md) to send PDFs and EPUBs, save text notes and create folders. You can search handwriting, typed notes and PDFs, export page ranges as PDFs, and allow renaming, moving and favoriting. Choose selected pages or all current and future synced documents. Handwriting search uses the native app’s opt-in synced index. The tablet can update the share on sync without a browser or desktop. The server can read uploads and explicitly shared information. Sharing works from the last prepared copy while your tablet sleeps. Update the proxy and server together, set `RMCSV_MCP_ORIGIN` and reconnect to choose permissions and duration.
+[Connect ChatGPT to rmcsv](CHATGPT.md) to send PDFs and EPUBs, save text notes and create folders. You can search handwriting, typed notes and PDFs, export page ranges as PDFs, and allow renaming, moving and favoriting. Choose selected pages or all current and future synced documents. Handwriting search uses the native app’s opt-in synced index. The tablet can update the share on sync without a browser or desktop. The server can read uploads and explicitly shared information. Sharing works from the last prepared copy while your tablet sleeps. [Existing connections](CHATGPT.md#upgrading-an-existing-connection) keep their permissions and expiration when you update the server, proxy and desktop.
 
 ## Mac and Windows
 

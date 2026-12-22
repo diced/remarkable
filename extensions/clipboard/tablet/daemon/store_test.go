@@ -15,14 +15,19 @@ func fixture(id, text string, manual bool) packet {
 	data := []byte(text)
 	return packet{Op: "item", ID: id, Kind: "text", Data: data, Hash: digest("text", data), Expires: time.Now().Unix() + 100, Manual: manual}
 }
+
+func (h *hub) receive(who side, s *subscriber, p packet) bool {
+	return h.receiveFrame(who, s, p, h.startFrame())
+}
+
 func TestConsentReplayExpiryAndReconnect(t *testing.T) {
 	dir := t.TempDir()
 	h, err := newHub(dir, "peer")
 	if err != nil {
 		t.Fatal(err)
 	}
-	left := &subscriber{make(chan struct{}, 1), func() {}}
-	right := &subscriber{make(chan struct{}, 1), func() {}}
+	left := newSubscriber(func() {})
+	right := newSubscriber(func() {})
 	if h.attach(mac, left, "other") || !h.attach(mac, left, "peer") || !h.attach(tablet, right, "") {
 		t.Fatal("admission")
 	}
@@ -95,7 +100,7 @@ func TestExpiryWakesOnlyForOutstandingItems(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s := &subscriber{make(chan struct{}, 1), func() {}}
+	s := newSubscriber(func() {})
 	h.attach(mac, s, "peer")
 	first := fixture("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "first", true)
 	second := fixture("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", "second", true)
@@ -137,7 +142,7 @@ func TestStreamAcceptsLargeAndSmallFrames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sidecar := &subscriber{make(chan struct{}, 1), func() {}}
+	sidecar := newSubscriber(func() {})
 	h.attach(tablet, sidecar, "")
 	server, client := net.Pipe()
 	defer client.Close()
@@ -192,5 +197,96 @@ func TestMalformedItems(t *testing.T) {
 	p.Expires = now
 	if validItem(p, now) {
 		t.Fatal("expired")
+	}
+}
+
+func TestFrameOrderAndContentIdentity(t *testing.T) {
+	h, left := testSender(t, mac)
+	right := newSubscriber(func() {})
+	h.attach(tablet, right, "")
+	yes := true
+	h.receive(tablet, right, packet{Op: "settings", Auto: &yes})
+	a := fixture("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "same", false)
+	b := fixture("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", "other", true)
+	// Both frames started before either finished. Committing the earlier
+	// one must not invalidate the later one, even across different streams.
+	first, second := h.startFrame(), h.startFrame()
+	h.receiveFrame(mac, left, a, first)
+	h.receiveFrame(tablet, right, b, second)
+	h.receive(mac, left, packet{Op: "ack", ID: b.ID})
+	same := fixture("cccccccc-cccc-4ccc-accc-cccccccccccc", "other", false)
+	h.receive(mac, left, same)
+	if _, v := h.snapshot(mac); v == nil || v.ID != b.ID || !v.confirmed || v.Data != nil {
+		t.Fatal("equivalent automatic copy displaced receipt")
+	}
+	manual := fixture("dddddddd-dddd-4ddd-addd-dddddddddddd", "other", true)
+	h.receive(mac, left, manual)
+	h.receive(tablet, right, b)
+	h.receive(mac, left, packet{Op: "ack", ID: b.ID})
+	if _, v := h.snapshot(tablet); v == nil || v.ID != manual.ID || v.confirmed {
+		t.Fatal("manual copy lost to replay or stale ack")
+	}
+	h.receive(mac, left, packet{Op: "clear", ID: manual.ID})
+	h.receive(mac, left, same)
+	if _, v := h.snapshot(tablet); v != nil {
+		t.Fatal("automatic duplicate ID not retained")
+	}
+}
+
+func TestFreshAutomaticDuplicateAdvancesCopyOrder(t *testing.T) {
+	h, left := testSender(t, mac)
+	right := newSubscriber(func() {})
+	h.attach(tablet, right, "")
+	yes := true
+	h.receive(mac, left, packet{Op: "settings", Auto: &yes})
+	a := fixture("aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa", "same", true)
+	repeated := fixture("bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb", "same", false)
+	h.receive(mac, left, a)
+	earlier := h.startFrame()
+	h.receive(mac, left, repeated)
+	slow := fixture("cccccccc-cccc-4ccc-accc-cccccccccccc", "slow", true)
+	h.receiveFrame(tablet, right, slow, earlier)
+	if _, got := h.snapshot(tablet); got == nil || got.ID != a.ID {
+		t.Fatal("an earlier transfer replaced the user's latest copy")
+	}
+	if !h.receive(tablet, right, slow) {
+		t.Fatal("replaying a displaced ID closed the stream")
+	}
+	if _, got := h.snapshot(tablet); got == nil || got.ID != a.ID {
+		t.Fatal("retrying an earlier complete frame replaced the user's latest copy")
+	}
+	// A replay of the same ID carries no new user intent.
+	later := h.startFrame()
+	h.receive(mac, left, repeated)
+	fresh := fixture("dddddddd-dddd-4ddd-addd-dddddddddddd", "fresh", true)
+	h.receiveFrame(tablet, right, fresh, later)
+	if _, got := h.snapshot(mac); got == nil || got.ID != fresh.ID {
+		t.Fatal("replaying a duplicate suppressed a fresh copy")
+	}
+}
+
+func TestFreshFrameValidation(t *testing.T) {
+	h, s := testSender(t, mac)
+	const id = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+	for _, kind := range []string{"text", "url", "png"} {
+		p := fixture(id, "https://example.invalid/x\x00y", true)
+		p.Kind, p.Hash = kind, digest(kind, p.Data)
+		if h.receive(mac, s, p) {
+			t.Fatalf("invalid %s admitted", kind)
+		}
+	}
+	expired := fixture(id, "old", true)
+	expired.Expires = time.Now().Unix()
+	if !h.receive(mac, s, expired) {
+		t.Fatal("expiry closed the stream")
+	}
+	if _, item := h.snapshot(tablet); item != nil {
+		t.Fatal("invalid or expired item retained")
+	}
+	if !h.receive(mac, s, fixture(id, "fresh", true)) {
+		t.Fatal("fresh copy rejected")
+	}
+	if _, item := h.snapshot(tablet); item == nil || item.ID != id {
+		t.Fatal("invalid or expired item consumed the retry ID")
 	}
 }

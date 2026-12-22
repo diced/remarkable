@@ -6,9 +6,38 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
+	"net"
 	"sync"
 	"sync/atomic"
+	"time"
+
+	"rmcsv/clipboard/internal/transport"
 )
+
+// SyncWriter arms a fresh timeout on every chunk. Once an incomplete line
+// is cancelled, no chunk may extend or clear the expired write deadline.
+type frameWriter struct {
+	net.Conn
+	mu        sync.Mutex
+	cancelled bool
+}
+
+func (w *frameWriter) SetWriteDeadline(at time.Time) error {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.cancelled {
+		return net.ErrClosed
+	}
+	return w.Conn.SetWriteDeadline(at)
+}
+
+func (w *frameWriter) interrupt() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.cancelled = true
+	now := time.Now()
+	return w.Conn.SetWriteDeadline(now) == nil && w.Conn.SetReadDeadline(now.Add(transport.SyncStallLimit)) == nil
+}
 
 // Large screenshots would otherwise require JSON's encoder to build a second
 // complete, base64-sized copy before writing any of it to the socket.
@@ -27,7 +56,7 @@ func writeItem(w io.Writer, item *packet) error {
 	// The header is the packet object with the optional data field omitted.
 	// bufio.Writer keeps the first error and reports it on Flush.
 	out.Write(header[:len(header)-1])
-	out.WriteString(`,"data":"`)
+	out.WriteString(dataPrefix)
 	encoded := base64.NewEncoder(base64.StdEncoding, out)
 	if _, err := encoded.Write(item.Data); err != nil {
 		return err
@@ -35,15 +64,17 @@ func writeItem(w io.Writer, item *packet) error {
 	if err := encoded.Close(); err != nil {
 		return err
 	}
-	out.WriteString("\"}\n")
+	out.WriteString(dataSuffix)
 	return out.Flush()
 }
 
-func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
+func stream(conn net.Conn, h *hub, who side, key string) {
 	done := make(chan struct{})
 	var once sync.Once
 	stop := func() { once.Do(func() { close(done); _ = conn.Close() }) }
-	s := &subscriber{make(chan struct{}, 1), stop}
+	s := newSubscriber(stop)
+	s.writer = &frameWriter{Conn: conn}
+	writer := transport.SyncWriter{Conn: s.writer}
 	if !h.attach(who, s, key) {
 		stop()
 		return
@@ -52,8 +83,14 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 	defer stop()
 	var settingsReply atomic.Bool
 	go func() {
-		defer stop()
-		out := json.NewEncoder(conn)
+		// When only the write was cancelled, the active reader owns close.
+		var draining bool
+		defer func() {
+			if !draining {
+				stop()
+			}
+		}()
+		out := json.NewEncoder(writer)
 		last := "!"
 		var previousState map[string]any
 		for {
@@ -78,30 +115,39 @@ func stream(conn io.ReadWriteCloser, h *hub, who side, key string) {
 			if last == id {
 				continue
 			}
-			if item != nil {
-				// On reconnect a confirmed item still owns its expiry/clear,
-				// but must never replace a newer desktop clipboard.
-				if !item.confirmed && writeItem(conn, &item.packet) != nil {
+			if item == nil {
+				if out.Encode(map[string]string{"op": "clear"}) != nil {
 					return
 				}
-			} else if out.Encode(map[string]string{"op": "clear"}) != nil {
-				return
+			} else if !item.confirmed {
+				// A confirmed copy still owns its expiry/clear on reconnect.
+				// Only an unconfirmed copy can be delivered again.
+				if !h.beginDelivery(who, s, item) {
+					continue
+				}
+				err := writeItem(writer, &item.packet)
+				draining = h.finishDelivery(s)
+				if draining || err != nil {
+					return
+				}
 			}
 			last = id
 		}
 	}()
-	// ReadBytes collects fragments and allocates the final JSON input once.
 	// Include read-ahead from the previous line in the next frame's budget.
 	budget := &io.LimitedReader{R: conn}
-	in := bufio.NewReaderSize(budget, 8192)
+	in := bufio.NewReaderSize(budget, frameBufferSize)
 	for {
 		budget.N = int64(maxFrame + 1 - in.Buffered())
-		line, err := in.ReadBytes('\n')
-		if err != nil || len(line) > maxFrame {
+		// Order a frame when we start reading its line. Wait for input so
+		// idle streams survive policy changes. Read-ahead behind a previous
+		// frame gets its own turn only after that frame has been handled.
+		if _, err := in.Peek(1); err != nil {
 			return
 		}
+		started := h.beginRead(s)
 		var p packet
-		if json.Unmarshal(line, &p) != nil || !h.receive(who, s, p) {
+		if started == 0 || readFrame(in, &p) != nil || !h.receiveFrame(who, s, p, started) || !h.finishRead(s) {
 			return
 		}
 		if p.Op == "settings" {

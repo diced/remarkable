@@ -1,4 +1,5 @@
 import { base64 } from '../lib/base64';
+import type { NativeArtwork } from './nativeInk';
 import { createSceneDecoder } from './nativeDecoder';
 
 export interface NativeSceneOptions {
@@ -6,18 +7,11 @@ export interface NativeSceneOptions {
   width?: number;
   height?: number;
   sourcePage?: boolean;
-  loadImage?: (filename: string, signal?: AbortSignal) => Promise<Blob | null>;
+  landscape?: boolean;
+  loadImage?: (filename: string, signal?: AbortSignal) => Promise<Blob | Uint8Array | null>;
 }
-export interface NativeScene {
-  offsetX: number;
-  offsetY: number;
-  blob: Blob;
-  width: number;
-  height: number;
-  hasMarks: boolean;
-  warnings: string[];
-  backgroundVisible: boolean;
-  documentVisible: boolean;
+export interface NativeScene extends Omit<NativeArtwork, 'drawing' | 'images'> {
+  svg: string;
 }
 // Attachment bytes are untrusted. Check container dimensions before handing them
 // to the browser's image decoder; never embed SVG, URLs, or HTML from a notebook.
@@ -69,36 +63,47 @@ export function createNativeRenderer(lifetime: AbortSignal) {
   const decode = createSceneDecoder(lifetime);
   return async (bytes: Uint8Array<ArrayBuffer>, options: NativeSceneOptions): Promise<NativeScene> => {
     if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
-    const { drawing, images, ...scene } = await decode(bytes, options);
-    const defs: string[] = [];
-    let total = 0;
-    for (const [i, name] of images.entries()) {
-      options.signal?.throwIfAborted();
-      try {
-        const asset = await options.loadImage?.(name, options.signal);
-        if (!asset || asset.size > 8 * 1024 * 1024 || total + asset.size > 16 * 1024 * 1024) throw Error();
-        total += asset.size;
-        const data = new Uint8Array(await asset.arrayBuffer());
-        defs.push(
-          `<image id="asset-${i}" width="1" height="1" preserveAspectRatio="none" href="data:${rasterType(data)};base64,${base64(data)}"/>`,
-        );
-      } catch {
-        options.signal?.throwIfAborted();
-        if (!scene.warnings.includes('A captured image is unavailable.'))
-          scene.warnings.push('A captured image is unavailable.');
-      }
-    }
-    options.signal?.throwIfAborted();
-    const blob = new Blob(
-      [
-        `<svg xmlns="http://www.w3.org/2000/svg" width="${scene.width}" height="${scene.height}" viewBox="0 0 ${scene.width} ${scene.height}"><defs>`,
-        ...defs,
-        '</defs>',
-        drawing,
-        '</svg>',
-      ],
-      { type: 'image/svg+xml' },
-    );
-    return { ...scene, blob };
+    return assembleNativeScene(await decode(bytes, options), options);
   };
+}
+
+// Resolve captures once, preserving their positions in the stroke sequence.
+export async function assembleNativeScene(
+  { drawing, images, ...scene }: NativeArtwork,
+  options: NativeSceneOptions,
+): Promise<NativeScene> {
+  const defs: string[] = [];
+  let total = 0;
+  for (const [i, name] of images.entries()) {
+    options.signal?.throwIfAborted();
+    try {
+      const asset = await options.loadImage?.(name, options.signal);
+      if (!asset) throw Error();
+      const size = asset instanceof Uint8Array ? asset.byteLength : asset.size;
+      if (size > 8 << 20 || total + size > 16 << 20) throw Error();
+      total += size;
+      const data = asset instanceof Uint8Array ? asset : new Uint8Array(await asset.arrayBuffer());
+      defs.push(
+        `<image id="asset-${i}" width="1" height="1" preserveAspectRatio="none" href="data:${rasterType(data)};base64,${base64(data)}"/>`,
+      );
+    } catch {
+      options.signal?.throwIfAborted();
+      if (!scene.warnings.includes('A captured image is unavailable.'))
+        scene.warnings.push('A captured image is unavailable.');
+    }
+  }
+  options.signal?.throwIfAborted();
+  const start =
+    '<svg xmlns="http://www.w3.org/2000/svg" width="' +
+    scene.width +
+    '" height="' +
+    scene.height +
+    '" viewBox="0 0 ' +
+    scene.width +
+    ' ' +
+    scene.height +
+    '">';
+  const svg = start + '<defs>' + defs.join('') + '</defs>' + drawing + '</svg>';
+  if (scene.typed) scene.typed = start + scene.typed + '</svg>';
+  return { ...scene, svg, retryable: scene.retryable || defs.length !== images.length };
 }

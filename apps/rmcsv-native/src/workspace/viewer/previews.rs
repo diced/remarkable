@@ -80,14 +80,17 @@ impl RenderCache {
             let owner = cx.weak_entity();
             cx.defer(move |cx| {
                 let _ = owner.read_with(cx, |workspace, _| {
-                    let cache = &workspace.previews;
-                    for job in cache.busy.values() {
-                        if job.seen <= cache.frame_start {
-                            job.stop.cancel();
-                        }
-                    }
+                    workspace.previews.cancel_unseen();
                 });
             });
+        }
+    }
+
+    fn cancel_unseen(&self) {
+        for job in self.busy.values() {
+            if job.seen <= self.frame_start {
+                job.stop.cancel();
+            }
         }
     }
 
@@ -141,6 +144,31 @@ impl RenderCache {
         };
         job.seen = self.stamp;
         true
+    }
+
+    fn needs_upgrade(&mut self, key: Key, fallback: u32, limit: u32, settling: bool) -> bool {
+        let sufficient = matches!(key.2, Raster::Whole(width)
+            if fallback >= width && fallback <= limit.min(width * 3 / 2));
+        // A flick defers new work. Mark an identical job as visible before
+        // returning the thumbnail, so it can finish without restarting.
+        !sufficient && !self.keep_pending(key) && !settling
+    }
+
+    fn pending_detail(&mut self, doc: usize, index: usize, region: Region) -> bool {
+        // Just one detail per page can run. At a page edge the visible
+        // region can shrink while the original job still covers it all.
+        for (&(id, page, kind), job) in &mut self.busy {
+            if id == doc
+                && page == index
+                && let Raster::Detail(part) = kind
+            {
+                if region.overlap(part) == region.area() {
+                    job.seen = self.stamp;
+                }
+                return true;
+            }
+        }
+        false
     }
 
     // A fractional scroll can expose one extra row.
@@ -241,12 +269,7 @@ impl RenderCache {
                 // Retain an overlapping section until an explicit retry.
                 true
             }
-            None => {
-                self.keep_pending(key)
-                    || self.busy.keys().any(|&(id, i, kind)| {
-                        id == doc && i == index && matches!(kind, Raster::Detail(_))
-                    })
-            }
+            None => self.pending_detail(doc, index, region),
         };
         let best = self
             .variants
@@ -270,7 +293,7 @@ impl RenderCache {
             .get_mut(&(doc, index, Raster::Detail(part)))
             .unwrap();
         entry.seen = self.stamp;
-        let covered = area == region.rect[2] * region.rect[3];
+        let covered = area == region.area();
         let image = entry.image.as_ref().ok().map(|img| (part, img.clone()));
         (image, !covered && !pending)
     }
@@ -324,6 +347,86 @@ impl RenderCache {
                 s.previews.idle_trim = None;
                 s.previews.trim_idle(cx);
             });
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Book, CancellationToken, Key, Pending, Raster, Region, RenderCache};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    fn pending(cache: &mut RenderCache, key: Key) -> CancellationToken {
+        let stop = CancellationToken::new();
+        cache.busy.insert(
+            key,
+            Pending {
+                stop: stop.clone(),
+                seen: cache.stamp,
+            },
+        );
+        cache.frame_start = cache.stamp;
+        stop
+    }
+
+    #[test]
+    fn a_flick_keeps_the_current_page_upgrade_but_defers_new_work() {
+        let mut cache = RenderCache::default();
+        let key = (1, 498, Raster::Whole(1536));
+        let stop = pending(&mut cache, key);
+        cache.stamp += 1;
+        assert!(!cache.needs_upgrade(key, 192, u32::MAX, true));
+        cache.cancel_unseen();
+        assert!(!stop.is_cancelled());
+        cache.frame_start = cache.stamp;
+        cache.stamp += 1;
+        let zoomed = (1, 498, Raster::Whole(1792));
+        assert!(!cache.needs_upgrade(zoomed, 192, u32::MAX, true));
+        cache.cancel_unseen();
+        assert!(stop.is_cancelled());
+        assert!(cache.needs_upgrade(zoomed, 192, u32::MAX, false));
+        assert!(!cache.needs_upgrade(zoomed, 2048, u32::MAX, false));
+    }
+
+    #[test]
+    fn a_pending_detail_survives_while_it_covers_the_visible_page() {
+        let book = Arc::new(
+            Book::open(
+                "n",
+                BTreeMap::from([("n.content".into(), br#"{"pageCount":500}"#.to_vec())]),
+            )
+            .unwrap(),
+        );
+        let doc = Arc::as_ptr(&book) as usize;
+        let page = book.pages.len() - 2;
+        let original = Region {
+            full: [3072, 4096],
+            rect: [0, 2048, 2048, 2048],
+        };
+        let smaller = Region {
+            rect: [0, 2304, 2048, 1792],
+            ..original
+        };
+        let shifted = Region {
+            rect: [256, 2304, 2048, 1792],
+            ..original
+        };
+        let zoomed = Region {
+            full: [3840, 5120],
+            ..smaller
+        };
+        for (next, keep) in [
+            (original, true),
+            (smaller, true),
+            (shifted, false),
+            (zoomed, false),
+        ] {
+            let mut cache = RenderCache::default();
+            assert!(cache.detail(doc, page, original).1);
+            let stop = pending(&mut cache, (doc, page, Raster::Detail(original)));
+            assert!(!cache.detail(doc, page, next).1);
+            cache.cancel_unseen();
+            assert_eq!(!stop.is_cancelled(), keep);
         }
     }
 }

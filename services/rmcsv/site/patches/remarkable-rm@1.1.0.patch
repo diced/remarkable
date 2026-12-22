@@ -1,8 +1,8 @@
 diff --git a/dist/index.cjs b/dist/index.cjs
-index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116f36b5777309ef7ffdd0f21a975a0cdf1424b762f2ea7deccb4f4905c 100644
+index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..aeff26385548b9b26bfd6e730832fba4dfa0bed9516662d308391d25aedbe17d 100644
 --- a/dist/index.cjs
 +++ b/dist/index.cjs
-@@ -170,7 +170,10 @@ var PEN_COLOUR_ID_MAP = {
+@@ -170,7 +170,10 @@
    10: "green-2",
    11: "cyan",
    12: "magenta",
@@ -14,7 +14,7 @@ index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116
  };
  var COLOUR_RGB_MAP = {
    black: { r: 0, g: 0, b: 0 },
-@@ -186,7 +189,10 @@ var COLOUR_RGB_MAP = {
+@@ -186,7 +189,10 @@
    "green-2": { r: 161, g: 216, b: 125 },
    cyan: { r: 139, g: 208, b: 229 },
    magenta: { r: 183, g: 130, b: 205 },
@@ -26,7 +26,7 @@ index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116
  };
  function penColourFromId(id) {
    const colour = PEN_COLOUR_ID_MAP[id];
-@@ -272,6 +278,7 @@ function parseV5(data) {
+@@ -272,6 +278,7 @@
        }
        const stroke = {
          type: "stroke",
@@ -34,7 +34,33 @@ index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116
          pen,
          colour,
          penColour,
-@@ -856,6 +863,7 @@ function parseLine(reader, stream, blockVersion) {
+@@ -660,6 +667,11 @@
+   return `${id.part1}:${id.part2}`;
+ }
+ function expandTextItems(items) {
++  let remaining = 384 * 1024;
++  for (const item of items) {
++    remaining -= item.deletedLength || (typeof item.value === "string" ? item.value.length : 1);
++    if (remaining < 0) throw new Error("The native text exceeds the rendering limit.");
++  }
+   const expanded = [];
+   for (const item of items) {
+     if (item.deletedLength > 0) {
+@@ -818,10 +830,10 @@
+     const directionRaw = stream.readFloat32();
+     const widthRaw = stream.readFloat32();
+     const pressureRaw = stream.readFloat32();
+-    const speed = Math.round(speedRaw * 4);
++    const speed = speedRaw * 4;
+     const direction = Math.round(255 * directionRaw / (2 * Math.PI));
+-    const width = Math.round(widthRaw * 4);
+-    const pressure = Math.round(pressureRaw * 255);
++    const width = widthRaw * 4;
++    const pressure = pressureRaw * 255;
+     return { x, y, speed, direction, width, pressure };
+   }
+ }
+@@ -856,6 +868,7 @@
    }
    return {
      type: "stroke",
@@ -42,11 +68,90 @@ index 8477ca89a2fd4d8280321270b51ec4a568534b9063be3206a973eceaaf6f41bb..c40f4116
      pen,
      colour,
      penColour,
+@@ -894,10 +907,11 @@
+     const b = rgbaOverride & 255;
+     const g = rgbaOverride >>> 8 & 255;
+     const r = rgbaOverride >>> 16 & 255;
+-    colour = { r, g, b };
++    colour = { r, g, b, a: rgbaOverride >>> 24 & 255 };
+   }
+   return {
+     type: "highlight",
++    penColour,
+     colour,
+     rectangles,
+     text
+@@ -1043,7 +1057,11 @@
+           }
+           const node = nodes.get(key);
+           node.label = label;
+-          node.visible = visible;
++          const previous = node.visible?.timestamp;
++          const now = visible.timestamp;
++          if (!previous || now.part2 > previous.part2 ||
++              (now.part2 === previous.part2 && (now.part1 > previous.part1 ||
++                (now.part1 === previous.part1 && visible.value)))) node.visible = visible;
+           node.anchorId = anchorId;
+           node.anchorOriginX = anchorOriginX;
+           break;
+@@ -1164,7 +1182,9 @@
+     }
+     end();
+   }
+-  function convertNode(node) {
++  function convertNode(node, depth = 0) {
++    if (depth > 64) throw new Error("The native page has too many nested groups.");
++    if (node.visible?.value === false) return [];
+     const items = [];
+     const children = node.children.sequenceItems();
+     for (const seqItem of children) {
+@@ -1178,7 +1198,7 @@
+         const childNodeKey = crdtKey2(child.nodeRef);
+         const childNode = nodes.get(childNodeKey);
+         if (childNode) {
+-          const groupItems = convertNode(childNode);
++          const groupItems = convertNode(childNode, depth + 1);
+           const group = {
+             type: "group",
+             items: groupItems
+@@ -1195,31 +1215,7 @@
+     }
+     return items;
+   }
+-  const layers = [];
+-  const rootNodeInfo = nodes.get(crdtKey2(rootNodeId));
+-  if (rootNodeInfo) {
+-    const layerSeqItems = rootNodeInfo.children.sequenceItems();
+-    let layerIndex = 0;
+-    for (const seqItem of layerSeqItems) {
+-      if (seqItem.deletedLength > 0) continue;
+-      const child = seqItem.value;
+-      if (child.kind === "group") {
+-        const layerNodeKey = crdtKey2(child.nodeRef);
+-        const layerNode = nodes.get(layerNodeKey);
+-        if (layerNode) {
+-          const layerItems = convertNode(layerNode);
+-          const isVisible = layerNode.visible?.value ?? true;
+-          const layerId = layerNode.label?.value ?? `layer-${layerIndex}`;
+-          layers.push({
+-            id: layerId,
+-            visible: isVisible,
+-            items: layerItems
+-          });
+-          layerIndex++;
+-        }
+-      }
+-    }
+-  }
++  const layers = [{ id: "root", visible: true, items: convertNode(rootNode) }];
+   let pageRootText = void 0;
+   let anchorPositions = void 0;
+   if (rootText.length > 0) {
 diff --git a/dist/index.d.cts b/dist/index.d.cts
-index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef93e36129066d23062915d1c530c199d1d990902632b48a49485410466 100644
+index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..817202182e361198ae1e69dc939aaf0276f1f319c9709807c9f5110f6e265838 100644
 --- a/dist/index.d.cts
 +++ b/dist/index.d.cts
-@@ -14,6 +14,7 @@ interface RmLayer {
+@@ -14,6 +14,7 @@
  type RmItem = RmStroke | RmText | RmGroup | RmHighlight;
  interface RmStroke {
      type: 'stroke';
@@ -54,7 +159,15 @@ index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef9
      pen: PenType;
      colour: RmColour;
      penColour: PenColour;
-@@ -73,7 +74,7 @@ interface RmColour {
+@@ -45,6 +46,7 @@
+ }
+ interface RmHighlight {
+     type: 'highlight';
++    penColour?: PenColour;
+     colour: RmColour;
+     rectangles: RmRectangle[];
+     text: string;
+@@ -73,7 +75,7 @@
      a?: number;
  }
  type PenType = 'ballpoint' | 'fineliner' | 'highlighter' | 'eraser' | 'eraser-area' | 'paintbrush' | 'pencil' | 'mechanical-pencil' | 'marker' | 'calligraphy' | 'shader';
@@ -64,10 +177,10 @@ index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef9
  interface RenderOptions {
      /** Embed the Noto Sans font as base64 in the SVG. Makes the SVG self-contained. */
 diff --git a/dist/index.d.ts b/dist/index.d.ts
-index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef93e36129066d23062915d1c530c199d1d990902632b48a49485410466 100644
+index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..817202182e361198ae1e69dc939aaf0276f1f319c9709807c9f5110f6e265838 100644
 --- a/dist/index.d.ts
 +++ b/dist/index.d.ts
-@@ -14,6 +14,7 @@ interface RmLayer {
+@@ -14,6 +14,7 @@
  type RmItem = RmStroke | RmText | RmGroup | RmHighlight;
  interface RmStroke {
      type: 'stroke';
@@ -75,7 +188,15 @@ index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef9
      pen: PenType;
      colour: RmColour;
      penColour: PenColour;
-@@ -73,7 +74,7 @@ interface RmColour {
+@@ -45,6 +46,7 @@
+ }
+ interface RmHighlight {
+     type: 'highlight';
++    penColour?: PenColour;
+     colour: RmColour;
+     rectangles: RmRectangle[];
+     text: string;
+@@ -73,7 +75,7 @@
      a?: number;
  }
  type PenType = 'ballpoint' | 'fineliner' | 'highlighter' | 'eraser' | 'eraser-area' | 'paintbrush' | 'pencil' | 'mechanical-pencil' | 'marker' | 'calligraphy' | 'shader';
@@ -85,10 +206,10 @@ index 81b244e75960da137cba90ed4dd901d4121c72b2cc887dd9e49a29cfaefa3e27..f4f77ef9
  interface RenderOptions {
      /** Embed the Noto Sans font as base64 in the SVG. Makes the SVG self-contained. */
 diff --git a/dist/index.global.js b/dist/index.global.js
-index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e41507c248b53e91c258391c117da062bb9ee5a2019a803367149d1b8 100644
+index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..68314fa3c35ff3cae8afe0ed264f801da9bb155461bdc6758a5e356be5c11fc0 100644
 --- a/dist/index.global.js
 +++ b/dist/index.global.js
-@@ -164,7 +164,10 @@ var RemarkableRM = (() => {
+@@ -164,7 +164,10 @@
      10: "green-2",
      11: "cyan",
      12: "magenta",
@@ -100,7 +221,7 @@ index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e
    };
    var COLOUR_RGB_MAP = {
      black: { r: 0, g: 0, b: 0 },
-@@ -180,7 +183,10 @@ var RemarkableRM = (() => {
+@@ -180,7 +183,10 @@
      "green-2": { r: 161, g: 216, b: 125 },
      cyan: { r: 139, g: 208, b: 229 },
      magenta: { r: 183, g: 130, b: 205 },
@@ -112,7 +233,7 @@ index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e
    };
    function penColourFromId(id) {
      const colour = PEN_COLOUR_ID_MAP[id];
-@@ -266,6 +272,7 @@ var RemarkableRM = (() => {
+@@ -266,6 +272,7 @@
          }
          const stroke = {
            type: "stroke",
@@ -120,7 +241,33 @@ index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e
            pen,
            colour,
            penColour,
-@@ -850,6 +857,7 @@ var RemarkableRM = (() => {
+@@ -654,6 +661,11 @@
+     return `${id.part1}:${id.part2}`;
+   }
+   function expandTextItems(items) {
++    let remaining = 384 * 1024;
++    for (const item of items) {
++      remaining -= item.deletedLength || (typeof item.value === "string" ? item.value.length : 1);
++      if (remaining < 0) throw new Error("The native text exceeds the rendering limit.");
++    }
+     const expanded = [];
+     for (const item of items) {
+       if (item.deletedLength > 0) {
+@@ -812,10 +824,10 @@
+       const directionRaw = stream.readFloat32();
+       const widthRaw = stream.readFloat32();
+       const pressureRaw = stream.readFloat32();
+-      const speed = Math.round(speedRaw * 4);
++      const speed = speedRaw * 4;
+       const direction = Math.round(255 * directionRaw / (2 * Math.PI));
+-      const width = Math.round(widthRaw * 4);
+-      const pressure = Math.round(pressureRaw * 255);
++      const width = widthRaw * 4;
++      const pressure = pressureRaw * 255;
+       return { x, y, speed, direction, width, pressure };
+     }
+   }
+@@ -850,6 +862,7 @@
      }
      return {
        type: "stroke",
@@ -128,11 +275,90 @@ index 52552c8b254da9ad96a241e0dc000617af965779d7ff442aef198f68813fd77d..ebb2fa6e
        pen,
        colour,
        penColour,
+@@ -888,10 +901,11 @@
+       const b = rgbaOverride & 255;
+       const g = rgbaOverride >>> 8 & 255;
+       const r = rgbaOverride >>> 16 & 255;
+-      colour = { r, g, b };
++      colour = { r, g, b, a: rgbaOverride >>> 24 & 255 };
+     }
+     return {
+       type: "highlight",
++      penColour,
+       colour,
+       rectangles,
+       text
+@@ -1037,7 +1051,11 @@
+             }
+             const node = nodes.get(key);
+             node.label = label;
+-            node.visible = visible;
++            const previous = node.visible?.timestamp;
++            const now = visible.timestamp;
++            if (!previous || now.part2 > previous.part2 ||
++                (now.part2 === previous.part2 && (now.part1 > previous.part1 ||
++                  (now.part1 === previous.part1 && visible.value)))) node.visible = visible;
+             node.anchorId = anchorId;
+             node.anchorOriginX = anchorOriginX;
+             break;
+@@ -1158,7 +1176,9 @@
+       }
+       end();
+     }
+-    function convertNode(node) {
++    function convertNode(node, depth = 0) {
++      if (depth > 64) throw new Error("The native page has too many nested groups.");
++      if (node.visible?.value === false) return [];
+       const items = [];
+       const children = node.children.sequenceItems();
+       for (const seqItem of children) {
+@@ -1172,7 +1192,7 @@
+           const childNodeKey = crdtKey2(child.nodeRef);
+           const childNode = nodes.get(childNodeKey);
+           if (childNode) {
+-            const groupItems = convertNode(childNode);
++            const groupItems = convertNode(childNode, depth + 1);
+             const group = {
+               type: "group",
+               items: groupItems
+@@ -1189,31 +1209,7 @@
+       }
+       return items;
+     }
+-    const layers = [];
+-    const rootNodeInfo = nodes.get(crdtKey2(rootNodeId));
+-    if (rootNodeInfo) {
+-      const layerSeqItems = rootNodeInfo.children.sequenceItems();
+-      let layerIndex = 0;
+-      for (const seqItem of layerSeqItems) {
+-        if (seqItem.deletedLength > 0) continue;
+-        const child = seqItem.value;
+-        if (child.kind === "group") {
+-          const layerNodeKey = crdtKey2(child.nodeRef);
+-          const layerNode = nodes.get(layerNodeKey);
+-          if (layerNode) {
+-            const layerItems = convertNode(layerNode);
+-            const isVisible = layerNode.visible?.value ?? true;
+-            const layerId = layerNode.label?.value ?? `layer-${layerIndex}`;
+-            layers.push({
+-              id: layerId,
+-              visible: isVisible,
+-              items: layerItems
+-            });
+-            layerIndex++;
+-          }
+-        }
+-      }
+-    }
++    const layers = [{ id: "root", visible: true, items: convertNode(rootNode) }];
+     let pageRootText = void 0;
+     let anchorPositions = void 0;
+     if (rootText.length > 0) {
 diff --git a/dist/index.js b/dist/index.js
-index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89cfbc27eb644e2982aba5f6f0719a8349acc1a03d1eeaeb813c1909e6 100644
+index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..20f41758b8e36f65cec43ca3770ea7a149cfadcb35484f7bd6fb3a94cb2f9448 100644
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -145,7 +145,10 @@ var PEN_COLOUR_ID_MAP = {
+@@ -145,7 +145,10 @@
    10: "green-2",
    11: "cyan",
    12: "magenta",
@@ -144,7 +370,7 @@ index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89
  };
  var COLOUR_RGB_MAP = {
    black: { r: 0, g: 0, b: 0 },
-@@ -161,7 +164,10 @@ var COLOUR_RGB_MAP = {
+@@ -161,7 +164,10 @@
    "green-2": { r: 161, g: 216, b: 125 },
    cyan: { r: 139, g: 208, b: 229 },
    magenta: { r: 183, g: 130, b: 205 },
@@ -156,7 +382,7 @@ index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89
  };
  function penColourFromId(id) {
    const colour = PEN_COLOUR_ID_MAP[id];
-@@ -247,6 +253,7 @@ function parseV5(data) {
+@@ -247,6 +253,7 @@
        }
        const stroke = {
          type: "stroke",
@@ -164,7 +390,33 @@ index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89
          pen,
          colour,
          penColour,
-@@ -831,6 +838,7 @@ function parseLine(reader, stream, blockVersion) {
+@@ -635,6 +642,11 @@
+   return `${id.part1}:${id.part2}`;
+ }
+ function expandTextItems(items) {
++  let remaining = 384 * 1024;
++  for (const item of items) {
++    remaining -= item.deletedLength || (typeof item.value === "string" ? item.value.length : 1);
++    if (remaining < 0) throw new Error("The native text exceeds the rendering limit.");
++  }
+   const expanded = [];
+   for (const item of items) {
+     if (item.deletedLength > 0) {
+@@ -793,10 +805,10 @@
+     const directionRaw = stream.readFloat32();
+     const widthRaw = stream.readFloat32();
+     const pressureRaw = stream.readFloat32();
+-    const speed = Math.round(speedRaw * 4);
++    const speed = speedRaw * 4;
+     const direction = Math.round(255 * directionRaw / (2 * Math.PI));
+-    const width = Math.round(widthRaw * 4);
+-    const pressure = Math.round(pressureRaw * 255);
++    const width = widthRaw * 4;
++    const pressure = pressureRaw * 255;
+     return { x, y, speed, direction, width, pressure };
+   }
+ }
+@@ -831,6 +843,7 @@
    }
    return {
      type: "stroke",
@@ -172,3 +424,82 @@ index bb1e341e76e09e31b1d8ca8d02f13efa42f35021a555de33d1dcfa3003ad39f9..2f970e89
      pen,
      colour,
      penColour,
+@@ -869,10 +882,11 @@
+     const b = rgbaOverride & 255;
+     const g = rgbaOverride >>> 8 & 255;
+     const r = rgbaOverride >>> 16 & 255;
+-    colour = { r, g, b };
++    colour = { r, g, b, a: rgbaOverride >>> 24 & 255 };
+   }
+   return {
+     type: "highlight",
++    penColour,
+     colour,
+     rectangles,
+     text
+@@ -1018,7 +1032,11 @@
+           }
+           const node = nodes.get(key);
+           node.label = label;
+-          node.visible = visible;
++          const previous = node.visible?.timestamp;
++          const now = visible.timestamp;
++          if (!previous || now.part2 > previous.part2 ||
++              (now.part2 === previous.part2 && (now.part1 > previous.part1 ||
++                (now.part1 === previous.part1 && visible.value)))) node.visible = visible;
+           node.anchorId = anchorId;
+           node.anchorOriginX = anchorOriginX;
+           break;
+@@ -1139,7 +1157,9 @@
+     }
+     end();
+   }
+-  function convertNode(node) {
++  function convertNode(node, depth = 0) {
++    if (depth > 64) throw new Error("The native page has too many nested groups.");
++    if (node.visible?.value === false) return [];
+     const items = [];
+     const children = node.children.sequenceItems();
+     for (const seqItem of children) {
+@@ -1153,7 +1173,7 @@
+         const childNodeKey = crdtKey2(child.nodeRef);
+         const childNode = nodes.get(childNodeKey);
+         if (childNode) {
+-          const groupItems = convertNode(childNode);
++          const groupItems = convertNode(childNode, depth + 1);
+           const group = {
+             type: "group",
+             items: groupItems
+@@ -1170,31 +1190,7 @@
+     }
+     return items;
+   }
+-  const layers = [];
+-  const rootNodeInfo = nodes.get(crdtKey2(rootNodeId));
+-  if (rootNodeInfo) {
+-    const layerSeqItems = rootNodeInfo.children.sequenceItems();
+-    let layerIndex = 0;
+-    for (const seqItem of layerSeqItems) {
+-      if (seqItem.deletedLength > 0) continue;
+-      const child = seqItem.value;
+-      if (child.kind === "group") {
+-        const layerNodeKey = crdtKey2(child.nodeRef);
+-        const layerNode = nodes.get(layerNodeKey);
+-        if (layerNode) {
+-          const layerItems = convertNode(layerNode);
+-          const isVisible = layerNode.visible?.value ?? true;
+-          const layerId = layerNode.label?.value ?? `layer-${layerIndex}`;
+-          layers.push({
+-            id: layerId,
+-            visible: isVisible,
+-            items: layerItems
+-          });
+-          layerIndex++;
+-        }
+-      }
+-    }
+-  }
++  const layers = [{ id: "root", visible: true, items: convertNode(rootNode) }];
+   let pageRootText = void 0;
+   let anchorPositions = void 0;
+   if (rootText.length > 0) {

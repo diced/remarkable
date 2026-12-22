@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
 
 	"rmcsv/internal/endpoint"
 	"rmcsv/internal/vault"
@@ -139,7 +140,7 @@ func restoreFile(ctx context.Context, a *vault.Access, key []byte, r *os.Root, n
 		return err
 	}
 	defer f.Close()
-	if err = streamFileChunks(ctx, a, key, e, f, chunks); err != nil {
+	if err = downloadFile(ctx, a, key, e, f, chunks); err != nil {
 		return err
 	}
 	if err = f.Sync(); err != nil {
@@ -202,14 +203,80 @@ func readDescriptor(ctx context.Context, a *vault.Access, key []byte, e entry, b
 }
 
 func streamFileChunks(ctx context.Context, a *vault.Access, key []byte, e entry, out io.Writer, batch map[string][]byte) error {
+	return writeChunks(e, out, func(i int) ([]byte, error) {
+		return readChunk(ctx, a, key, e.Chunks[i], e.chunkLength(i), batch)
+	})
+}
+
+func (e entry) chunkLength(i int) int {
+	return int(min(int64(chunkSize), e.Size-int64(i)*chunkSize))
+}
+
+// The desktop reader overlaps at most four chunks or small files. Keep
+// tablet sync and publication on their single-chunk path. Stop on the
+// first failure and wait for every writer before cleaning up staging.
+const readerWindow = 4
+
+func readTogether(ctx context.Context, n int, read func(context.Context, int) error) error {
+	if n == 1 {
+		return read(ctx, 0)
+	}
+	ctx, cancel := context.WithCancelCause(ctx)
+	defer cancel(nil)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Go(func() {
+			if err := read(ctx, i); err != nil {
+				cancel(err)
+			}
+		})
+	}
+	wg.Wait()
+	return context.Cause(ctx)
+}
+
+// The caller stages output privately until the file digest is verified.
+// Finish each bounded group before writing in original manifest order.
+func downloadFile(ctx context.Context, a *vault.Access, key []byte, e entry, out io.Writer, batch map[string][]byte) error {
+	if len(e.Chunks) < 2 {
+		return streamFileChunks(ctx, a, key, e, out, batch)
+	}
+	var window [readerWindow][]byte
+	defer func() {
+		for _, b := range window {
+			clear(b)
+		}
+	}()
+	return writeChunks(e, out, func(i int) ([]byte, error) {
+		slot := i % len(window)
+		if slot == 0 {
+			err := readTogether(ctx, min(len(window), len(e.Chunks)-i), func(ctx context.Context, j int) error {
+				var err error
+				window[j], err = readChunk(ctx, a, key, e.Chunks[i+j], e.chunkLength(i+j), batch)
+				return err
+			})
+			if err != nil {
+				return nil, err
+			}
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		b := window[slot]
+		window[slot] = nil
+		return b, nil
+	})
+}
+
+func writeChunks(e entry, out io.Writer, read func(int) ([]byte, error)) error {
 	sum := sha256.New()
 	remaining := e.Size
-	for _, id := range e.Chunks {
-		size := int(min(int64(chunkSize), remaining))
-		plain, err := readChunk(ctx, a, key, id, size, batch)
+	for i := range e.Chunks {
+		plain, err := read(i)
 		if err != nil {
 			return err
 		}
+		size := len(plain)
 		remaining -= int64(size)
 		sum.Write(plain)
 		n, err := out.Write(plain)
@@ -246,6 +313,13 @@ func RestoreRevision(ctx context.Context, a *vault.Access, dest string, sequence
 	return restoreHead(ctx, a, dest, tip)
 }
 
+// Open handles can keep writing the original after its name has moved.
+// Never publish or clean up a replacement found at that name.
+func sameStage(name string, original os.FileInfo) bool {
+	current, err := os.Lstat(name)
+	return err == nil && os.SameFile(original, current)
+}
+
 func restoreHead(ctx context.Context, a *vault.Access, dest string, tip *vault.Head) (*vault.Head, error) {
 	dest, err := outputPath(dest)
 	if err != nil {
@@ -269,10 +343,8 @@ func restoreHead(ctx context.Context, a *vault.Access, dest string, tip *vault.H
 	}
 	published := false
 	defer func() {
-		if !published {
-			if st, err := os.Lstat(stage); err == nil && os.SameFile(st, original) {
-				_ = os.RemoveAll(stage)
-			}
+		if !published && sameStage(stage, original) {
+			_ = os.RemoveAll(stage)
 		}
 	}()
 	if err := restoreContents(ctx, a, m, stage); err != nil {
@@ -280,6 +352,9 @@ func restoreHead(ctx context.Context, a *vault.Access, dest string, tip *vault.H
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !sameStage(stage, original) {
+		return nil, errors.New("restore staging directory changed")
 	}
 	if err := endpoint.RenameNewDirectory(stage, dest); err != nil {
 		return nil, err
@@ -318,6 +393,27 @@ func restoreContents(ctx context.Context, a *vault.Access, m *manifest, stage st
 	// Persist the top-level entries too before retiring the incomplete marker.
 	dirs := []string{"."}
 	key := epochKey(a, m.Epoch)
+	// Create parent directories in manifest order. Once present, small
+	// files can finish independent writes and fsyncs together. Large files
+	// use the same concurrency budget for their own chunk downloads.
+	type pendingFile struct {
+		name   string
+		e      entry
+		chunks map[string][]byte
+	}
+	files := make([]pendingFile, 0, readerWindow)
+	flush := func() error {
+		if len(files) == 0 {
+			return nil
+		}
+		err := readTogether(ctx, len(files), func(ctx context.Context, i int) error {
+			f := files[i]
+			return restoreFile(ctx, a, key, r, f.name, f.e, f.chunks)
+		})
+		clear(files)
+		files = files[:0]
+		return err
+	}
 	err = visitEntryBatches(ctx, a, slices.Values(m.Entries), func(e entry, chunks map[string][]byte) error {
 		local, err := filepath.Localize(e.Path)
 		if err != nil {
@@ -327,17 +423,36 @@ func restoreContents(ctx context.Context, a *vault.Access, m *manifest, stage st
 			dirs = append(dirs, local)
 			return r.Mkdir(local, 0700)
 		}
-		return restoreFile(ctx, a, key, r, local, e, chunks)
+		if len(e.Chunks) > 1 {
+			if err := flush(); err != nil {
+				return err
+			}
+			return restoreFile(ctx, a, key, r, local, e, chunks)
+		}
+		files = append(files, pendingFile{local, e, chunks})
+		if len(files) == cap(files) {
+			return flush()
+		}
+		return nil
 	})
 	if err != nil {
 		return err
 	}
+	if err := flush(); err != nil {
+		return err
+	}
 	if runtime.GOOS != "windows" {
 		for _, dir := range slices.Backward(dirs) {
+			if err = ctx.Err(); err != nil {
+				return err
+			}
 			if err = syncDir(r, dir); err != nil {
 				return err
 			}
 		}
+	}
+	if err = ctx.Err(); err != nil {
+		return err
 	}
 	if err = r.Remove(filepath.Base(marker.Name())); err != nil {
 		return err

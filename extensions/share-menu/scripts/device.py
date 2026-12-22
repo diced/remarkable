@@ -19,9 +19,11 @@ def package():
 CLIPBOARD_CHECK = r"""
 [ -d "$share/rmuc" ] || fail "Install Universal Clipboard before installing Share menu"
 owned rmuc
-# Qt embeds each invokable name as a NUL-terminated string in the bridge.
-LC_ALL=C tr '\000' '\n' <"$share/rmuc/native/librmucnative.so" |
-    LC_ALL=C grep -qx sendPage || fail "Update Universal Clipboard before installing Share menu"
+# Both phases of page capture require a Qt invokable in the bridge.
+for page_method in requestPage sendPage; do
+    LC_ALL=C tr '\000' '\n' <"$share/rmuc/native/librmucnative.so" |
+        LC_ALL=C grep -qx "$page_method" || fail "Update Universal Clipboard before installing Share menu"
+done
 """
 
 

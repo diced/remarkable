@@ -88,8 +88,17 @@ const (
 )
 
 type subscriber struct {
-	wake chan struct{}
-	stop func()
+	wake   chan struct{}
+	stop   func()
+	writer *frameWriter
+	// The hub lock guards both in-flight frames.
+	writing  string
+	reading  uint64
+	draining bool
+}
+
+func newSubscriber(stop func()) *subscriber {
+	return &subscriber{wake: make(chan struct{}, 1), stop: stop}
 }
 
 func (s *subscriber) notify() {
@@ -113,6 +122,9 @@ type hub struct {
 	peers       [2]*subscriber
 	latest      *delivery
 	origin      side
+	// A slower image must not overwrite a newer copy from the other side.
+	// A peer or consent change also invalidates every outstanding frame.
+	started, lastCopy, resetAt uint64
 	// IDs alone survive replacement of the payload. A replay cannot displace a newer copy.
 	seen       map[string]int64
 	expiry     func()
@@ -138,18 +150,58 @@ func newHub(dir, key string) (*hub, error) {
 
 func (h *hub) changed() {
 	for _, s := range h.peers {
-		if s != nil {
-			s.notify()
+		if s == nil {
+			continue
 		}
+		// A partial line ends this stream. Keep the read side just long
+		// enough to finish a newer frame already arriving from this peer.
+		if !s.draining && (s.writing == "" || h.latest != nil && h.latest.ID == s.writing) {
+			s.notify()
+			continue
+		}
+		if s.reading <= max(h.resetAt, h.lastCopy) || !s.draining && (s.writer == nil || !s.writer.interrupt()) {
+			s.stop()
+		}
+		s.draining = true
 	}
 }
 
-func (h *hub) receive(who side, s *subscriber, p packet) bool {
+func (h *hub) beginRead(s *subscriber) uint64 {
+	h.Lock()
+	defer h.Unlock()
+	if s.draining {
+		return 0
+	}
+	h.started++
+	s.reading = h.started
+	return h.started
+}
+
+func (h *hub) finishRead(s *subscriber) bool {
+	h.Lock()
+	defer h.Unlock()
+	s.reading = 0
+	return !s.draining
+}
+
+func (h *hub) acceptsItemLocked(p packet, started uint64, now int64) bool {
+	return started > h.resetAt && p.Expires > now && h.fingerprint != "" &&
+		!h.policy.Paused && (h.policy.Auto || p.Manual) && h.seen[p.ID] <= now
+}
+
+func (h *hub) receiveFrame(who side, s *subscriber, p packet, started uint64) bool {
 	if p.Op == "item" {
-		// Queued frames can expire in transit, especially across sleep. Drop
-		// those items without discarding the next copy or a pause request.
+		// Discard expired, unapproved or replayed items before decoding pixels.
+		// Validation runs without the lock. Check admission again at commit.
 		now := time.Now().Unix()
-		if p.Expires <= now {
+		h.Lock()
+		current := h.peers[who] == s
+		accept := h.acceptsItemLocked(p, started, now)
+		h.Unlock()
+		if !current {
+			return false
+		}
+		if !accept {
 			return true
 		}
 		if !validItem(p, now) {
@@ -184,19 +236,18 @@ func (h *hub) receive(who side, s *subscriber, p packet) bool {
 			return h.forgetPeerLocked()
 		}
 	case "item":
-		if p.Expires <= now || h.fingerprint == "" || h.policy.Paused || (!h.policy.Auto && !p.Manual) {
-			return true
-		}
-		if _, ok := h.seen[p.ID]; ok {
+		if !h.acceptsItemLocked(p, started, now) {
 			return true
 		}
 		if len(h.seen) >= 8192 {
 			return false
 		}
-		// Retain the ID through the sender's deadline, even if the payload
-		// matches the current copy or the local policy shortens its lifetime.
+		// Remember every valid, complete copy through its sender's deadline.
+		// Retrying a displaced ID must not count as a new copy.
 		h.seen[p.ID] = p.Expires
-		if h.latest != nil && h.latest.Hash == p.Hash && !p.Manual {
+		displaced := started <= h.lastCopy
+		h.lastCopy = max(h.lastCopy, started)
+		if displaced || (h.latest != nil && h.latest.Hash == p.Hash && !p.Manual) {
 			h.scheduleExpiry(p.Expires)
 			return true
 		}
@@ -234,11 +285,17 @@ func (h *hub) receive(who side, s *subscriber, p packet) bool {
 		}
 		if next.Auto != h.policy.Auto || next.Paused != h.policy.Paused || next.TTL != h.policy.TTL {
 			h.latest = nil
+			h.resetAt = h.started
 		}
 		h.policy = next
 		h.changed()
 	case "ack":
 		if who == mac && h.latest != nil && h.origin == tablet && p.ID == h.latest.ID && !h.latest.confirmed {
+			// The desktop consumed the delimiter. Its receipt can reach us
+			// before the writer returns, even when a new copy follows it.
+			if s.writing == p.ID {
+				s.writing = ""
+			}
 			// Writers may still hold the original snapshot. Keep immutable
 			// metadata for expiry and confirmation, and retire the payload.
 			receipt := *h.latest
@@ -271,6 +328,7 @@ func (h *hub) refreshPeerLocked(key string) {
 	h.fingerprint = key
 	h.policy = policy{TTL: defaultTTL, Peer: key}
 	h.latest = nil
+	h.resetAt = h.started
 	clear(h.seen)
 	if h.expiry != nil {
 		h.expiry()
@@ -383,4 +441,22 @@ func (h *hub) snapshot(who side) (map[string]any, *delivery) {
 		return status, h.latest
 	}
 	return status, nil
+}
+
+// The state write before an item can block while the item is superseded.
+func (h *hub) beginDelivery(who side, s *subscriber, item *delivery) bool {
+	h.Lock()
+	defer h.Unlock()
+	if h.peers[who] != s || h.latest != item || item.Expires <= time.Now().Unix() {
+		return false
+	}
+	s.writing = item.ID
+	return true
+}
+
+func (h *hub) finishDelivery(s *subscriber) bool {
+	h.Lock()
+	defer h.Unlock()
+	s.writing = ""
+	return s.draining
 }

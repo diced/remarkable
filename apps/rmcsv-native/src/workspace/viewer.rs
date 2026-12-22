@@ -129,7 +129,7 @@ impl Reader {
     }
 }
 
-pub(super) async fn read_book(
+async fn read_book(
     client: crate::protocol::Client,
     id: String,
     draft_limit: Option<usize>,
@@ -164,7 +164,81 @@ pub(super) async fn read_book(
     Ok((revision, item, Arc::new(book)))
 }
 
+// A refresh can overtake a slow open. Only a catalog at least as new as
+// the result can supersede it. The protocol can advance before GPUI does.
+fn current_book(
+    library: Option<&crate::protocol::Library>,
+    revision: u64,
+    item: &Document,
+    retry: bool,
+) -> Result<Option<(u64, Document)>> {
+    let library = library.context("The library is no longer open.")?;
+    if revision > library.revision {
+        return Ok(Some((revision, item.clone())));
+    }
+    let current = library
+        .find(&item.id)
+        .filter(|d| d.kind != "folder" && (!d.trash || item.trash))
+        .context("This document is no longer available.")?;
+    if item.content_revision != current.content_revision
+        || item.metadata_revision != current.metadata_revision
+        || item.kind != current.kind
+    {
+        anyhow::ensure!(retry, "The document changed. Try opening it again.");
+        return Ok(None);
+    }
+    Ok(Some((library.revision, current.clone())))
+}
+
 impl Workspace {
+    pub(super) fn open_library_book(
+        &mut self,
+        id: String,
+        draft_limit: Option<usize>,
+        retry: bool,
+        done: impl FnOnce(&mut Self, (u64, Document, Arc<Book>), &mut Cx) + 'static,
+        cx: &mut Cx,
+    ) {
+        let state = self.session.read(cx);
+        let Some(client) = state.client.clone() else {
+            return;
+        };
+        let generation = state.generation;
+        let open = state
+            .shared_book(&id)
+            .filter(|(_, _, book)| draft_limit.is_none_or(|room| book.source_bytes() <= room));
+        let reconnecting = self.session.update(cx, |s, cx| s.reconnecting(cx));
+        self.task(
+            if draft_limit.is_some() {
+                "Opening pages…"
+            } else {
+                "Opening…"
+            },
+            async move {
+                if let Some(open) = open {
+                    return Ok(open);
+                }
+                read_book(client, id, draft_limit, reconnecting).await
+            },
+            move |s, (revision, item, book), cx| {
+                let state = s.session.read(cx);
+                if state.generation != generation {
+                    return;
+                }
+                match current_book(state.library(), revision, &item, retry) {
+                    Ok(Some((revision, item))) => done(s, (revision, item, book), cx),
+                    Ok(None) => s.open_library_book(item.id, draft_limit, false, done, cx),
+                    Err(error) => s.error = Some(error.to_string()),
+                }
+            },
+            cx,
+        );
+        if draft_limit.is_none() && self.worker.is_some() && self.reader.is_none() && !self.editing
+        {
+            self.library.opening_ticket = Some(self.work_id);
+        }
+    }
+
     pub(super) fn open_doc(&mut self, id: String, quick: bool, cx: &mut Cx) {
         self.load_doc(id, quick, false, cx);
     }
@@ -203,21 +277,11 @@ impl Workspace {
         hit: Option<Arc<handwriting::Hit>>,
         cx: &mut Cx,
     ) {
-        let state = self.session.read(cx);
-        let Some(client) = state.client.clone() else {
-            return;
-        };
-        let open = state.shared_book(&id);
-        let reconnecting = self.session.update(cx, |s, cx| s.reconnecting(cx));
-        self.task(
-            "Opening…",
-            async move {
-                if let Some(open) = open {
-                    return Ok(open);
-                }
-                read_book(client, id, None, reconnecting).await
-            },
-            move |s, (revision, mut item, book), cx| {
+        self.open_library_book(
+            id,
+            None,
+            hit.is_none(),
+            move |s, (revision, item, book), cx| {
                 let id = item.id.clone();
                 if let Some(hit) = &hit
                     && (item.content_revision != hit.revision
@@ -236,9 +300,6 @@ impl Workspace {
                     s.error =
                         Some("The document changed. Search again for the current page.".into());
                     return;
-                }
-                if let Some(current) = s.session.read(cx).library().and_then(|lib| lib.find(&id)) {
-                    item.title.clone_from(&current.title);
                 }
                 let same_pages = s.reader.as_ref().is_some_and(|r| {
                     r.id == item.id && r.content_revision == item.content_revision
@@ -278,9 +339,6 @@ impl Workspace {
             },
             cx,
         );
-        if self.worker.is_some() && self.reader.is_none() && !self.editing {
-            self.library.opening_ticket = Some(self.work_id);
-        }
     }
     fn record_page(&self, cx: &mut Cx) {
         let Some(reader) = &self.reader else { return };
@@ -414,5 +472,108 @@ impl Workspace {
             r.preview_settle = None;
         }
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Document, current_book};
+    use crate::protocol::Library;
+
+    fn item() -> Document {
+        Document {
+            id: "n".into(),
+            title: "Original".into(),
+            kind: "notebook".into(),
+            content_revision: 5,
+            metadata_revision: 7,
+            ..Default::default()
+        }
+    }
+
+    fn library(item: Document) -> Library {
+        Library {
+            revision: 9,
+            docs: [item].into(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn late_opens_retry_changed_members_once() {
+        let before = item();
+        for changed in [
+            Document {
+                content_revision: 9,
+                ..item()
+            },
+            Document {
+                title: "Renamed".into(),
+                metadata_revision: 9,
+                ..item()
+            },
+        ] {
+            let catalog = library(changed.clone());
+            assert_eq!(
+                current_book(Some(&catalog), 8, &before, true).unwrap(),
+                None
+            );
+            assert!(current_book(Some(&catalog), 8, &before, false).is_err());
+            assert_eq!(
+                current_book(Some(&catalog), 9, &changed, false).unwrap(),
+                Some((9, changed))
+            );
+        }
+    }
+
+    #[test]
+    fn late_opens_reject_removed_books_but_allow_intentional_trash_reads() {
+        let removed = Library {
+            revision: 9,
+            ..Default::default()
+        };
+        let trash = Document {
+            trash: true,
+            ..item()
+        };
+        let catalog = library(trash.clone());
+        let folder = library(Document {
+            kind: "folder".into(),
+            ..item()
+        });
+        for library in [None, Some(&removed), Some(&catalog), Some(&folder)] {
+            assert!(current_book(library, 8, &item(), true).is_err());
+        }
+        assert_eq!(
+            current_book(Some(&catalog), 9, &trash, true).unwrap(),
+            Some((9, trash))
+        );
+    }
+
+    #[test]
+    fn unchanged_books_keep_the_latest_projection() {
+        let projected = Document {
+            title: "Pending".into(),
+            pending: true,
+            ..item()
+        };
+        let catalog = library(projected.clone());
+        assert_eq!(
+            current_book(Some(&catalog), 8, &item(), true).unwrap(),
+            Some((9, projected))
+        );
+    }
+
+    #[test]
+    fn newer_open_can_lead_the_catalog() {
+        let catalog = library(item());
+        let newer = Document {
+            content_revision: 10,
+            ..item()
+        };
+        assert_eq!(
+            current_book(Some(&catalog), 10, &newer, true).unwrap(),
+            Some((10, newer))
+        );
     }
 }

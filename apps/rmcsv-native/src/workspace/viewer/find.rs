@@ -152,8 +152,8 @@ impl Find {
             .or(self.message.filter(|_| !self.pages.is_empty()))
     }
 
-    pub(in crate::workspace) fn matching_pages(&self) -> impl Iterator<Item = usize> {
-        self.pages.iter().copied()
+    pub(in crate::workspace) fn matching_pages(&self) -> &[usize] {
+        &self.pages
     }
 
     pub(in crate::workspace) fn busy(&self) -> bool {
@@ -183,6 +183,15 @@ impl Find {
 }
 
 impl Reader {
+    // Keep collecting matches, but let a manual move supersede Enter/F3
+    // and any highlight that hasn't scrolled into view yet.
+    pub(super) fn cancel_match_jump(&mut self) {
+        self.pending_match = None;
+        if let Some(find) = &mut self.find {
+            find.pending = None;
+        }
+    }
+
     pub(super) fn restore_find(
         &mut self,
         previous: &mut Reader,
@@ -273,7 +282,7 @@ impl Workspace {
             find.ink.update(
                 &query,
                 &self.session,
-                || {
+                |_| {
                     handwriting::Scope::Current(handwriting::Target {
                         id: reader.id.as_str().into(),
                         revision: reader.content_revision,
@@ -304,10 +313,9 @@ impl Workspace {
     pub(in crate::workspace) fn discard_ink_results(&mut self) {
         if let Some(reader) = &mut self.reader {
             reader.quick_match = None;
-            reader.pending_match = None;
+            reader.cancel_match_jump();
             if let Some(find) = &mut reader.find {
                 find.ink.discard_index();
-                find.pending = None;
                 find.merge();
             }
         }

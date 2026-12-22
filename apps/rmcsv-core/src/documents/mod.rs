@@ -49,6 +49,8 @@ pub struct Document {
     pub pages: Vec<Page>,
     pub initial: Option<usize>,
     pub preview_error: Option<String>,
+    /// Earlier handwriting records can use different page numbers for this book.
+    pub ink_order_v2: bool,
     files: Files,
     templates: paper::Templates,
     id: String,
@@ -75,6 +77,18 @@ pub struct Page {
 
 fn value(v: &Value) -> &Value {
     v.get("value").unwrap_or(v)
+}
+// Match the tablet projection and web reader for both legacy markers and
+// timestamped cPages fields. Empty containers are not tombstones.
+fn deleted(marker: &Value) -> bool {
+    match value(marker) {
+        Value::Null => false,
+        Value::Bool(flag) => *flag,
+        Value::Number(n) => n.as_f64() != Some(0.),
+        Value::String(s) => !s.is_empty(),
+        Value::Array(a) => !a.is_empty(),
+        Value::Object(m) => !m.is_empty(),
+    }
 }
 fn number(v: &Value) -> Option<usize> {
     usize::try_from(value(v).as_u64()?).ok()
@@ -170,6 +184,7 @@ impl Document {
             pages: Vec::new(),
             initial: None,
             preview_error: None,
+            ink_order_v2: false,
             #[cfg(windows)]
             native_pdf: OnceLock::new(),
             #[cfg(windows)]
@@ -208,12 +223,24 @@ impl Document {
         let files = &self.files;
         let content: Value = files
             .get(&format!("{id}.content"))
-            .map(|b| serde_json::from_slice(b))
+            .map(|b| serde_json::from_slice(b.strip_prefix(b"\xef\xbb\xbf").unwrap_or(b)))
             .transpose()?
             .unwrap_or_default();
         check()?;
+        // Inserted sheets and tombstones don't depend on the original. Cache
+        // its open result, including a failure, for the pages that do.
         let original_data = files.get(&format!("{id}.pdf"));
-        let original = original_data.map(|b| backend::Pdf::open(b)).transpose()?;
+        let expects_pdf = original_data.is_some()
+            || matches!(value(&content["fileType"]).as_str(), Some("pdf" | "epub"))
+            || files.contains_key(&format!("{id}.epub"));
+        let opened_pdf = std::cell::OnceCell::new();
+        let original = || {
+            let bytes = original_data.context("Original PDF is unavailable")?;
+            opened_pdf
+                .get_or_init(|| backend::Pdf::open(bytes))
+                .as_ref()
+                .map_err(|error| anyhow::anyhow!("{error}"))
+        };
         let mut scenes = BTreeMap::new();
         let prefix = format!("{id}/");
         for name in files
@@ -235,6 +262,7 @@ impl Document {
             .get(&format!("{id}.pagedata"))
             .and_then(|b| std::str::from_utf8(b).ok())
             .unwrap_or("")
+            .trim_start_matches('\u{feff}')
             .lines()
             .collect();
         let landscape = value(&content["orientation"]) == "landscape";
@@ -255,7 +283,7 @@ impl Document {
         );
         let mut pages = Vec::new();
         // Bound cached PDF markup across the whole document.
-        let mut markup_budget = 32_768;
+        let mut markup_reader = None;
         let mut add = |id: String, source: Result<Option<usize>>, template: &str| -> Result<()> {
             ensure!(pages.len() < 20_000, "Too many pages");
             let scene = scenes
@@ -268,10 +296,10 @@ impl Document {
             let mut markup = markup::Markup::default();
             let measured = source.and_then(|source| {
                 let base = if let Some(index) = source {
-                    let (w, h, marks) = original
-                        .as_ref()
-                        .context("Original PDF is unavailable")?
-                        .inspect(index, &mut markup_budget)?;
+                    let pdf = original()?;
+                    let reader =
+                        markup_reader.get_or_insert_with(|| markup::Reader::new(pdf.catalog()));
+                    let (w, h, marks) = pdf.inspect(index, reader)?;
                     markup = marks;
                     (w / PT, h / PT)
                 } else {
@@ -311,32 +339,55 @@ impl Document {
         };
 
         // cPages independently orders live page IDs and assigns source PDF sheets.
-        let modern = content["cPages"]["pages"]
-            .as_array()
-            .filter(|a| !a.is_empty() || original.is_none());
+        // An invalid authoritative list must not bring back older sheets
+        // from a legacy list, the original PDF or orphaned scene files.
+        let modern = match &content["cPages"]["pages"] {
+            Value::Null => None,
+            Value::Array(a) if a.is_empty() && expects_pdf => None,
+            Value::Array(a) => Some(a),
+            _ => anyhow::bail!("Invalid native page list"),
+        };
         if let Some(rows) = modern {
             ensure!(rows.len() <= 100_000, "Too many native page records");
             let mut live = HashMap::new();
+            // The web reader and shared OCR projection use UTF-16 string order.
+            // UTF-8 compares identically until a supplementary character occurs.
+            let compare = |a: &str, b: &str, supplementary: bool| {
+                if supplementary {
+                    a.encode_utf16().cmp(b.encode_utf16())
+                } else {
+                    a.cmp(b)
+                }
+            };
+            let mut supplementary = false;
             for (i, row) in rows.iter().enumerate() {
                 if i.is_multiple_of(128) {
                     check()?;
                 }
-                let deleted = value(&row["deleted"]);
-                if deleted == true
-                    || deleted.as_object().is_some_and(|m| !m.is_empty())
-                    || deleted.as_u64().is_some_and(|v| v != 0)
-                {
+                if deleted(&row["deleted"]) {
+                    let marker = value(&row["deleted"]);
+                    self.ink_order_v2 |= marker.is_string()
+                        || marker.is_array()
+                        || (marker.is_number() && marker.as_u64().is_none());
                     continue;
                 }
                 let key = page_id(&row["id"]).context("Invalid native page ID")?;
-                let order = value(&row["idx"]).as_str().unwrap_or("");
+                let order = match value(&row["idx"]) {
+                    Value::Null => "",
+                    Value::String(s) => s.as_str(),
+                    _ => anyhow::bail!("Invalid native page order"),
+                };
+                supplementary |= order.chars().any(|c| c.len_utf16() == 2);
                 let item = live.entry(key).or_insert((order, i, row));
-                if order < item.0 {
+                if compare(order, item.0, supplementary).is_lt() {
                     *item = (order, i, row)
                 }
             }
+            self.ink_order_v2 |= supplementary;
             let mut ordered: Vec<_> = live.into_iter().collect();
-            ordered.sort_unstable_by_key(|(_, (k, i, _))| (*k, *i));
+            ordered.sort_unstable_by(|(_, (a, i, _)), (_, (b, j, _))| {
+                compare(a, b, supplementary).then_with(|| i.cmp(j))
+            });
             for (key, (_, _, row)) in ordered {
                 check()?;
                 add(
@@ -346,27 +397,30 @@ impl Document {
                 )?;
             }
         } else {
-            let list = content["pages"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
-            let map = content["redirectionPageMap"]
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_default();
+            // A malformed redirect table cannot safely imply page order.
+            let entries = |key: &str| match &content[key] {
+                Value::Null => Ok([].as_slice()),
+                Value::Array(rows) => Ok(rows.as_slice()),
+                _ => anyhow::bail!("Invalid native page list"),
+            };
+            let list = entries("pages")?;
+            let map = entries("redirectionPageMap")?;
             let count = number(&content["pageCount"])
                 .unwrap_or(0)
                 .max(list.len())
                 .max(map.len());
-            let fallback: Vec<_> = if count == 0 && original.is_none() {
+            // A short legacy map uses implicit PDF indices after its last
+            // entry. Missing source bytes must not turn those pages into notes.
+            let pdf_backed = expects_pdf || map.iter().any(|v| number(v).is_some());
+            let fallback: Vec<_> = if count == 0 && !pdf_backed {
                 scenes.keys().copied().collect()
             } else {
                 Vec::new()
             };
-            let n = if count == 0 {
-                original.as_ref().map_or(fallback.len(), backend::Pdf::len)
+            let n = if count == 0 && pdf_backed {
+                original()?.len()
             } else {
-                count
+                count.max(fallback.len())
             };
             ensure!(n <= 20_000, "Too many pages");
             for i in 0..n {
@@ -379,7 +433,7 @@ impl Document {
                     .unwrap_or_else(|| i.to_string());
                 let src = match map.get(i) {
                     Some(v) => redirect(v),
-                    None => Ok(original.as_ref().map(|_| i)),
+                    None => Ok(pdf_backed.then_some(i)),
                 };
                 add(key, src, templates.get(i).copied().unwrap_or(""))?;
             }
@@ -664,8 +718,181 @@ fn svg_tree(art: &scene::Artwork) -> Result<usvg::Tree> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Write};
+    use std::io::{Cursor, Read, Write};
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
+
+    #[test]
+    fn handwriting_versions_follow_the_live_sheet_order() -> Result<()> {
+        let book = |rows: &str| {
+            let content = format!(r#"{{"cPages":{{"pages":[{rows}]}}}}"#);
+            Document::open(
+                "n",
+                Files::from([("n.content".into(), content.into_bytes())]),
+            )
+        };
+        for marker in ["true", "1", "42", r#"{"author":1}"#] {
+            let doc = book(&format!(
+                r#"{{"id":"gone","deleted":{marker}}},{{"id":"live"}}"#
+            ))?;
+            assert!(!doc.ink_order_v2);
+            assert_eq!(doc.pages.len(), 1);
+        }
+        for marker in [r#""1""#, "[0]", "-1", "1.0", "0.5", r#"{"value":"x"}"#] {
+            let doc = book(&format!(
+                r#"{{"id":"gone","deleted":{marker}}},{{"id":"live"}}"#
+            ))?;
+            assert!(doc.ink_order_v2);
+            assert_eq!(doc.pages.len(), 1);
+            assert_eq!(doc.pages[0].id, "live");
+        }
+        let doc = book(
+            r#"{"id":"last","idx":"\ue000"},{"id":"first","idx":"\ue001"},
+            {"id":"middle","idx":"\ud801\udc00"},{"id":"first","idx":"\ud800\udc00"}"#,
+        )?;
+        assert!(doc.ink_order_v2);
+        let ids: Vec<_> = doc.pages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["first", "middle", "last"]);
+        Ok(())
+    }
+
+    #[test]
+    fn only_live_native_sheets_reach_the_export() -> Result<()> {
+        let content = br#"{"pages":["stale"],"cPages":{"pages":[
+            {"id":"one","deleted":{"value":-1}}, {"id":"two","deleted":"1"},
+            {"id":"three","deleted":[0]}, {"id":"four","deleted":0.5},
+            {"id":"five","deleted":true},{"id":"six","deleted":{"a":1}},
+            {"id":"b","idx":{"value":"2"},"deleted":{"value":{}}},
+            {"id":"a","idx":{"value":"1"},"deleted":[]},
+            {"id":"c","idx":"3","deleted":""},
+            {"id":"d","idx":"4","deleted":{"value":0}}
+        ]}}"#;
+        let bytes = [b"\xef\xbb\xbf".as_slice(), content].concat();
+        let doc = Document::open("n", Files::from([("n.content".into(), bytes)]))?;
+        let ids: Vec<_> = doc.pages.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        let pages: Vec<_> = (0..doc.pages.len()).collect();
+        let out = doc.export(Format::Pdf, &pages, "Test", |_, _| Ok(()))?;
+        assert_eq!(
+            lopdf::Document::load_mem(&out.bytes)?.page_iter().count(),
+            4
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn broken_modern_lists_never_fall_back_to_stale_pages() {
+        for rows in [r#"{}"#, r#"[{"id":"b","idx":false}]"#] {
+            let json = format!(r#"{{"pages":["stale"],"cPages":{{"pages":{rows}}}}}"#);
+            let files = Files::from([("n.content".into(), json.into_bytes())]);
+            assert!(Document::open("n", files).is_err());
+        }
+    }
+
+    fn pdf_members(content: &[u8], damaged: bool) -> Files {
+        let mut files = Files::from([
+            ("n.content".into(), content.to_vec()),
+            ("n.metadata".into(), b"{}".to_vec()),
+        ]);
+        if damaged {
+            files.insert("n.pdf".into(), b"unreadable original".to_vec());
+        }
+        files
+    }
+
+    #[test]
+    fn insert_only_and_deleted_lists_ignore_unreadable_originals() -> Result<()> {
+        let content = br#"{"fileType":"pdf","pages":["obsolete"],"pageCount":4,"cPages":{"pages":[
+            {"id":"deleted","redir":0,"deleted":{"value":true}},
+            {"id":"note","redir":{"value":-1},"template":"P Grid small"}
+        ]}}"#;
+        for damaged in [false, true] {
+            let doc = Document::open_for_reading("n", pdf_members(content, damaged))?;
+            assert!(doc.preview_error.is_none());
+            assert_eq!(doc.pages.len(), 1);
+            assert_eq!(doc.pages[0].id, "note");
+            assert!(doc.render(0, 256)?.pixels().any(|p| p.0[0] < 255));
+            let export = doc.export(Format::Pdf, &[0], "Notes", |_, _| Ok(()))?;
+            let copied = Document::local_pdf(export.bytes)?;
+            assert_eq!(copied.pages.len(), 1);
+            assert!(copied.render(0, 256)?.pixels().any(|p| p.0[0] < 255));
+            let removed = br#"{"fileType":"pdf","pages":["stale"],"cPages":{"pages":[
+                {"id":"deleted","redir":0,"deleted":true}
+            ]}}"#;
+            let empty = Document::open_for_reading("n", pdf_members(removed, damaged))?;
+            assert!(empty.pages.is_empty() && empty.preview_error.is_none());
+            assert!(
+                empty
+                    .export(Format::Pdf, &[0], "Gone", |_, _| Ok(()))
+                    .is_err()
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn missing_or_damaged_pdf_pages_fail_without_blocking_selected_inserts() -> Result<()> {
+        let modern = br#"{"fileType":"pdf","cPages":{"pages":[
+            {"id":"note","idx":"2"},{"id":"source","idx":"1","redir":0}
+        ]}}"#
+            .as_slice();
+        let legacy = br#"{"fileType":"pdf","pages":["source","note"],"redirectionPageMap":[0,-1]}"#;
+        for content in [modern, legacy.as_slice()] {
+            for damaged in [false, true] {
+                let doc = Document::open_for_reading("n", pdf_members(content, damaged))?;
+                assert!(doc.preview_error.is_none());
+                assert_eq!(doc.pages.len(), 2);
+                assert_eq!(doc.pages[1].id, "note");
+                assert!(
+                    doc.render(0, 100)
+                        .unwrap_err()
+                        .to_string()
+                        .contains("Page 1")
+                );
+                for format in [Format::Pdf, Format::PdfZip, Format::Png, Format::Svg] {
+                    assert!(doc.export(format, &[0], "Broken", |_, _| Ok(())).is_err());
+                }
+                let export = doc.export(Format::Pdf, &[1], "Note", |_, _| Ok(()))?;
+                assert_eq!(
+                    lopdf::Document::load_mem(&export.bytes)?
+                        .page_iter()
+                        .count(),
+                    1
+                );
+                let original = doc.export(Format::OriginalPdf, &[], "Original", |_, _| Ok(()));
+                if damaged {
+                    assert_eq!(original?.bytes, b"unreadable original");
+                    let archive = doc.export(Format::Rmdoc, &[], "Archive", |_, _| Ok(()))?;
+                    let mut zip = zip::ZipArchive::new(Cursor::new(archive.bytes))?;
+                    for (path, expected) in pdf_members(content, true) {
+                        let mut data = Vec::new();
+                        zip.by_name(&path)?.read_to_end(&mut data)?;
+                        assert_eq!(data, expected);
+                    }
+                } else {
+                    assert!(original.is_err());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_or_implicit_original_pages_never_become_blank_notes() -> Result<()> {
+        let content = br#"{"fileType":"pdf","pages":["note","source"],"redirectionPageMap":[-1]}"#;
+        let mixed = Document::open_for_reading("n", pdf_members(content, false))?;
+        assert!(mixed.render(0, 100).is_ok());
+        assert!(mixed.render(1, 100).is_err());
+        let invalid = br#"{"fileType":"pdf","pages":["note"],"redirectionPageMap":{}}"#;
+        assert!(Document::open("n", pdf_members(invalid, true)).is_err());
+        let unlisted = br#"{"fileType":"pdf","cPages":{"pages":[]}}"#;
+        for damaged in [false, true] {
+            let doc = Document::open_for_reading("n", pdf_members(unlisted, damaged))?;
+            assert!(doc.pages.is_empty() && doc.preview_error.is_some());
+            assert!(Document::open("n", pdf_members(unlisted, damaged)).is_err());
+        }
+        assert!(Document::local_pdf(b"unreadable original".to_vec()).is_err());
+        Ok(())
+    }
 
     #[test]
     fn damaged_pending_member_preserves_only_the_original() -> Result<()> {

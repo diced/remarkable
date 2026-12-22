@@ -13,6 +13,7 @@ use std::{
 type Members = BTreeMap<String, Vec<u8>>;
 pub(super) type Downloads = HashMap<String, Bytes>;
 const SMALL_OBJECT: usize = 64 << 10;
+const PARALLEL_OBJECTS: usize = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum ReadMode {
@@ -28,6 +29,16 @@ pub(super) struct Opened {
     pub(super) downloaded: Option<Bytes>,
 }
 
+impl Snapshot {
+    fn ink_members(&self, id: &str) -> Result<Option<&[Arc<Entry>]>> {
+        let files = self.readable_files(id, MAX_DOCUMENT)?;
+        Ok(files
+            .iter()
+            .any(|entry| entry.path.ends_with(".rm") && entry.size > 0)
+            .then_some(files))
+    }
+}
+
 // Large object reads include disk I/O, hashing and authenticated decryption.
 // Keep them off the runtime threads driving the network and Screen Share.
 async fn decode_object<T: Send + 'static>(
@@ -39,6 +50,24 @@ async fn decode_object<T: Send + 'static>(
     } else {
         tokio::task::spawn_blocking(work).await?
     }
+}
+
+// Several paths can reference one object. Check every signed descriptor,
+// then transfer the buffer directly to the usual single owner.
+fn accept_files(out: &mut Members, rows: &[&Entry], clear: Vec<u8>, mode: ReadMode) -> Result<()> {
+    let hash = digest(&clear);
+    ensure!(
+        rows.iter()
+            .all(|row| row.hash == hash && row.size == clear.len()),
+        "Document checksum failed."
+    );
+    if mode != ReadMode::Download {
+        for row in &rows[1..] {
+            out.insert(row.path.clone(), clear.clone());
+        }
+        out.insert(rows[0].path.clone(), clear);
+    }
+    Ok(())
 }
 
 impl Client {
@@ -108,23 +137,13 @@ impl Client {
         .await;
     }
 
-    pub(super) async fn read_file(&self, file: &Entry, mode: ReadMode) -> Result<Option<Vec<u8>>> {
-        ensure!(
-            file.size <= MAX_DOCUMENT,
-            "This document is too large to open."
-        );
+    async fn read_file(&self, file: &Entry, mode: ReadMode) -> Result<Option<Vec<u8>>> {
         // Hash in manifest order, releasing each batch during a download.
         // Only a reader needs a contiguous copy of the decrypted file.
         let mut hash = Sha256::new();
         let mut received = 0;
-        let mut data = (mode != ReadMode::Download).then(|| {
-            if file.chunks.len() > 1 {
-                Vec::with_capacity(file.size)
-            } else {
-                Vec::new()
-            }
-        });
-        for batch in file.chunks.chunks(4) {
+        let mut data = (mode != ReadMode::Download).then(|| Vec::with_capacity(file.size));
+        for batch in file.chunks.chunks(PARALLEL_OBJECTS) {
             let jobs = batch.iter().enumerate().map(|(i, id)| {
                 let size = CHUNK.min(file.size - received - CHUNK * i);
                 self.read_object("chunk", id, ciphertext_len(size), mode == ReadMode::Offline)
@@ -142,11 +161,7 @@ impl Client {
                     downloads.insert(id.clone(), bytes);
                 }
                 if let Some(data) = &mut data {
-                    if file.chunks.len() == 1 {
-                        *data = chunk.bytes;
-                    } else {
-                        data.extend_from_slice(&chunk.bytes);
-                    }
+                    data.extend_from_slice(&chunk.bytes);
                 }
             }
             if mode != ReadMode::Transient {
@@ -167,20 +182,24 @@ impl Client {
     ) -> Result<Members> {
         let mut out = Members::new();
         let mut grouped: HashMap<&str, Vec<&Entry>> = HashMap::new();
-        let mut individual = Vec::new();
         for file in &files {
-            if mode != ReadMode::Offline
-                && file.chunks.len() == 1
-                && ciphertext_len(file.size) <= SMALL_OBJECT
-            {
-                grouped.entry(&file.chunks[0]).or_default().push(file);
-            } else {
-                individual.push(file.as_ref());
+            ensure!(
+                file.size <= MAX_DOCUMENT,
+                "This document is too large to open."
+            );
+            if let [id] = file.chunks.as_slice() {
+                grouped.entry(id).or_default().push(file);
+            } else if let Some(data) = self.read_file(file, mode).await? {
+                out.insert(file.path.clone(), data);
             }
         }
         let missing: Vec<_> = grouped
             .keys()
-            .filter(|key| !self.inner.cache.as_ref().is_some_and(|c| c.contains(key)))
+            .filter(|&key| {
+                mode != ReadMode::Offline
+                    && ciphertext_len(grouped[key][0].size) <= SMALL_OBJECT
+                    && !self.inner.cache.as_ref().is_some_and(|c| c.contains(key))
+            })
             .copied()
             .collect();
         if missing.len() > 1 {
@@ -201,16 +220,7 @@ impl Client {
                     offset = end;
                     ensure!(digest(&bytes) == id, "Invalid encrypted batch.");
                     let clear = self.open_object("chunk", &bytes)?;
-                    let hash = digest(&clear);
-                    for row in rows {
-                        ensure!(
-                            row.hash == hash && row.size == clear.len(),
-                            "Document checksum failed."
-                        );
-                        if mode != ReadMode::Download {
-                            out.insert(row.path.clone(), clear.clone());
-                        }
-                    }
+                    accept_files(&mut out, &rows, clear, mode)?;
                     verified.insert(id.to_owned(), bytes);
                 }
                 if mode != ReadMode::Transient {
@@ -218,10 +228,29 @@ impl Client {
                 }
             }
         }
-        individual.extend(grouped.into_values().flatten());
-        for entry in individual {
-            if let Some(data) = self.read_file(entry, mode).await? {
-                out.insert(entry.path.clone(), data);
+
+        // Use the same limit as multi-chunk files for individual scenes
+        // and older relays. Shared references need only one read per group.
+        let individual: Vec<_> = grouped.into_iter().collect();
+        for batch in individual.chunks(PARALLEL_OBJECTS) {
+            let jobs = batch.iter().map(|(id, rows)| {
+                self.read_object(
+                    "chunk",
+                    id,
+                    ciphertext_len(rows[0].size),
+                    mode == ReadMode::Offline,
+                )
+            });
+            let chunks = futures_util::future::try_join_all(jobs).await?;
+            let mut verified = Downloads::new();
+            for ((id, rows), chunk) in batch.iter().zip(chunks) {
+                accept_files(&mut out, rows, chunk.bytes, mode)?;
+                if let Some(bytes) = chunk.downloaded {
+                    verified.insert((*id).to_owned(), bytes);
+                }
+            }
+            if mode != ReadMode::Transient {
+                self.save_objects(verified).await;
             }
         }
         Ok(out)
@@ -252,39 +281,43 @@ impl Client {
         Ok(output)
     }
 
+    async fn ink_snapshot(&self, id: &str, revision: u64) -> Result<(Arc<Snapshot>, ReadMode)> {
+        let state = self.inner.session.lock().await;
+        self.active()?;
+        let doc = state.library.find(id).context("Notebook unavailable")?;
+        ensure!(
+            matches!(doc.kind.as_str(), "notebook" | "pdf")
+                && !doc.trash
+                && !doc.inherited_trash
+                && !doc.pending
+                && revision != 0
+                && doc.content_revision == revision,
+            "Notebook changed"
+        );
+        let snapshot = state.snapshot.clone().context("No signed snapshot")?;
+        let mode = if state.library.offline {
+            ReadMode::Offline
+        } else {
+            ReadMode::Transient
+        };
+        Ok((snapshot, mode))
+    }
+
+    /// An open reader can outlive a change to the library or its Trash.
+    pub async fn has_ink_files(&self, id: &str, revision: u64) -> Result<bool> {
+        let (snapshot, _) = self.ink_snapshot(id, revision).await?;
+        Ok(snapshot.ink_members(id)?.is_some())
+    }
+
     /// PDF geometry is required for annotation placement. Skip the entire
     /// document when the signed manifest has no native pen scenes.
     pub async fn ink_files(&self, id: &str, revision: u64) -> Result<Members> {
-        let (snapshot, mode) = {
-            let state = self.inner.session.lock().await;
-            self.active()?;
-            let doc = state.library.find(id).context("Notebook unavailable")?;
-            ensure!(
-                matches!(doc.kind.as_str(), "notebook" | "pdf")
-                    && !doc.trash
-                    && !doc.inherited_trash
-                    && !doc.pending
-                    && revision != 0
-                    && doc.content_revision == revision,
-                "Notebook changed"
-            );
-            let snapshot = state.snapshot.clone().context("No signed snapshot")?;
-            let mode = if state.library.offline {
-                ReadMode::Offline
-            } else {
-                ReadMode::Transient
-            };
-            (snapshot, mode)
-        };
+        let (snapshot, mode) = self.ink_snapshot(id, revision).await?;
         let content = format!("{id}.content");
         let pdf = format!("{id}.pdf");
-        let members = snapshot.readable_files(id, MAX_DOCUMENT)?;
-        if !members
-            .iter()
-            .any(|entry| entry.path.ends_with(".rm") && entry.size > 0)
-        {
+        let Some(members) = snapshot.ink_members(id)? else {
             return Ok(Members::new());
-        }
+        };
         let files: Vec<_> = members
             .iter()
             .filter(|entry| {

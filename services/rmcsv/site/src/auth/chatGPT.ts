@@ -13,6 +13,8 @@ type Share = Sharing & {
   expires: number;
   updated?: number;
   preparing?: boolean;
+  canRecheck?: boolean;
+  inventoryPending?: boolean;
 };
 export type ChatGPTConnection = Share | { mode: 'pdf' | 'create'; expires?: number };
 export type Approval = Sharing & { mode: 'create' | ShareMode; days: 0 | 30 | 90 | 365 };
@@ -48,9 +50,22 @@ export function readConnection(status: unknown): ChatGPTConnection | null {
         auto: status.auto === true || status.all === true,
         all: status.all === true,
         preparing: status.preparing === true,
+        canRecheck: status.all === true && status.canRecheck === true && status.preparing !== true,
+        inventoryPending: status.all === true && status.inventoryPending === true,
       };
   }
   throw Error('Invalid ChatGPT connection.');
+}
+
+export function checkShareUpdate(status: number, recheck = false) {
+  if (status === 204) return;
+  if (status === 409)
+    throw Error(
+      'The ChatGPT connection changed or expired. Check the account menu. If Manage ChatGPT is missing, reconnect from ChatGPT.',
+    );
+  if (recheck)
+    throw Error('Could not request a recheck. Reopen ChatGPT settings to verify the current share.');
+  throw Error('Could not update the catalog. Reopen ChatGPT settings and try again.');
 }
 
 // Pending edits replace affected document objects. Keep only signed documents
@@ -67,6 +82,27 @@ export function shareableDocuments(signed: Library['docs'], current: Library['do
   }
   for (const doc of signed.values()) available(doc);
   return visible;
+}
+
+// A new signed head recreates document objects. The library preserves a
+// version only for identical files. A parent rename can still change the path.
+export function refreshPageChoices(available: Library['docs'], choices: PageChoice[]) {
+  return choices.map((choice) => {
+    const { doc } = choice;
+    const current = available.get(doc.id);
+    if (
+      !current ||
+      current === doc ||
+      !doc.version ||
+      current.version !== doc.version ||
+      current.kind !== doc.kind ||
+      current.title !== doc.title ||
+      current.parent !== doc.parent ||
+      current.folder !== doc.folder
+    )
+      return choice;
+    return { ...choice, doc: current };
+  });
 }
 
 export function canSharePages(library: Library, doc: LibraryDocument) {
@@ -187,6 +223,10 @@ export async function prepareShare(
 ) {
   const { grant } = request;
   const approving = 'days' in grant;
+  if (!approving && grant.all && grant.canRecheck) {
+    signal.throwIfAborted();
+    return { connection: grant.connection, recheck: true };
+  }
   const connection = approving ? hex(crypto.getRandomValues(new Uint8Array(32))) : grant.connection;
   const expires = approving
     ? grant.days

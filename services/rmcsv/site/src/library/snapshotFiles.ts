@@ -73,6 +73,9 @@ function entriesFor(m: unknown, access: Access) {
 }
 
 export class LibraryKeyError extends Error {}
+type ChunkSource =
+  | ReadonlyMap<string, Uint8Array<ArrayBuffer>>
+  | ((id: string, limit: number, signal?: AbortSignal) => Promise<Uint8Array<ArrayBuffer>>);
 
 async function object(
   access: Access,
@@ -80,11 +83,14 @@ async function object(
   kind: 'chunk' | 'manifest',
   epoch: number,
   signal?: AbortSignal,
-  cached?: Uint8Array<ArrayBuffer>,
+  chunks?: ChunkSource,
 ): Promise<Uint8Array<ArrayBuffer>> {
   if (!idRE.test(id)) throw Error('Invalid encrypted object address.');
   const limit = kind === 'chunk' ? chunkSize + 8192 : 16 * chunkSize + 8192;
-  const b = cached ?? (await get(access, '/objects/' + id, limit, signal));
+  const b =
+    typeof chunks === 'function'
+      ? await chunks(id, limit, signal)
+      : (chunks?.get(id) ?? (await get(access, '/objects/' + id, limit, signal)));
   if ((await sha256Hex(b)) !== id) throw Error('Encrypted object failed verification.');
   try {
     return await openObject(access, kind, b, epoch);
@@ -103,12 +109,12 @@ export async function fileBytes(
   epoch: number,
   e: FileEntry,
   signal?: AbortSignal,
-  chunks?: ReadonlyMap<string, Uint8Array<ArrayBuffer>>,
+  chunks?: ChunkSource,
 ) {
   signal?.throwIfAborted();
   if (e.size > maxExport) throw Error('Browser downloads support up to 256 MiB per document.');
   const readChunk = async (index: number, life = signal) => {
-    const content = await object(access, e.chunks[index], 'chunk', epoch, life, chunks?.get(e.chunks[index]));
+    const content = await object(access, e.chunks[index], 'chunk', epoch, life, chunks);
     if (content.length !== Math.min(chunkSize, e.size - index * chunkSize)) {
       content.fill(0);
       throw Error('Invalid document chunk length.');

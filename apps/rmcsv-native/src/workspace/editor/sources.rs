@@ -225,14 +225,11 @@ impl Workspace {
             self.include_book(item.clone(), doc, cx);
             return;
         }
-        let Some(client) = session.client.clone() else {
-            return;
-        };
         let room = editor.source_room(&[]).unwrap_or(0);
-        let reconnecting = self.session.update(cx, |s, cx| s.reconnecting(cx));
-        self.task(
-            "Opening pages…",
-            viewer::read_book(client, id, Some(room), reconnecting),
+        self.open_library_book(
+            id,
+            Some(room),
+            true,
             |s, (_, item, book), cx| s.include_book(item, book, cx),
             cx,
         );

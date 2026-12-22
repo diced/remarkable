@@ -22,7 +22,8 @@ export function toolsSession(library: Library, signal: AbortSignal, requireCurre
     request.throwIfAborted();
     const entry = library.docs.get(id);
     if (!entry || entry.kind === 'folder' || entry.trash) throw Error('This document is unavailable.');
-    const document = await openDocument(library, entry, request);
+    // LocalPreviews owns one byte budget across all of the editor's source files.
+    const document = await openDocument(library, entry, request, { cacheThumbnails: false });
     if (request.aborted) {
       document.close();
       request.throwIfAborted();

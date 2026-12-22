@@ -1,12 +1,19 @@
 import type { NativeArtwork } from './nativeInk';
 
-type DecodeOptions = { width?: number; height?: number; sourcePage?: boolean; signal?: AbortSignal };
+type DecodeOptions = {
+  width?: number;
+  height?: number;
+  sourcePage?: boolean;
+  landscape?: boolean;
+  signal?: AbortSignal;
+};
 const waiting = new Set<() => void>();
+const maxRunning = 2;
 let running = 0;
 
 async function acquire(signal?: AbortSignal) {
   signal?.throwIfAborted();
-  while (running >= 2) {
+  while (running >= maxRunning) {
     if (waiting.size >= 16) throw Error('Too many pages are being rendered at once.');
     await new Promise<void>((resolve, reject) => {
       const wake = () => {
@@ -21,6 +28,9 @@ async function acquire(signal?: AbortSignal) {
       waiting.add(wake);
       signal?.addEventListener('abort', cancel, { once: true });
     });
+    // A job canceled after its wake won't acquire a slot or run the release
+    // handler. Pass that free slot to the next page before leaving.
+    if (signal?.aborted && running < maxRunning) waiting.values().next().value?.();
     signal?.throwIfAborted();
   }
   running++;
@@ -29,7 +39,7 @@ async function acquire(signal?: AbortSignal) {
 async function request(
   worker: Worker,
   bytes: Uint8Array<ArrayBuffer>,
-  { width, height, sourcePage, signal }: DecodeOptions,
+  { width, height, sourcePage, landscape, signal }: DecodeOptions,
 ) {
   let abort: (() => void) | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -47,7 +57,7 @@ async function request(
       };
       signal?.addEventListener('abort', abort, { once: true });
       // The caller hands over the verified scene buffer. The worker clears it after decoding.
-      worker.postMessage({ bytes, width, height, sourcePage }, [bytes.buffer]);
+      worker.postMessage({ bytes, width, height, sourcePage, landscape }, [bytes.buffer]);
     });
   } finally {
     clearTimeout(timer);

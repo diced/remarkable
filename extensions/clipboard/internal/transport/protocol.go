@@ -28,12 +28,14 @@ func KeepAlive() net.KeepAliveConfig {
 	}
 }
 
+const SyncStallLimit = 30 * time.Second
+
 // SyncWriter bounds a stalled chunk, allowing large items to take longer
 // while the other end is still making progress.
 type SyncWriter struct{ Conn net.Conn }
 
 func (w SyncWriter) Write(p []byte) (int, error) {
-	if err := w.Conn.SetWriteDeadline(time.Now().Add(30 * time.Second)); err != nil {
+	if err := w.Conn.SetWriteDeadline(time.Now().Add(SyncStallLimit)); err != nil {
 		return 0, err
 	}
 	n, err := w.Conn.Write(p)

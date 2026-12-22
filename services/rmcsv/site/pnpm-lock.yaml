@@ -6,13 +6,23 @@ settings:
 
 patchedDependencies:
   remarkable-rm@1.1.0:
-    hash: d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615
+    hash: 2cd199e9b86d8ea7b6c50d44437c88507fd59330a7334befbdf487ef31a745c1
     path: patches/remarkable-rm@1.1.0.patch
 
 importers:
 
   .:
     dependencies:
+      '@napi-rs/canvas':
+        specifier: 0.1.100
+        version: 0.1.100
+      pdfjs-dist:
+        specifier: 5.7.284
+        version: 5.7.284
+      remarkable-rm:
+        specifier: 1.1.0
+        version: 1.1.0(patch_hash=2cd199e9b86d8ea7b6c50d44437c88507fd59330a7334befbdf487ef31a745c1)
+    devDependencies:
       '@fontsource-variable/eb-garamond':
         specifier: ^5.3.1
         version: 5.3.1
@@ -28,46 +38,9 @@ importers:
       '@hpke/core':
         specifier: 1.10.1
         version: 1.10.1
-      '@napi-rs/canvas':
-        specifier: 0.1.100
-        version: 0.1.100
       '@noble/hashes':
         specifier: 2.5.0
         version: 2.5.0
-      class-variance-authority:
-        specifier: ^0.7.1
-        version: 0.7.1
-      clsx:
-        specifier: ^2.1.1
-        version: 2.1.1
-      lucide-react:
-        specifier: 0.577.0
-        version: 0.577.0(react@19.3.1)
-      pako:
-        specifier: 3.0.3
-        version: 3.0.3
-      pdf-lib:
-        specifier: 1.17.1
-        version: 1.17.1
-      pdfjs-dist:
-        specifier: 5.7.284
-        version: 5.7.284
-      radix-ui:
-        specifier: ^1.8.4
-        version: 1.8.4(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      react:
-        specifier: 19.3.1
-        version: 19.3.1
-      react-dom:
-        specifier: 19.3.1
-        version: 19.3.1(react@19.3.1)
-      remarkable-rm:
-        specifier: 1.1.0
-        version: 1.1.0(patch_hash=d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615)
-      tailwind-merge:
-        specifier: ^3.7.3
-        version: 3.7.3
-    devDependencies:
       '@tailwindcss/vite':
         specifier: ^4.3.5
         version: 4.3.5(vite@7.3.8(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0))
@@ -83,12 +56,39 @@ importers:
       '@vitejs/plugin-react':
         specifier: 5.2.0
         version: 5.2.0(vite@7.3.8(@types/node@24.19.2)(jiti@2.7.0)(lightningcss@1.33.0))
+      class-variance-authority:
+        specifier: ^0.7.1
+        version: 0.7.1
+      clsx:
+        specifier: ^2.1.1
+        version: 2.1.1
+      lucide-react:
+        specifier: 0.577.0
+        version: 0.577.0(react@19.3.1)
       oxfmt:
         specifier: 0.72.0
         version: 0.72.0
       oxlint:
         specifier: 1.87.0
         version: 1.87.0
+      pako:
+        specifier: 3.0.3
+        version: 3.0.3
+      pdf-lib:
+        specifier: 1.17.1
+        version: 1.17.1
+      radix-ui:
+        specifier: ^1.8.4
+        version: 1.8.4(@types/react-dom@19.3.0(@types/react@19.3.3))(@types/react@19.3.3)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      react:
+        specifier: 19.3.1
+        version: 19.3.1
+      react-dom:
+        specifier: 19.3.1
+        version: 19.3.1(react@19.3.1)
+      tailwind-merge:
+        specifier: ^3.7.3
+        version: 3.7.3
       tailwindcss:
         specifier: ^4.3.5
         version: 4.3.5
@@ -3792,7 +3792,7 @@ snapshots:
 
   react@19.3.1: {}
 
-  remarkable-rm@1.1.0(patch_hash=d69546e3d2a25b38c36d680a1d438d15ef2abf2d41efe35949e2a01ddaa23615): {}
+  remarkable-rm@1.1.0(patch_hash=2cd199e9b86d8ea7b6c50d44437c88507fd59330a7334befbdf487ef31a745c1): {}
 
   rollup@4.68.8:
     dependencies:

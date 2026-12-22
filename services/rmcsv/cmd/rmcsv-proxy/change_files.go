@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"os"
 	"path"
@@ -73,8 +72,7 @@ func stageJSON(dir, name string, v any) error {
 }
 
 func newDocumentID(id string) string {
-	// Stable across retries and unique to this random 256-bit proposal ID.
-	return fmt.Sprintf("%s-%s-4%s-8%s-%s", id[:8], id[8:12], id[13:16], id[17:20], id[20:32])
+	return wire.ProposalDocumentID(id)
 }
 
 func newDocumentFields(title, parent, kind string) documentFields {

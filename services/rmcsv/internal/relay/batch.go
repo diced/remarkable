@@ -1,7 +1,6 @@
 package relay
 
 import (
-	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -37,17 +36,16 @@ func (s *Store) readBatch(w http.ResponseWriter, r *http.Request, vault, path st
 	}
 	// Reuse at most two full batch buffers. Concurrent requests can still
 	// proceed independently when both are in use.
-	var out *bytes.Buffer
+	const maxBatchBytes = wire.MaxBatchObjects * wire.MaxBatchObjectBytes
+	var out []byte
 	select {
 	case out = <-s.batchBuffers:
 	default:
-		out = new(bytes.Buffer)
 	}
 	defer func() {
-		if out.Cap() <= wire.MaxBatchObjects*wire.MaxBatchObjectBytes {
-			out.Reset()
+		if cap(out) > 0 {
 			select {
-			case s.batchBuffers <- out:
+			case s.batchBuffers <- out[:0]:
 			default:
 			}
 		}
@@ -61,21 +59,30 @@ func (s *Store) readBatch(w http.ResponseWriter, r *http.Request, vault, path st
 			respondError(w, err)
 			return
 		}
-		// Each open file has a bounded, known size. Read directly into the
-		// response, avoiding a streaming buffer per object.
-		out.Grow(int(size))
-		chunk := out.AvailableBuffer()[:size]
-		_, err = io.ReadFull(f, chunk)
+		// Bound growth as well as length. Doubling a mixed-size batch
+		// can otherwise exceed the pool limit on the last few objects.
+		start := len(out)
+		end := start + int(size)
+		if end > cap(out) {
+			buf := make([]byte, end, min(maxBatchBytes, max(end, 2*cap(out))))
+			copy(buf, out)
+			out = buf
+		} else {
+			out = out[:end]
+		}
+		_, err = io.ReadFull(f, out[start:])
 		f.Close()
 		if err != nil {
 			respondError(w, err)
 			return
 		}
-		out.Write(chunk)
+	}
+	if r.Context().Err() != nil {
+		return
 	}
 	w.Header().Set("Content-Type", "application/octet-stream")
-	w.Header().Set("Content-Length", strconv.Itoa(out.Len()))
-	_, _ = out.WriteTo(w)
+	w.Header().Set("Content-Length", strconv.Itoa(len(out)))
+	_, _ = w.Write(out)
 }
 
 func revisionRange(path string) (uint64, uint64, bool) {

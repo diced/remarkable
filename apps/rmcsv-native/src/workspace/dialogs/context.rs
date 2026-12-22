@@ -62,14 +62,16 @@ impl Action {
 }
 
 impl Workspace {
-    fn context_actions(&self, cx: &Cx) -> Vec<(&'static str, Action)> {
-        let single = self.library.selected.len() == 1;
-        let Some(first) = self.library.selected_rows().next() else {
+    fn context_actions(&self, inherited: bool, cx: &Cx) -> Vec<(&'static str, Action)> {
+        if self.library.selected.is_empty() {
             return vec![];
-        };
-        let inherited = self.library.has_inherited_trash();
+        }
+        let single = self.library.selected.len() == 1;
         let mut actions = vec![];
         if single {
+            let Some(first) = self.library.single_selected() else {
+                return vec![];
+            };
             actions.push(("Open", Action::Open));
             if first.kind != "folder" {
                 actions.extend([
@@ -101,7 +103,7 @@ impl Workspace {
                     actions.push(("Restore…", Action::Edit(Operation::Restore)))
                 }
             } else {
-                let favorite = self.library.selected_rows().any(|d| !d.pinned);
+                let favorite = self.library.any_selected(|d| !d.pinned);
                 actions.push((
                     if favorite {
                         "Add to Favorites"
@@ -125,7 +127,10 @@ impl Workspace {
     fn run_context_action(&mut self, action: Action, w: &mut Window, cx: &mut Cx) {
         // Sync can change which actions are still valid while the menu is up.
         if !matches!(self.overlay, Some(Overlay::Context(_)))
-            || !self.context_actions(cx).iter().any(|&(_, a)| a == action)
+            || !self
+                .context_actions(self.library.has_inherited_trash(), cx)
+                .iter()
+                .any(|&(_, a)| a == action)
         {
             return;
         }
@@ -193,7 +198,7 @@ impl Workspace {
     pub(super) fn menu(&self, w: &Window, cx: &mut Cx) -> Div {
         let p = self.palette;
         let inherited = self.library.has_inherited_trash();
-        let actions = self.context_actions(cx);
+        let actions = self.context_actions(inherited, cx);
         if !inherited && actions.is_empty() {
             return column().p(px(6.)).child(label("No actions available", p));
         }

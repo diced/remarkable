@@ -63,6 +63,24 @@ impl Query {
             .map(|(at, word)| at..at + word.len())
     }
 
+    // The hosted worker has already folded this page for literal matching.
+    // Walk word boundaries once, retaining offsets into that same string.
+    pub fn fuzzy_span(&self, folded: &str) -> Option<Range<usize>> {
+        if !self.fuzzy {
+            return None;
+        }
+        let mut start = 0;
+        for (end, c) in folded.char_indices().chain([(folded.len(), ' ')]) {
+            if !c.is_alphanumeric() {
+                if start < end && one_edit(&self.text, &folded[start..end]) {
+                    return Some(start..end);
+                }
+                start = end + c.len_utf8();
+            }
+        }
+        None
+    }
+
     // Alternative OCR readings come before one-edit guesses. The line index
     // lets the desktop choose the original bounding box for its annotation.
     pub fn approximate<'a>(
@@ -84,22 +102,13 @@ impl Query {
         }
         if allow_fuzzy && self.fuzzy {
             for (line, (text, _)) in lines.enumerate() {
-                let folded = text.to_lowercase();
-                let mut offset = 0;
-                for word in folded
-                    .split(|c: char| !c.is_alphanumeric())
-                    .filter(|w| !w.is_empty())
-                {
-                    let start = offset + folded[offset..].find(word)?;
-                    offset = start + word.len();
-                    if one_edit(&self.text, word) {
-                        return Some(Approximate {
-                            line,
-                            text,
-                            span: start..offset,
-                            alternative: false,
-                        });
-                    }
+                if let Some(span) = self.fuzzy_span(&text.to_lowercase()) {
+                    return Some(Approximate {
+                        line,
+                        text,
+                        span,
+                        alternative: false,
+                    });
                 }
             }
         }

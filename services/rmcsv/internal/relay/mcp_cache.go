@@ -29,10 +29,18 @@ type cacheEntry struct {
 	value   cacheValue
 	expires time.Time
 }
-type pendingValue struct {
+
+// One worker produces the misses of a request. A second request can
+// join any subset. Keep working while at least one caller needs a result.
+type pendingBatch struct {
 	finished chan struct{}
-	value    cacheValue
+	cancel   context.CancelFunc
+	readers  int // outstanding references, one per requested key
 	err      error
+}
+type pendingValue struct {
+	batch *pendingBatch
+	value cacheValue
 }
 type shareCache struct {
 	mu          sync.Mutex
@@ -76,8 +84,9 @@ func (c *shareCache) forget(vault string) {
 	}
 	// Existing callers recheck the grant before returning their result.
 	// Detach in-flight work so a revoked share cannot repopulate the cache.
-	for k := range c.active {
+	for k, job := range c.active {
 		if k.vault == vault {
+			job.batch.cancel()
 			delete(c.active, k)
 		}
 	}
@@ -99,55 +108,88 @@ func (c *shareCache) insert(k cacheKey, v cacheValue) {
 	}
 }
 
+// A cached whole document may satisfy a smaller selection without starting
+// another worker. Do not create an in-flight entry on a lookup miss.
+func (c *shareCache) lookup(k cacheKey) (cacheValue, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.lookupLocked(k, time.Now())
+}
+
+func (c *shareCache) lookupLocked(k cacheKey, now time.Time) (cacheValue, bool) {
+	if e := c.items[k]; e != nil {
+		item := e.Value.(*cacheEntry)
+		if now.Before(item.expires) {
+			c.queue.MoveToFront(e)
+			return item.value, true
+		}
+		c.remove(e)
+	}
+	return cacheValue{}, false
+}
+
 // Atomically claim just the misses. Concurrent overlapping page selections
 // can render their distinct pages together without duplicating shared ones.
-func (c *shareCache) many(ctx context.Context, keys []cacheKey, build func([]int) ([]cacheValue, error)) ([]cacheValue, error) {
+func (c *shareCache) many(ctx context.Context, keys []cacheKey, build func(context.Context, []int) ([]cacheValue, error)) ([]cacheValue, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	c.mu.Lock()
 	if c.active == nil {
 		c.active = make(map[cacheKey]*pendingValue)
 	}
 	out := make([]cacheValue, len(keys))
-	jobs := make([]*pendingValue, len(keys))
+	var jobs []*pendingValue
 	var missing []int
+	var work context.Context
+	var batch *pendingBatch
 	now := time.Now()
 	for i, k := range keys {
-		if e := c.items[k]; e != nil {
-			item := e.Value.(*cacheEntry)
-			if now.Before(item.expires) {
-				c.queue.MoveToFront(e)
-				out[i] = item.value
-				continue
-			}
-			c.remove(e)
+		if value, ok := c.lookupLocked(k, now); ok {
+			out[i] = value
+			continue
 		}
-		if c.active[k] == nil {
-			c.active[k] = &pendingValue{finished: make(chan struct{})}
+		if jobs == nil {
+			jobs = make([]*pendingValue, len(keys))
+		}
+		if job := c.active[k]; job == nil || job.batch.readers == 0 {
+			if batch == nil {
+				batch = &pendingBatch{finished: make(chan struct{})}
+				work, batch.cancel = context.WithCancel(context.WithoutCancel(ctx))
+			}
+			c.active[k] = &pendingValue{batch: batch}
 			missing = append(missing, i)
 		}
 		jobs[i] = c.active[k]
+		jobs[i].batch.readers++
 	}
 	c.mu.Unlock()
-	if len(missing) > 0 {
-		values, err := build(missing)
-		if err == nil && len(values) != len(missing) {
-			err = errors.New("incomplete shared document result")
-		}
+	if jobs == nil {
+		return out, nil
+	}
+	// Each caller, including the first, can leave at its own deadline.
+	// A build uses only immutable inputs and its shared work context.
+	defer func() {
 		c.mu.Lock()
-		for j, i := range missing {
-			k, job := keys[i], jobs[i]
-			job.err = err
-			if err == nil {
-				job.value = values[j]
-			}
-			if c.active[k] == job {
-				delete(c.active, k)
-				if err == nil {
-					c.insert(k, job.value)
+		defer c.mu.Unlock()
+		for _, job := range jobs {
+			if job != nil {
+				job.batch.readers--
+				if job.batch.readers == 0 {
+					job.batch.cancel()
 				}
 			}
-			close(job.finished)
 		}
-		c.mu.Unlock()
+	}()
+	if batch != nil {
+		go func() {
+			var values []cacheValue
+			err := work.Err()
+			if err == nil {
+				values, err = build(work, missing)
+			}
+			c.finish(batch, keys, jobs, missing, values, err)
+		}()
 	}
 	for i, job := range jobs {
 		if job == nil {
@@ -156,9 +198,12 @@ func (c *shareCache) many(ctx context.Context, keys []cacheKey, build func([]int
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case <-job.finished:
-			if job.err != nil {
-				return nil, job.err
+		case <-job.batch.finished:
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if job.batch.err != nil {
+				return nil, job.batch.err
 			}
 			out[i] = job.value
 		}
@@ -166,9 +211,32 @@ func (c *shareCache) many(ctx context.Context, keys []cacheKey, build func([]int
 	return out, nil
 }
 
-func cached[T any](ctx context.Context, c *shareCache, k cacheKey, build func() (T, int, error)) (T, error) {
-	values, err := c.many(ctx, []cacheKey{k}, func([]int) ([]cacheValue, error) {
-		v, n, err := build()
+func (c *shareCache) finish(batch *pendingBatch, keys []cacheKey, jobs []*pendingValue, missing []int, values []cacheValue, err error) {
+	batch.cancel()
+	if err == nil && len(values) != len(missing) {
+		err = errors.New("incomplete shared document result")
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for j, i := range missing {
+		k, job := keys[i], jobs[i]
+		if err == nil {
+			job.value = values[j]
+		}
+		if c.active[k] == job {
+			delete(c.active, k)
+			if err == nil && batch.readers > 0 {
+				c.insert(k, job.value)
+			}
+		}
+	}
+	batch.err = err
+	close(batch.finished)
+}
+
+func cached[T any](ctx context.Context, c *shareCache, k cacheKey, build func(context.Context) (T, int, error)) (T, error) {
+	values, err := c.many(ctx, []cacheKey{k}, func(work context.Context, _ []int) ([]cacheValue, error) {
+		v, n, err := build(work)
 		return []cacheValue{{v, n}}, err
 	})
 	if err != nil {

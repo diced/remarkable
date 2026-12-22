@@ -215,19 +215,65 @@ impl LibraryView {
         }
     }
 
+    pub(super) fn any_selected(&self, test: impl Fn(&Document) -> bool) -> bool {
+        // set_rows retains only visible IDs. For a sparse selection, look up
+        // those IDs in the sorted catalog instead of scanning rows each frame.
+        // Commands still use selected_rows to act in displayed order.
+        let probes = self.docs.len().max(1).ilog2() as usize + 1;
+        if self.selected.len() > 1 && self.selected.len() <= self.rows.len() / probes {
+            self.selected.iter().any(|id| {
+                self.docs
+                    .binary_search_by(|doc| doc.id.cmp(id))
+                    .is_ok_and(|i| test(&self.docs[i]))
+            })
+        } else {
+            self.selected_rows().any(test)
+        }
+    }
+
     pub(super) fn has_inherited_trash(&self) -> bool {
-        self.in_trash() && self.selected_rows().any(|d| d.inherited_trash)
+        self.in_trash() && self.any_selected(|d| d.inherited_trash)
+    }
+
+    fn ancestors<'a>(&'a self, mut id: &'a str) -> impl Iterator<Item = usize> + 'a {
+        std::iter::from_fn(move || {
+            let i = *self.index.folder_index.get(id)?;
+            id = &self.docs[i].parent;
+            Some(i)
+        })
     }
 
     pub(super) fn selected_ancestor(&self, id: &str) -> bool {
-        let mut current = id;
-        while let Some(&i) = self.index.folder_index.get(current) {
-            if self.selected.contains(current) {
-                return true;
+        self.ancestors(id).enumerate().any(|(depth, i)| {
+            depth >= self.index.folder_index.len() || self.selected.contains(&self.docs[i].id)
+        })
+    }
+
+    // Move and Restore check every folder. Resolve shared ancestors once
+    // per list rebuild, never retaining answers across selection or sync.
+    pub(super) fn selected_branches(&self) -> impl FnMut(&str) -> bool {
+        let mut memo = vec![None; self.docs.len()];
+        let mut path = Vec::new();
+        move |id| {
+            let mut blocked = false;
+            for i in self.ancestors(id) {
+                if let Some(known) = memo[i] {
+                    blocked = known;
+                    break;
+                }
+                // Fail closed if a cycle returns to an unfinished path.
+                memo[i] = Some(true);
+                path.push(i);
+                if self.selected.contains(&self.docs[i].id) {
+                    blocked = true;
+                    break;
+                }
             }
-            current = &self.docs[i].parent;
+            for i in path.drain(..) {
+                memo[i] = Some(blocked);
+            }
+            blocked
         }
-        false
     }
 
     pub(super) fn reset_sort_scroll(&mut self) {
@@ -373,5 +419,87 @@ impl LibraryView {
             }
             self.anchor = self.anchor.or(self.cursor);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Arc, Document, HashSet, LibraryView};
+
+    #[test]
+    fn selection_flags_follow_visible_ids_without_reordering_actions() {
+        let docs: Arc<[Document]> = (0..128)
+            .map(|i| Document {
+                id: format!("{i:03}"),
+                inherited_trash: i == 1,
+                pinned: i != 1,
+                ..Default::default()
+            })
+            .collect();
+        let mut view = LibraryView::default();
+        view.location.trash = true;
+        view.set_rows(&docs, (0..128).rev().collect());
+        view.selected = HashSet::from(["001".into(), "005".into(), "003".into()]);
+        assert!(view.has_inherited_trash());
+        assert!(view.any_selected(|d| !d.pinned));
+        assert_eq!(
+            view.selected_rows().map(|d| &*d.id).collect::<Vec<_>>(),
+            ["005", "003", "001"]
+        );
+
+        // A filter can remove an item that is still in the catalog.
+        view.set_rows(&docs, (2..128).collect());
+        assert!(!view.has_inherited_trash());
+        assert!(!view.any_selected(|d| !d.pinned));
+        view.select_all();
+        assert!(!view.has_inherited_trash());
+        assert!(view.any_selected(|d| d.id == "127"));
+        view.clear_selection();
+        assert!(!view.any_selected(|_| true));
+    }
+
+    #[test]
+    fn folder_checks_share_ancestors_only_within_one_destination_list() {
+        let docs = [
+            ("a", ""),
+            ("b", "a"),
+            ("c", "b"),
+            ("d", "b"),
+            ("e", "a"),
+            ("f", "e"),
+            ("g", "h"),
+            ("h", "g"),
+        ]
+        .into_iter()
+        .map(|(id, parent)| Document {
+            id: id.into(),
+            parent: parent.into(),
+            kind: "folder".into(),
+            ..Default::default()
+        })
+        .collect();
+        let mut view = LibraryView {
+            docs,
+            ..Default::default()
+        };
+        Arc::get_mut(&mut view.index).unwrap().folder_index = view
+            .docs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| (d.id.clone(), i))
+            .collect();
+        let check = |view: &LibraryView, excluded: &[&str]| {
+            let mut blocked = view.selected_branches();
+            for id in ["f", "c", "", "e", "d", "b", "a", "h", "g", "f"] {
+                assert_eq!(blocked(id), excluded.contains(&id), "{id}");
+                assert_eq!(blocked(id), view.selected_ancestor(id), "{id}");
+            }
+        };
+        view.selected.insert("b".into());
+        check(&view, &["b", "c", "d", "g", "h"]);
+        Arc::make_mut(&mut view.docs)[4].parent = "b".into();
+        check(&view, &["b", "c", "d", "e", "f", "g", "h"]);
+        view.clear_selection();
+        check(&view, &["g", "h"]);
     }
 }

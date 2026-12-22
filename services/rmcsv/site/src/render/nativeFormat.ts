@@ -10,16 +10,20 @@ class Cursor {
   constructor(readonly data: Uint8Array) {
     this.view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   }
-  take(length: number) {
+  skip(length: number) {
     if (length < 0 || length > this.data.length - this.offset) throw invalid();
     this.offset += length;
+  }
+  take(length: number) {
+    this.skip(length);
     return this.data.subarray(this.offset - length, this.offset);
   }
   byte() {
-    return this.take(1)[0];
+    this.skip(1);
+    return this.data[this.offset - 1];
   }
   int() {
-    this.take(4);
+    this.skip(4);
     return this.view.getUint32(this.offset - 4, true);
   }
   float() {
@@ -158,66 +162,109 @@ function capturePlaceholder(preamble: Uint8Array, index?: number) {
   return join([u32(data.length), Uint8Array.of(0, 1, 1, 3), data]);
 }
 
-function sceneInfo(body: Cursor, format: NativeFormat) {
-  // Later stamped dimensions supersede the rounded integer paper size.
-  let rank = 0;
+type Stamp = { counter: number; author: number };
+type Visibility = Stamp & { visible: boolean };
+type PaperSize = Stamp & { width: number; height: number };
+const unstamped = { counter: 0, author: 0 };
+
+function stamp(value: Cursor): Stamp {
+  value.expect(0x1f);
+  return { author: value.byte(), counter: value.variable() };
+}
+
+function compare(a: Stamp, b: Stamp) {
+  return a.counter - b.counter || a.author - b.author;
+}
+
+function readFlag(value: Cursor) {
+  value.expect(0x21);
+  const bit = value.byte();
+  if (bit > 1 || value.offset !== value.data.length) throw invalid();
+  return bit === 1;
+}
+
+// The scene decoder resolves newer layer writes, but cannot distinguish
+// duplicate records from conflicting values with the exact same stamp.
+function checkLayerVisibility(body: Cursor, writes: Map<string, boolean>) {
+  const node = body.id(0x1f);
+  body.sub(0x2c); // Layer label
+  const value = body.sub(0x3c);
+  const key = node + '/' + value.id(0x1f);
+  const visible = readFlag(value);
+  if (writes.has(key) && writes.get(key) !== visible) throw Error('Conflicting notebook layer visibility.');
+  writes.set(key, visible);
+}
+
+function sceneInfo(body: Cursor, visibility: Map<number, Visibility>) {
+  if (!body.data.length) throw invalid();
+  let size: PaperSize | undefined,
+    rank = 0;
   while (body.offset < body.data.length) {
     const start = body.offset,
       tag = body.variable();
     body.offset = start;
-    if ((tag & 15) !== 12) break;
+    if ((tag & 15) !== 12) throw invalid();
     let value = body.sub(tag);
     const index = tag >>> 4;
     if (index === 2 || index === 3) {
-      if (value.tag() === 0x1f) value.id(0x1f);
-      if (value.tag() !== 0x21) continue;
-      value.expect(0x21);
-      const visible = value.byte() !== 0;
-      if (index === 2) format.backgroundVisible = visible;
-      else format.documentVisible = visible;
+      // Scene-info writes may arrive out of order after a merge. The
+      // counter, then author, decides visibility independently for each layer.
+      const write = value.tag() === 0x1f ? stamp(value) : unstamped;
+      const visible = readFlag(value);
+      const old = visibility.get(index);
+      if (!old || compare(write, old) > 0) visibility.set(index, { ...write, visible });
+      else if (compare(write, old) === 0 && old.visible !== visible) throw invalid();
       continue;
     }
-    if (index !== 5 && index !== 7 && index !== 8) continue;
-    if (index === 8) {
-      value.id(0x1f);
-      value = value.sub(0x2c);
-    }
+    // Within a record, prefer stamped, then fractional, then whole-unit size.
+    if (index < rank || (index !== 5 && index !== 7 && index !== 8)) continue;
+    const write = index === 8 ? stamp(value) : unstamped;
+    if (index === 8) value = value.sub(0x2c);
     const width = index === 5 ? value.int() : value.double(),
       height = index === 5 ? value.int() : value.double();
-    if (index >= rank && width >= 100 && height >= 100 && width <= 32_768 && height <= 131_072) {
-      format.width = width;
-      format.height = height;
-      rank = index;
-    }
+    size = { ...write, width, height };
+    rank = index;
   }
+  if (size && size.width >= 100 && size.height >= 100 && size.width <= 32_768 && size.height <= 131_072)
+    return size;
 }
 
-// Version 3 stroke headers omit the four reserved bytes present in version 5.
-function legacy3(data: Uint8Array) {
-  const c = new Cursor(data),
-    parts: Uint8Array[] = [];
-  const h = c.take(43).slice();
+// Legacy pages have no typed text or visibility records. For search, validate
+// the record lengths without copying or decoding any point arrays.
+function legacy(data: Uint8Array, version: 3 | 5, textOnly: boolean) {
+  const c = new Cursor(data);
+  // Buffer.slice() aliases the input when the Node renderer reuses a scene.
+  const h = Uint8Array.from(c.take(43));
   h[header.length] = 53;
-  parts.push(h);
+  const parts: Uint8Array[] | null = textOnly ? null : [h];
   const layers = c.int();
-  if (layers > 1024) throw invalid();
-  parts.push(u32(layers));
+  if (version === 3 && layers > 1024) throw invalid();
+  parts?.push(u32(layers));
   for (let l = 0; l < layers; l++) {
     const count = c.int();
-    if (count > 50_000) throw invalid();
-    parts.push(u32(count));
+    if (version === 3 && count > 50_000) throw invalid();
+    parts?.push(u32(count));
     for (let i = 0; i < count; i++) {
-      const stroke = c.take(16),
-        points = c.int();
-      parts.push(stroke, u32(0), u32(points), c.take(points * 24));
+      // Version 3 omits the four reserved bytes present in version 5.
+      if (parts) {
+        const stroke = c.take(16),
+          points = c.int();
+        parts.push(stroke, u32(0), u32(points), c.take(points * 24));
+      } else {
+        c.skip(version === 3 ? 16 : 20);
+        c.skip(c.int() * 24);
+      }
     }
   }
-  if (c.offset !== data.length) throw invalid();
-  return join(parts);
+  if (version === 3 && c.offset !== data.length) throw invalid();
+  return parts ? join(parts) : new Uint8Array();
 }
 
-export function prepareNative(data: Uint8Array): NativeFormat {
+// Text requests pass only the original v6 root-text blocks to remarkable-rm.
+// An empty input means the sheet has no typed content.
+export function prepareNative(data: Uint8Array, mode: 'artwork' | 'text' = 'artwork'): NativeFormat {
   const version = utf8.decode(data.subarray(0, 43));
+  const textOnly = mode === 'text';
   const out: NativeFormat = {
     input: data,
     captures: [],
@@ -226,37 +273,58 @@ export function prepareNative(data: Uint8Array): NativeFormat {
     backgroundVisible: true,
     documentVisible: true,
   };
-  if (version === header + '3          ') {
-    out.input = legacy3(data);
+  if (version === header + '3          ' || version === header + '5          ') {
+    const v = version[header.length] === '3' ? 3 : 5;
+    if (v === 3 || textOnly) out.input = legacy(data, v, textOnly);
     return out;
   }
-  if (version === header + '5          ') return out;
   if (version !== header + '6          ') throw Error('Unsupported native notebook format.');
   const c = new Cursor(data);
   const parts = [c.take(43)];
   const items = new Map<string, number[]>();
   const removed = new Map<string, Uint8Array>();
   const groups: { id: string; parent: string; target: string }[] = [];
-  let lines = 0,
+  const visibility = new Map<number, Visibility>();
+  const layerWrites = new Map<string, boolean>();
+  let paper: PaperSize | undefined;
+  let uncertain = false,
+    blocks = 0,
+    lines = 0,
     textSize = 0;
   let changed = false;
   while (c.offset < c.data.length) {
-    if (parts.length > 75_000) throw Error('The native page contains too many objects.');
+    if (++blocks > 75_000) throw Error('The native page contains too many objects.');
     const start = c.offset,
-      size = c.int(),
-      blockHeader = c.take(4),
-      type = blockHeader[3];
-    const raw = c.take(size),
-      b = new Cursor(raw);
+      size = c.int();
+    c.skip(3);
+    const type = c.byte();
+    c.skip(size);
     // Bound expansion before asking the upstream decoder to allocate points or
     // expand text CRDT rows into one object per character.
     if (type === 5) lines += size;
     if (type === 7) textSize += size;
     if (lines > 4 * 1024 * 1024 || textSize > 384 * 1024)
       throw Error('The native page exceeds the rendering limit.');
+    if (textOnly && type !== 7 && type !== 13) continue;
     let block = c.data.subarray(start, c.offset);
+    const raw = block.subarray(8);
+    if (type === 13) {
+      try {
+        const next = sceneInfo(new Cursor(raw), visibility);
+        if (next && (!paper || compare(next, paper) >= 0)) paper = next;
+      } catch {
+        // A later readable record cannot establish whether a damaged write won.
+        uncertain = true;
+        out.warnings.add('The page background is hidden because its visibility could not be read.');
+      }
+    }
+    if (textOnly) {
+      if (type === 7) parts.push(block);
+      continue;
+    }
+    const b = new Cursor(raw);
+    if (type === 2) checkLayerVisibility(b, layerWrites);
     try {
-      if (type === 13) sceneInfo(b, out);
       if (type === 14) readNames(b, out.names);
       if ([3, 4, 5, 6, 8, 15].includes(type)) {
         const { parent, id, deleted } = imagePreamble(b);
@@ -284,6 +352,16 @@ export function prepareNative(data: Uint8Array): NativeFormat {
       out.warnings.add('Some native scene objects could not be read.');
     }
     parts.push(block);
+  }
+  if (paper) {
+    out.width = paper.width;
+    out.height = paper.height;
+  }
+  out.backgroundVisible = !uncertain && (visibility.get(2)?.visible ?? true);
+  out.documentVisible = !uncertain && (visibility.get(3)?.visible ?? true);
+  if (textOnly) {
+    out.input = parts.length > 1 ? join(parts) : new Uint8Array();
+    return out;
   }
   for (const [id, preamble] of removed) {
     const positions = items.get(id) ?? [];

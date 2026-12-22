@@ -19,6 +19,61 @@ import (
 	"rmcsv/internal/wire"
 )
 
+func TestMCPTemplateInputs(t *testing.T) {
+	const file = "book/templates/Paper.template"
+	set, err := newMCPPageSet(&manifest{Entries: []entry{
+		{Path: file, Hash: digest([]byte("original"))},
+		{Path: "book/templates/Retired.template", Hash: digest([]byte("unrelated"))},
+	}}, "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := wire.MCPSheet{ID: "one", Stable: true, Source: -1, Template: " Paper:l "}
+	key := make([]byte, 32)
+	before, files := set.inputs(key, page)
+	if len(files) != 1 || files[file].Hash != set.manifest.Entries[0].Hash {
+		t.Fatal("selected sheet must include only its custom template")
+	}
+	set.manifest.Entries[0].Hash = digest([]byte("revised"))
+	if after, _ := set.inputs(key, page); before == after {
+		t.Fatal("template edit did not invalidate the selected sheet preview")
+	}
+}
+
+func TestMCPSelectionInputVersions(t *testing.T) {
+	// Versions saved by the earlier full manifest walk must survive upgrade.
+	// The same template can qualify both by name and by page directory.
+	m := manifest{Epoch: 8}
+	for _, name := range []string{
+		"book.cache/Paper.template", "book.content", "book.epub", "book.local", "book.metadata", "book.pagedata", "book.pdf",
+		"book/ink/note.rm", "book/note/Paper.template", "book/note/captures/figure.png", "book/note2/neighbor.png",
+		"book/templates/Paper.template", "book/templates/Retired.template", "other/ink/note.rm",
+	} {
+		hash := digest([]byte(name))
+		m.Entries = append(m.Entries, entry{Path: name, Hash: hash, Size: 1, Chunks: []string{hash}})
+	}
+	set, err := newMCPPageSet(&m, "book")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for stable, want := range map[bool]string{
+		true:  "23ac0f66b47d32d8745a39fa55cd49eded7cd0c8a91071001286fc54e7c1d8b6",
+		false: "0f9fe64f944c88797c1a4bbf258b651a63bb018863e88cc09e6c1f59d3a3456b",
+	} {
+		page := wire.MCPSheet{ID: "note", Source: 3, Stable: stable, Template: "Paper:l"}
+		got, files := set.inputs(make([]byte, 32), page)
+		if got != want || len(files) != 8 {
+			t.Fatalf("stable %t returned version %s with %d inputs", stable, got, len(files))
+		}
+		for _, name := range []string{"book.content", "book.pagedata", "book.pdf", "book.epub", "book/ink/note.rm",
+			"book/note/Paper.template", "book/note/captures/figure.png", "book/templates/Paper.template"} {
+			if files[name].Hash != digest([]byte(name)) || files[name].Epoch != 8 {
+				t.Fatalf("wrong selected input for %s", name)
+			}
+		}
+	}
+}
+
 func TestMCPRefreshCatalog(t *testing.T) {
 	ctx := t.Context()
 	check := func(err error) {
@@ -207,5 +262,48 @@ func TestMCPRefreshCatalog(t *testing.T) {
 	check(refreshMCPCatalog(ctx, o, &selected, neverPreview))
 	if len(selected.Documents[0].Pages) != 0 {
 		t.Fatal("synthetic page followed a new native ID")
+	}
+	// A fresh selection of this explicit sheet remains authorized across
+	// malformed *inactive* legacy fields, but not a broken live sheet list.
+	d = selected.Documents[0]
+	d.PageCount = 1
+	d.Pages = []wire.MCPPage{{ID: "0", Number: 1, JPEG: original.Bytes()}}
+	selected.Documents[0] = d
+	check(refreshMCPCatalog(ctx, o, &selected, neverPreview))
+	write(pdf+".content", `{"cPages":{"pages":[{"id":"0","redir":0}]},"pages":{}}`)
+	check(Publish(ctx, o, state, source))
+	check(refreshMCPCatalog(ctx, o, &selected, neverPreview))
+	if len(selected.Documents[0].Pages) != 1 {
+		t.Fatal("ignored legacy fields invalidated an approved live selection")
+	}
+	write(pdf+".content", `{"cPages":{"pages":{}},"pages":["0"]}`)
+	check(Publish(ctx, o, state, source))
+	check(refreshMCPCatalog(ctx, o, &selected, neverPreview))
+	if selected.Base != base64.StdEncoding.EncodeToString(o.Checkpoint.Signature) || len(selected.Documents[0].Pages) != 0 {
+		t.Fatal("an unverifiable page list kept previous selected images online")
+	}
+
+	// The first sync may happen before a corrected desktop index exists.
+	// Retain the expected version through sealing and an OCR-only wake.
+	write(pdf+".content", `{"fileType":"pdf","cPages":{"pages":[{"id":"gone","deleted":"1"},{"id":"0","redir":0}]}}`)
+	check(Publish(ctx, o, state, source))
+	check(refreshMCPCatalog(ctx, o, &all, neverPreview))
+	doc := all.Documents[0]
+	if !doc.CorrectedInkOrder || doc.PageCount != 1 || !wire.ValidID(doc.OCRVersion) {
+		t.Fatal("unverified desktop page order")
+	}
+	key := bytes.Repeat([]byte{99}, 32)
+	connection := strings.Repeat("b", 64)
+	box, err := all.Seal(o.Vault, connection, key)
+	check(err)
+	reopened, err := wire.OpenMCPSnapshot(o.Vault, connection, key, box)
+	check(err)
+	if reopened.Documents[0].CorrectedInkOrder {
+		t.Fatal("transient order flag serialized")
+	}
+	reads.Store(0)
+	check(refreshMCPCatalog(ctx, o, reopened, neverPreview))
+	if reads.Load() != 1 || !reopened.Documents[0].CorrectedInkOrder || reopened.Documents[0].OCRVersion != doc.OCRVersion {
+		t.Fatal("order correction was lost or descriptors were fetched again")
 	}
 }

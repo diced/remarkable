@@ -151,7 +151,7 @@ func (b *nativeBackend) stageWebsite(ctx context.Context, o *vault.Owner, dir, i
 		}
 		return r, fmt.Errorf("%w: private import validation failed", library.ErrInvalidProposal)
 	}
-	refs, err := b.stageRefs(ctx, o, stage)
+	refs, err := b.stageRefs(ctx, o, stage, files)
 	if err != nil {
 		return r, err
 	}

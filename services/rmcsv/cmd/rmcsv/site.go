@@ -86,12 +86,64 @@ func newSiteHandler(api http.Handler, root, target string) (http.Handler, error)
 			http.NotFound(w, r)
 			return
 		}
+		h.Set("Content-Type", contentType)
 		if versionedAsset.MatchString(name) {
 			h.Set("Cache-Control", "public, max-age=31536000, immutable")
+			if serveCompressedAsset(w, r, root, name, info) {
+				return
+			}
 		}
-		h.Set("Content-Type", contentType)
 		http.ServeContent(w, r, name, info.ModTime(), f)
 	}), nil
+}
+
+// Vite writes a Brotli variant of larger fingerprinted scripts and styles.
+// Older builds, byte ranges and uncompressed clients use the original file.
+func serveCompressedAsset(w http.ResponseWriter, r *http.Request, root, name string, plain fs.FileInfo) bool {
+	if plain.Size() < 4096 || path.Ext(name) == ".woff2" {
+		return false
+	}
+	h := w.Header()
+	h.Add("Vary", "Accept-Encoding")
+	// Let ServeContent handle failed write preconditions on its own. A
+	// 412 must not inherit a compressed asset's length and encoding.
+	if r.Header.Get("Range") != "" || r.Header.Get("If-Match") != "" ||
+		r.Header.Get("If-Unmodified-Since") != "" || !acceptsBrotli(r.Header) {
+		return false
+	}
+	f, err := os.OpenInRoot(root, name+".br")
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.ModTime().Before(plain.ModTime()) ||
+		info.Size() <= 0 || info.Size() >= plain.Size() {
+		return false
+	}
+	h.Set("Content-Encoding", "br")
+	h.Set("Content-Length", strconv.FormatInt(info.Size(), 10))
+	http.ServeContent(w, r, name, info.ModTime(), f)
+	return true
+}
+
+// Select Brotli only when explicitly requested at full preference.
+func acceptsBrotli(h http.Header) bool {
+	for _, line := range h.Values("Accept-Encoding") {
+		for value := range strings.SplitSeq(line, ",") {
+			coding, weight, explicit := strings.Cut(value, ";")
+			if !strings.EqualFold(strings.TrimSpace(coding), "br") {
+				continue
+			}
+			if !explicit {
+				return true
+			}
+			key, q, _ := strings.Cut(weight, "=")
+			quality, err := strconv.ParseFloat(strings.TrimSpace(q), 64)
+			return strings.EqualFold(strings.TrimSpace(key), "q") && err == nil && quality == 1
+		}
+	}
+	return false
 }
 
 func readerAssetType(name string) string {

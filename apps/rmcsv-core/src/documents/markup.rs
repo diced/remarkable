@@ -1,7 +1,83 @@
 //! Standard PDF ink and text annotations. Keep the same geometry and
 //! per-document budget for the reader, raster exports and vector exports.
 use super::backend::Dict;
-use std::fmt::Write;
+use anyhow::{Context, Result, ensure};
+use std::{cell::OnceCell, collections::BTreeMap, ffi::CStr, fmt::Write};
+
+// Group names need not be unique. The catalog and annotations refer to
+// the same dictionaries for the lifetime of this open source document.
+pub(super) struct Reader<'a> {
+    budget: usize,
+    catalog: Option<Dict<'a>>,
+    layers: OnceCell<Option<BTreeMap<usize, bool>>>,
+}
+
+impl<'a> Reader<'a> {
+    pub fn new(catalog: Option<Dict<'a>>) -> Self {
+        Self {
+            budget: 32_768,
+            catalog,
+            layers: OnceCell::new(),
+        }
+    }
+
+    fn defaults(&self) -> Option<BTreeMap<usize, bool>> {
+        let properties = self.catalog.as_ref()?.dict(c"OCProperties")?;
+        let config = properties.dict(c"D")?;
+        if config.has(c"Intent") && config.name(c"Intent")? != b"View" {
+            return None;
+        }
+        let base = if config.has(c"BaseState") {
+            config.name(c"BaseState")?
+        } else {
+            b"ON"
+        };
+        let groups = |dict: &Dict<'a>, key: &CStr| -> Result<_> {
+            let entries = if dict.has(key) {
+                Some(dict.array(key).context("Invalid PDF layers")?)
+            } else {
+                None
+            };
+            let count = entries.as_ref().map_or(0, |a| a.len());
+            ensure!(count <= 32_768, "Too many PDF layers");
+            Ok((0..count).map(move |i| {
+                let group = entries
+                    .as_ref()
+                    .and_then(|a| a.dict(i))
+                    .context("Invalid layer")?;
+                ensure!(group.name(c"Type") == Some(b"OCG"), "Invalid PDF layer");
+                Ok(group.identity())
+            }))
+        };
+        super::pdf::layer_defaults(
+            base,
+            groups(&properties, c"OCGs").ok()?,
+            groups(&config, c"ON").ok()?,
+            groups(&config, c"OFF").ok()?,
+        )
+        .ok()
+    }
+
+    fn visible(&self, item: &Dict<'_>) -> Option<bool> {
+        if !item.has(c"OC") {
+            return Some(true);
+        }
+        let group = item.dict(c"OC")?;
+        // Membership expressions and usage-dependent rules require a
+        // viewing context. Never flatten uncertain ink into the preview.
+        if group.name(c"Type")? != b"OCG"
+            || group.has(c"Usage")
+            || (group.has(c"Intent") && group.name(c"Intent")? != b"View")
+        {
+            return None;
+        }
+        self.layers
+            .get_or_init(|| self.defaults())
+            .as_ref()?
+            .get(&group.identity())
+            .copied()
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Markup {
@@ -122,7 +198,7 @@ impl Markup {
         true
     }
 
-    pub fn read(dict: Dict<'_>, budget: &mut usize) -> Markup {
+    pub fn read(dict: Dict<'_>, reader: &mut Reader<'_>) -> Markup {
         let mut out = Markup::default();
         let Some(list) = dict.array(c"Annots") else {
             return out;
@@ -140,6 +216,15 @@ impl Markup {
             if flags & (2 | 32) != 0 || matches!(kind, b"Link" | b"Popup") {
                 continue;
             }
+            match reader.visible(&item) {
+                Some(true) => {}
+                Some(false) => continue,
+                None => {
+                    out.incomplete = true;
+                    continue;
+                }
+            }
+            let budget = &mut reader.budget;
 
             let alpha = item.number(c"CA").unwrap_or(1.);
             if !alpha.is_finite() {

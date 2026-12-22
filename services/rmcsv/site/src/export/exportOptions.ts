@@ -10,7 +10,11 @@ export type Options = {
   after: boolean;
   review: boolean;
 };
-export type Revision = { order: string; ids: string[] };
+export type Revision = {
+  order: string;
+  ids: string[];
+  draft?: { hash: string; options: Options; current: number };
+};
 export const initial: Options = {
   format: 'pdf',
   mode: 'current',
@@ -31,8 +35,12 @@ export const errorText = (err: unknown) =>
   err instanceof Error ? err.message : 'The document could not be opened.';
 export const displayPage = (value: number, count: number) => Math.max(1, Math.min(value, count || 1));
 
-export function fromURL(next: Revision, previous?: Revision) {
+export function fromURL(next: Revision, previous?: Revision, stable = true) {
   const search = new URLSearchParams(location.hash.split('?')[1]);
+  // A signed refresh can remount the picker before its history write. Only
+  // use the in-memory picks if the user hasn't navigated to a different URL.
+  if (previous?.draft?.hash === location.hash)
+    setParams(search, previous.draft.options, previous, previous.draft.current);
   const format = search.get('format') ?? '';
   const selection = search.get('pages') ?? '';
   const saved = search.get('mode');
@@ -52,7 +60,7 @@ export function fromURL(next: Revision, previous?: Revision) {
   };
   const oldOrder = search.get('order');
   if (oldOrder && oldOrder !== next.order && !['all', 'annotated'].includes(mode)) {
-    const old = previous?.order === oldOrder ? parsePages(selection, previous.ids.length) : null;
+    const old = stable && previous?.order === oldOrder ? parsePages(selection, previous.ids.length) : null;
     options.mode = 'range';
     if (previous && old && typeof old !== 'string') {
       const remapped = old.remap(previous.ids, next.ids);
@@ -66,10 +74,7 @@ export function fromURL(next: Revision, previous?: Revision) {
   return options;
 }
 
-export function updateURL(options: Options, revision: Revision, current: number, doc: string) {
-  const path = '#doc/' + doc + '/export';
-  if (location.hash.split('?')[0] !== path) return;
-  const params = new URLSearchParams(location.hash.split('?')[1]);
+function setParams(params: URLSearchParams, options: Options, revision: Revision, current: number) {
   params.set('page', String(current));
   params.set('format', options.format);
   params.set('mode', options.mode);
@@ -86,6 +91,28 @@ export function updateURL(options: Options, revision: Revision, current: number,
     if (options[key]) params.set(key, '1');
     else params.delete(key);
   }
+}
+
+export function scheduleURL(
+  options: Options,
+  revision: Revision,
+  current: number,
+  doc: string,
+  remember: (revision: Revision) => void,
+) {
+  const hash = location.hash;
+  remember({ ...revision, draft: { hash, options, current } });
+  const timer = window.setTimeout(() => {
+    if (location.hash === hash) updateURL(options, revision, current, doc);
+  }, 100);
+  return () => window.clearTimeout(timer);
+}
+
+export function updateURL(options: Options, revision: Revision, current: number, doc: string) {
+  const path = '#doc/' + doc + '/export';
+  if (location.hash.split('?')[0] !== path) return;
+  const params = new URLSearchParams(location.hash.split('?')[1]);
+  setParams(params, options, revision, current);
   const hash = path + '?' + params.toString().replaceAll('%2C', ',');
   if (location.hash === hash) return;
   try {

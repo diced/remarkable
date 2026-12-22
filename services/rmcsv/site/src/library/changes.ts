@@ -56,19 +56,25 @@ async function seal(
   id: string,
   context: string,
   header: Uint8Array<ArrayBuffer>,
+  signal: AbortSignal,
   file?: Blob,
 ) {
   const salt = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const key = await keyFor(access, context, salt, 'encrypt');
+  signal.throwIfAborted();
   const prefix = new Uint8Array(4 + header.length);
   new DataView(prefix.buffer).setUint32(0, header.length);
   prefix.set(header, 4);
   // Combine the selected file with its header before reading it into memory.
   let plain = prefix;
   try {
-    if (file) plain = new Uint8Array(await new Blob([prefix, file]).arrayBuffer());
+    if (file) {
+      plain = new Uint8Array(await new Blob([prefix, file]).arrayBuffer());
+      signal.throwIfAborted();
+    }
     const box = await crypto.subtle.encrypt(cryptParameters(access, id, context, iv), key, plain);
+    signal.throwIfAborted();
     return new Blob([salt, iv, box], { type: 'application/octet-stream' });
   } finally {
     plain.fill(0);
@@ -349,8 +355,8 @@ export async function sendChange(
   if (header.length > maxHeader) throw Error('The change details are too long.');
   const id = hex(crypto.getRandomValues(new Uint8Array(32)));
   const [body, encryptedPreview] = await Promise.all([
-    seal(access, id, label, header, file),
-    seal(access, id, label + '-preview', header),
+    seal(access, id, label, header, signal, file),
+    seal(access, id, label + '-preview', header, signal),
   ]);
   const preview = base64(new Uint8Array(await encryptedPreview.arrayBuffer()));
   const put = () =>

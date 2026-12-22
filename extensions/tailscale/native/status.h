@@ -41,7 +41,7 @@ private:
     void schedule();
     QNetworkAccessManager network;
     QNetworkReply *pending = nullptr;
-    QTimer poll;
+    QTimer poll, deadline;
     const QString socket;
     QVariantMap snapshot;
     QString message;

@@ -3,6 +3,7 @@ import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 
+import { destinationFolders, destinationPage } from './destinationFolders';
 import type { LibraryChange, LibraryDocument } from './types';
 
 export type Edit =
@@ -15,26 +16,6 @@ const title = {
   restore: 'Restore from Trash',
   trash: 'Move to Trash',
 };
-function destinationFolders(docs: ReadonlyMap<string, LibraryDocument>, excluded?: string) {
-  function validFolder(folder: LibraryDocument) {
-    if (folder.kind !== 'folder' || folder.trash) return false;
-    if (!excluded) return true;
-    let current: LibraryDocument | undefined = folder;
-    const seen = new Set<string>();
-    while (current) {
-      if (current.id === excluded || seen.has(current.id)) return false;
-      seen.add(current.id);
-      current = docs.get(current.parent);
-    }
-    return true;
-  }
-  const folders = Array.from(docs.values())
-    .filter(validFolder)
-    .map((d) => ({ id: d.id, path: [d.folder, d.title].filter(Boolean).join(' / ') }))
-    .sort((a, b) => a.path.localeCompare(b.path));
-  return [{ id: '', path: 'Library' }, ...folders];
-}
-
 export function ChangeDialog({
   edit,
   docs,
@@ -59,6 +40,7 @@ export function ChangeDialog({
     entry && docs.get(entry.parent)?.trash === false ? entry.parent : '',
   );
   const [search, setSearch] = useState('');
+  const [page, setPage] = useState<number | null>(null);
   const moving = edit.action === 'move' || edit.action === 'restore';
   const named = edit.action === 'folder' || edit.action === 'rename';
   useLayoutEffect(() => {
@@ -72,14 +54,18 @@ export function ChangeDialog({
   }, []);
   const excluded = entry?.kind === 'folder' ? entry.id : undefined;
   const folders = useMemo(() => (moving ? destinationFolders(docs, excluded) : []), [docs, excluded, moving]);
-  const query = search.trim().normalize().toLocaleLowerCase();
-  const words = query.split(/\s+/);
-  const choices = query
-    ? folders.filter(({ path }) => {
-        const label = path.normalize().toLocaleLowerCase();
-        return words.every((word) => label.includes(word));
-      })
-    : folders;
+  const {
+    choices,
+    total,
+    current: currentPage,
+    last,
+    start,
+    missing,
+    visible,
+  } = useMemo(
+    () => destinationPage(folders, search, destination, page),
+    [folders, search, destination, page],
+  );
   // A sync can move or rename the item while its dialog is open.
   const current = entry && docs.get(entry.id);
   const changed =
@@ -91,7 +77,7 @@ export function ChangeDialog({
         current.trash !== edit.doc.trash ||
         current.inheritedTrash !== edit.doc.inheritedTrash ||
         current.kind !== edit.doc.kind;
-  const missingDestination = moving && !choices.some((folder) => folder.id === destination);
+  const missingDestination = moving && !visible;
   const blocked =
     busy ||
     changed ||
@@ -149,12 +135,16 @@ export function ChangeDialog({
                 id='folder-search'
                 type='search'
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  setPage(null);
+                }}
               />
             </label>
             <label className='grid gap-2'>
               Destination
               <select
+                key={currentPage}
                 className='w-full min-w-0 rounded-md border border-input bg-card p-2'
                 value={destination}
                 size={Math.min(6, Math.max(2, choices.length + Number(missingDestination)))}
@@ -172,11 +162,36 @@ export function ChangeDialog({
                 ))}
               </select>
             </label>
+            {last > 0 && (
+              <div className='flex flex-wrap items-center gap-2'>
+                <span className='mr-auto text-sm' aria-live='polite'>
+                  {start + 1} to {start + choices.length} of {total}
+                </span>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={!currentPage}
+                  onClick={() => setPage(currentPage - 1)}
+                >
+                  Previous
+                </Button>
+                <Button
+                  type='button'
+                  size='sm'
+                  variant='outline'
+                  disabled={currentPage === last}
+                  onClick={() => setPage(currentPage + 1)}
+                >
+                  Next
+                </Button>
+              </div>
+            )}
           </>
         )}
         {changed ? (
           <output>This item changed during sync. Close this dialog and try again.</output>
-        ) : missingDestination && !query ? (
+        ) : moving && missing && !search.trim() ? (
           <output>That folder is no longer available. Choose another destination.</output>
         ) : notice ? (
           <output>{notice}</output>

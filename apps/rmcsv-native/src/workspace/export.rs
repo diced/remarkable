@@ -219,14 +219,20 @@ impl Workspace {
         {
             return;
         }
-        let Some(find) = self.reader.as_ref().and_then(|r| r.find.as_ref()) else {
+        let Some(reader) = &self.reader else { return };
+        let Some(find) = &reader.find else {
             return;
         };
         if find.busy() {
             return;
         }
         let warning = find.coverage_warning().map(str::to_owned);
-        let selected = Selection::from_pages(find.matching_pages());
+        let Some(selected) = Selection::from_matches(find.matching_pages(), reader.doc.pages.len())
+        else {
+            self.error = Some("The document changed. Search again before exporting.".into());
+            cx.notify();
+            return;
+        };
         if selected.len() == 0 {
             return;
         }

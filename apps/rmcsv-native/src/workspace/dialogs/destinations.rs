@@ -29,10 +29,11 @@ impl EditRequest {
                 self.op == Operation::Move && self.targets.iter().all(|d| d.parent == *parent)
             });
         let moving_folders = self.targets.iter().any(|d| d.kind == "folder");
+        let mut blocked = moving_folders.then(|| library.selected_branches());
         self.eligible = (0..library.index.folders.len())
             .filter(|&row| {
                 let (id, _) = destination(&library.index, row);
-                Some(id) != common && (!moving_folders || !library.selected_ancestor(id))
+                Some(id) != common && blocked.as_mut().is_none_or(|check| !check(id))
             })
             .collect();
         self.searchable |= self.eligible.len() > VISIBLE_FOLDERS;

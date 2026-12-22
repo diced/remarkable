@@ -40,6 +40,29 @@ export function arrange(pages: Page[], keys: Set<number>, start: number) {
   return [...rest.slice(0, at), ...moved, ...rest.slice(at)];
 }
 
+type RangeGesture = { pages: Page[]; base: Set<number>; start: number; add: boolean; result: Set<number> };
+
+// A Shift range can shrink or change direction. Its starting index and original
+// picks belong to one page order, even when an edit preserves the selected keys.
+export function pickRange(
+  pages: Page[],
+  picked: Set<number>,
+  index: number,
+  from: number,
+  previous: RangeGesture | null,
+): RangeGesture {
+  const { start, base, add } =
+    previous?.pages === pages && previous.result === picked
+      ? previous
+      : { start: from >= 0 ? from : index, base: picked, add: !picked.has(pages[index].key) };
+  const result = new Set(base);
+  for (let i = Math.min(start, index); i <= Math.max(start, index); i++) {
+    if (add) result.add(pages[i].key);
+    else result.delete(pages[i].key);
+  }
+  return { pages, start, base, add, result };
+}
+
 type Snapshot = { pages: Page[]; selection: Selection };
 type Draft = Snapshot & { undo: Snapshot[]; redo: Snapshot[] };
 type Edit =

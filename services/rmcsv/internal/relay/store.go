@@ -16,6 +16,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"rmcsv/internal/wire"
 )
@@ -45,6 +46,11 @@ type objectShard struct {
 	dir string
 }
 
+type verifiedRevision struct {
+	record []byte
+	head   wire.Head
+}
+
 type Store struct {
 	dir       string
 	lock      *os.File
@@ -54,12 +60,13 @@ type Store struct {
 	stripes      [32]sync.Mutex
 	shards       [256]objectShard
 	heads        sync.Map // vault ID -> latest signed head
+	verified     [256]atomic.Pointer[verifiedRevision]
 	feeds        sync.Map // vault ID -> *desktopFeed, guarded by the vault stripe
 	observers    chan struct{}
 	ink          sync.Map // vault ID -> *inkStore
-	sizes        sync.Map // immutable directory path -> memoized measurement
+	sizes        sync.Map // directory path -> *sizeScan in progress, then totals
 	uploads      chan struct{}
-	batchBuffers chan *bytes.Buffer
+	batchBuffers chan []byte
 	live         liveViewers
 	ice          []byte
 	proposalWake sync.Map // vault ID -> channel for the single waiting tablet, protected by stripe
@@ -91,7 +98,7 @@ func Open(dir, token string) (*Store, error) {
 	}
 	st := &Store{
 		dir: dir, lock: lock, provision: sha256.Sum256([]byte(token)),
-		uploads: make(chan struct{}, 8), batchBuffers: make(chan *bytes.Buffer, 2),
+		uploads: make(chan struct{}, 8), batchBuffers: make(chan []byte, 2),
 		observers: make(chan struct{}, 256),
 	}
 	if err = st.initialize(); err != nil {
@@ -370,23 +377,42 @@ func (s *Store) putObject(id, hash string, src io.Reader) error {
 }
 
 func (s *Store) revisions(id string) string { return filepath.Join(s.vaultDir(id), "revisions") }
+
+// The signature is the only mutable field shared by copies of a signed head.
+func cloneHead(h wire.Head) wire.Head {
+	h.Signature = bytes.Clone(h.Signature)
+	return h
+}
+
 func (s *Store) revision(id string, n uint64) (wire.Head, error) {
-	var h wire.Head
 	b, err := readSmall(filepath.Join(s.revisions(id), strconv.FormatUint(n, 10)), maxHead)
 	if err != nil {
-		return h, err
+		return wire.Head{}, err
 	}
-	if err = json.Unmarshal(b, &h); err != nil || h.Sequence != n || h.Vault != id || h.Verify() != nil {
-		return h, errDamaged
+	// Readers often retry the same signed range. Always reread the file so
+	// missing or damaged history remains visible. Only reuse verification
+	// for the same vault, sequence and exact bytes, even on slot collisions.
+	slot := &s.verified[byte(n)^sha256.Sum256([]byte(id))[0]]
+	v := slot.Load()
+	if v == nil || v.head.Sequence != n || v.head.Vault != id || !bytes.Equal(v.record, b) {
+		v = &verifiedRevision{record: b}
+		if err = json.Unmarshal(b, &v.head); err != nil || v.head.Sequence != n || v.head.Vault != id || v.head.Verify() != nil {
+			return v.head, errDamaged
+		}
+		// Canonical heads fit in 512 bytes. Keep the cache small even if a
+		// valid on-disk record includes extra whitespace.
+		if len(b) <= 512 {
+			slot.Store(v)
+		}
 	}
-	return h, nil
+	return cloneHead(v.head), nil
 }
 
 // The atomic installation of revisions/N is the only commit point. There is no
 // second mutable HEAD file that could lag the revision after power loss.
 func (s *Store) latestLocked(id string) (wire.Head, error) {
 	if value, ok := s.heads.Load(id); ok {
-		return value.(wire.Head), nil
+		return cloneHead(value.(wire.Head)), nil
 	}
 	dir, err := os.Open(s.revisions(id))
 	if err != nil {
@@ -424,7 +450,7 @@ func (s *Store) latestLocked(id string) (wire.Head, error) {
 	}
 	h, err := s.revision(id, max)
 	if err == nil {
-		s.heads.Store(id, h)
+		s.heads.Store(id, cloneHead(h))
 	}
 	return h, err
 }
@@ -474,14 +500,26 @@ func (s *Store) commit(id string, h wire.Head) error {
 	if err != nil {
 		return err
 	}
-	path := filepath.Join(s.revisions(id), strconv.FormatUint(h.Sequence, 10))
+	dir := s.revisions(id)
+	path := filepath.Join(dir, strconv.FormatUint(h.Sequence, 10))
+	// The stripe serializes revision appends. Only a measurement completed
+	// before this write can safely be advanced without rescanning history.
+	before, _ := s.sizes.Load(dir)
 	err = putAtomic(path, s.staging(), func(f *os.File) error { _, err := f.Write(b); return err })
-	s.sizes.Delete(s.revisions(id))
 	if err != nil {
+		// The rename may have succeeded before a directory sync failed.
+		s.sizes.Delete(dir)
 		s.heads.Delete(id)
 		return err
 	}
-	s.heads.Store(id, h)
+	if sum, ready := before.(totals); ready && uint64(sum.Count) == last.Sequence {
+		sum.Count++
+		sum.Bytes += int64(len(b))
+		s.sizes.Store(dir, sum)
+	} else {
+		s.sizes.Delete(dir)
+	}
+	s.heads.Store(id, cloneHead(h))
 	s.changedLocked(id, "revision")
 	return nil
 }

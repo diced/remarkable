@@ -112,14 +112,13 @@ impl Workspace {
             base = base
                 .child(img(f.clone()).size_full().object_fit(ObjectFit::Contain))
                 .children(detail);
-            if (n >= pixel_width && n <= max_width.min(pixel_width * 3 / 2))
-                || (self
-                    .reader
-                    .as_ref()
-                    .is_some_and(|r| r.preview_settle.is_some())
-                    && self.picker.is_none()
-                    && !self.editing)
-            {
+            let settling = self
+                .reader
+                .as_ref()
+                .is_some_and(|r| r.preview_settle.is_some())
+                && self.picker.is_none()
+                && !self.editing;
+            if !cache.needs_upgrade(key, n, max_width, settling) {
                 return base;
             }
         }

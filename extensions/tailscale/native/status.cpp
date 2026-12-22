@@ -8,6 +8,7 @@
 
 namespace {
 constexpr qsizetype maxStatus = 4 * 1024 * 1024;
+constexpr int requestTimeoutMs = 4500;
 
 QString address(const QJsonArray &ips) {
     for (const auto &ip : ips) {
@@ -76,6 +77,12 @@ TailnetStatus::TailnetStatus(QString path, QObject *parent)
     network.setProxy(QNetworkProxy::NoProxy);
     poll.setSingleShot(true);
     connect(&poll, &QTimer::timeout, this, &TailnetStatus::refresh);
+    // Qt's transfer timeout resets on progress. Bound the whole request
+    // as well, including a PATCH whose response never finishes.
+    deadline.setSingleShot(true);
+    connect(&deadline, &QTimer::timeout, this, [this] {
+        if (pending) pending->abort();
+    });
 }
 
 TailnetStatus::~TailnetStatus() {
@@ -106,6 +113,7 @@ void TailnetStatus::setChangePhase(ChangePhase phase) {
 void TailnetStatus::cancelRead() {
     poll.stop();
     if (!pending || changePhase == ChangePhase::Writing) return;
+    deadline.stop();
     disconnect(pending, nullptr, this, nullptr);
     pending->abort();
     pending->deleteLater();
@@ -129,6 +137,16 @@ void TailnetStatus::setDetails(bool on) {
     if (expanded == on) return;
     expanded = on;
     cancelRead();
+    if (!on) {
+        setMessage({});
+        if (snapshot.value("detailed").toBool()) {
+            auto summary = snapshot;
+            summary.remove("online");
+            summary.remove("offline");
+            summary["detailed"] = false;
+            setStatus(std::move(summary));
+        }
+    }
     refresh();
     emit detailsChanged();
 }
@@ -164,7 +182,7 @@ void TailnetStatus::request(bool write, bool on) {
 #endif
     req.setAttribute(socketPath, socket);
     req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    req.setTransferTimeout(4500);
+    req.setTransferTimeout(requestTimeoutMs);
     if (write) {
         req.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
         const QJsonObject prefs{{"WantRunningSet", true}, {"WantRunning", on}};
@@ -173,6 +191,7 @@ void TailnetStatus::request(bool write, bool on) {
         pending = network.get(req);
     }
     auto *reply = pending;
+    deadline.start(requestTimeoutMs);
     // Leave room for one excess byte so an oversized status cannot stall at the limit.
     reply->setReadBufferSize(write ? 64 * 1024 : maxStatus + 1);
     connect(reply, &QIODevice::readyRead, this, [reply, write] {
@@ -180,13 +199,18 @@ void TailnetStatus::request(bool write, bool on) {
         else if (reply->bytesAvailable() > maxStatus) reply->abort();
     });
     connect(reply, &QNetworkReply::finished, this, [this, reply, write, detailed] {
+        deadline.stop();
         const int code = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool ok = reply->error() == QNetworkReply::NoError && code == 200;
         pending = nullptr;
         reply->deleteLater();
         if (write) {
             setChangePhase(ok && watching ? ChangePhase::Confirming : ChangePhase::Idle);
-            if (!ok && watching) setMessage(code == 401 || code == 403 ? tr("Tailscale denied this change.") : tr("Couldn’t change the connection."));
+            if (!ok && watching && expanded) {
+                // A timeout can follow a successful change. Refresh to learn the actual state.
+                setMessage(code == 401 || code == 403 ? tr("Tailscale denied this change.")
+                                                       : tr("Couldn’t confirm the connection change."));
+            }
             refresh();
             return;
         }

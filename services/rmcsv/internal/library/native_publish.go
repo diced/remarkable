@@ -116,6 +116,9 @@ func PublishNative(ctx context.Context, o *vault.Owner, state string, graph map[
 	}
 	// Stage the native CAS journal after every input has validated but before
 	// the first signed write. Invalid tablet requests cannot strand a journal.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if beforeCommit != nil {
 		if err = beforeCommit(); err != nil {
 			return err
@@ -206,7 +209,48 @@ func nativeDocumentOf(name string) string {
 func nativePurges(ctx context.Context, o *vault.Owner, previous *manifest, graph map[string]NativeObject) (map[string]bool, error) {
 	purged := map[string]bool{}
 	ancestry := map[string]nativeMetadata{}
+	check := func(e entry, chunks map[string][]byte) error {
+		id := strings.TrimSuffix(e.Path, ".metadata")
+		cursor := id
+		for depth := 0; ; depth++ {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
+			if cursor == "" || !nativeID.MatchString(cursor) || depth >= 128 {
+				return errors.New("native root omits an active document or folder")
+			}
+			meta, known := ancestry[cursor]
+			if !known {
+				src, ok := previous.find(cursor + ".metadata")
+				if !ok || src.Dir {
+					return errors.New("missing signed native parent")
+				}
+				var err error
+				var raw []byte
+				meta, raw, err = readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), *src, chunks)
+				clear(raw)
+				if err != nil {
+					return err
+				}
+				ancestry[cursor] = meta
+			}
+			if cursor != id && meta.Type != "CollectionType" {
+				return errors.New("invalid signed folder hierarchy")
+			}
+			if meta.Deleted || meta.Parent == "trash" {
+				purged[id] = true
+				return nil
+			}
+			cursor = meta.Parent
+		}
+	}
+	// Emptying Trash may omit many documents at once. Batch only exact
+	// omissions; read retained ancestors on demand from the same signed root.
+	var batch *entryBatch
 	for _, e := range previous.Entries {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		id, ok := strings.CutSuffix(e.Path, ".metadata")
 		if e.Dir || !ok || !nativeID.MatchString(id) {
 			continue
@@ -214,43 +258,74 @@ func nativePurges(ctx context.Context, o *vault.Owner, previous *manifest, graph
 		if _, exists := graph[e.Path]; exists {
 			continue
 		}
-		cursor := id
-		for depth := 0; ; depth++ {
-			if cursor == "" || !nativeID.MatchString(cursor) || depth >= 128 {
-				return nil, errors.New("native root omits an active document or folder")
-			}
-			meta, known := ancestry[cursor]
-			if !known {
-				src, ok := previous.find(cursor + ".metadata")
-				if !ok || src.Dir {
-					return nil, errors.New("missing signed native parent")
-				}
-				var err error
-				var raw []byte
-				meta, raw, err = readMetadata(ctx, &o.Access, epochKey(&o.Access, previous.Epoch), *src, nil)
-				clear(raw)
-				if err != nil {
-					return nil, err
-				}
-				ancestry[cursor] = meta
-			}
-			if cursor != id && meta.Type != "CollectionType" {
-				return nil, errors.New("invalid signed folder hierarchy")
-			}
-			if meta.Deleted || meta.Parent == "trash" {
-				purged[id] = true
-				break
-			}
-			cursor = meta.Parent
+		if batch == nil {
+			batch = newEntryBatch(&o.Access, check)
+		}
+		if err := batch.add(ctx, e); err != nil {
+			return nil, err
+		}
+	}
+	if batch != nil {
+		if err := batch.flush(ctx); err != nil {
+			return nil, err
 		}
 	}
 	return purged, nil
 }
 
 func reencryptNative(ctx context.Context, o *vault.Owner, ref NativeObject) (NativeObject, error) {
+	if err := ctx.Err(); err != nil {
+		return NativeObject{}, err
+	}
+	// A descriptor or small scene already fits in one authenticated read.
+	// Avoid a second 1 MiB buffer and pipe for every file during rotation.
+	if ref.Size <= chunkSize {
+		e, err := ref.file(&o.Access)
+		if err != nil {
+			return NativeObject{}, err
+		}
+		plain, err := readDescriptor(ctx, &o.Access, epochKey(&o.Access, ref.Epoch), e, nil)
+		if err != nil {
+			return NativeObject{}, err
+		}
+		defer clear(plain)
+		next := NativeObject{Hash: ref.Hash, Size: ref.Size, Epoch: o.Epoch}
+		if len(plain) != 0 {
+			id, err := putVerified(ctx, o, "chunk", plain)
+			if err != nil {
+				return NativeObject{}, err
+			}
+			next.Chunks = []string{id}
+		}
+		if err := ctx.Err(); err != nil {
+			return NativeObject{}, err
+		}
+		return next, nil
+	}
 	r, w := io.Pipe()
-	go func() { w.CloseWithError(FetchNativeObject(ctx, o, ref, w)) }()
+	readCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() {
+		err := FetchNativeObject(readCtx, o, ref, w)
+		w.CloseWithError(err)
+		done <- err
+	}()
 	result, err := StoreNativeObject(ctx, o, r)
+	// A failed upload can leave the producer blocked on its next GET or
+	// pipe write. Stop both before returning control of the owner.
+	cancel()
 	r.CloseWithError(err)
-	return result, err
+	readErr := <-done
+	if err != nil {
+		return NativeObject{}, err
+	}
+	// StoreNativeObject treats EOF and unexpected EOF as a normal last
+	// chunk. An interrupted GET can report either before the file is whole.
+	if readErr != nil {
+		return NativeObject{}, readErr
+	}
+	if err := ctx.Err(); err != nil {
+		return NativeObject{}, err
+	}
+	return result, nil
 }

@@ -32,6 +32,37 @@ static void writeFile(const QString &path, const QByteArray &contents) {
     CHECK(file.write(contents) == contents.size());
 }
 
+static void legacyDuplicates(const QString &firstId) {
+    QTemporaryDir dir;
+    CHECK(dir.isValid());
+    const auto path = dir.filePath("slots.json");
+    const auto legacy = dir.filePath("presets.json");
+    const QVariantList pens{pen(11, -5588020), pen(11), pen(14), pen(11)};
+    const auto bytes = QJsonDocument(QJsonObject{{"version", 1}, {"tools", QJsonArray::fromVariantList(pens)}})
+                           .toJson(QJsonDocument::Compact);
+    writeFile(legacy, bytes);
+    PresetStore first(path), other(path);
+    const auto entries = first.entries();
+    CHECK(entries.size() == 4 && other.entries() == entries && !QFile::exists(path));
+    const auto id = [&](int i) { return entries.at(i).toMap().value("id").toString(); };
+    CHECK(id(0) == firstId && id(0) != id(1) && id(0) != id(3) && id(1) != id(3));
+    CHECK(first.setVisibleCount(1) && !other.update(id(1), {{"tool", 15}}));
+    CHECK(other.entries() == entries.mid(0, 1));
+    CHECK(other.setVisibleCount(4) && other.entries() == entries);
+    CHECK(first.update(id(1), {{"thickness", 3.0}}));
+    PresetStore saved(path);
+    CHECK(saved.entries() == first.entries() && readFile(legacy) == bytes);
+    CHECK(saved.entries()[1].toMap()["thickness"] == 3.0 && saved.entries()[1].toMap()["id"] == id(1));
+    CHECK(saved.entries()[0] == entries[0] && saved.entries().mid(2) == entries.mid(2));
+
+    // A v2 file already has authoritative IDs. Never repair or overwrite a collision.
+    const auto invalid = QJsonDocument(QJsonObject{{"version", 2}, {"tools", QJsonArray::fromVariantList(
+        QVariantList{entries[0], entries[0]})}}).toJson(QJsonDocument::Compact);
+    writeFile(path, invalid);
+    PresetStore damaged(path);
+    CHECK(damaged.entries().isEmpty() && !damaged.setVisibleCount(2) && readFile(path) == invalid);
+}
+
 static QObject *makeView(QQmlEngine &engine, const QString &ui) {
     QQmlComponent view(&engine);
     view.setData(R"QML(import QtQml
@@ -71,6 +102,7 @@ int main(int argc, char **argv) {
     const QString a = first.value("id").toString();
     const QString b = store.entries()[1].toMap().value("id").toString();
     CHECK(!a.isEmpty() && !b.isEmpty() && a != b && first.value("colorCode").toLongLong() == 0xffaabbcc);
+    legacyDuplicates(a);
     const QString c = store.add(first);
     CHECK(!c.isEmpty() && c != a && c != b && store.entries().size() == 3);
     CHECK(readFile(oldPath) == original);

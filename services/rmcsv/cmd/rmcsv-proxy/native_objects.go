@@ -41,6 +41,7 @@ type nativeBackend struct {
 	rootRetryAt        time.Time // guarded by roots
 	uploads            chan struct{}
 	shareWake          chan struct{}
+	inkWake            chan struct{}
 	indexes            nativeIndexCache
 }
 
@@ -319,6 +320,31 @@ func (b *nativeBackend) stage(size int64, fill func(io.Writer) (int64, error)) (
 	return nativesync.Blob{File: io.NewSectionReader(src, 0, n), CRC: nativesync.CRCText(crc.Sum32()), Close: release}, nil
 }
 
+// A local file or a buffered request body can keep returning data after
+// the transfer is canceled. Stop between blocks, before staging the rest.
+type stagingReader struct {
+	ctx context.Context
+	src io.Reader
+}
+
+func (r stagingReader) Read(p []byte) (int, error) {
+	if err := r.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return r.src.Read(p)
+}
+
+func copyStaged(ctx context.Context, dst io.Writer, src io.Reader, size int64) (int64, error) {
+	// Include one byte past the expected end to detect growth.
+	buf := make([]byte, min(32<<10, size+1))
+	defer clear(buf)
+	n, err := io.CopyBuffer(dst, io.LimitReader(stagingReader{ctx, src}, size+1), buf)
+	if err == nil {
+		err = ctx.Err()
+	}
+	return n, err
+}
+
 func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, size int64, claimed string) (string, error) {
 	if !wire.ValidID(id) {
 		return "", nativesync.ErrInvalid
@@ -339,7 +365,7 @@ func (b *nativeBackend) Put(ctx context.Context, id string, src io.Reader, size 
 	}
 	sum := sha256.New()
 	blob, err := b.stage(size, func(dst io.Writer) (int64, error) {
-		return io.Copy(io.MultiWriter(dst, sum), io.LimitReader(src, limit+1))
+		return copyStaged(ctx, io.MultiWriter(dst, sum), src, limit)
 	})
 	if err != nil {
 		return "", err

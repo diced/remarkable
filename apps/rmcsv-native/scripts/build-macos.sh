@@ -33,7 +33,7 @@ app="$stage/rmcsv.app"
 bundle="$app/Contents"
 mkdir -p "$bundle/MacOS" "$bundle/Resources"
 cp assets/Info.plist "$bundle/Info.plist"
-if xcrun --find ictool >/dev/null 2>&1; then
+if [ -f ../rmcsv-ios/AppIcon.icon/icon.json ] && xcrun --find ictool >/dev/null 2>&1; then
     # Reuse the layered iOS artwork. Scope only the staged copy to macOS.
     icon="$stage/AppIcon.icon"
     cp -R ../rmcsv-ios/AppIcon.icon "$icon"
@@ -45,7 +45,7 @@ if xcrun --find ictool >/dev/null 2>&1; then
         --output-partial-info-plist "$stage/icon.plist" --output-format human-readable-text
     /usr/libexec/PlistBuddy -c "Merge '$stage/icon.plist'" "$bundle/Info.plist"
 else
-    echo "Building a static icon. Install Xcode 26 or newer for adaptive icons." >&2
+    echo "Building a static icon from assets/Icon.svg." >&2
     cargo build --release --locked --example icon
     mkdir "$stage/Icon.iconset"
     target/release/examples/icon "$stage/Icon.iconset"

@@ -311,7 +311,10 @@ impl<'a> Pass<'a> {
         if !bytes.starts_with(b"reMarkable .lines file, version=6") {
             return self.legacy(&NativePage::read(bytes)?);
         }
-        let blocks = capture::decode(bytes)?;
+        let (blocks, uncertain) = capture::decode_scene(bytes)?;
+        if uncertain {
+            self.warn("The page background is hidden because its visibility could not be read.");
+        }
         let scene = blocks.resolve()?;
         self.geo.template_visible = scene.background_visible.unwrap_or(true);
         self.geo.pdf_visible = scene.root_document_visible.unwrap_or(true);

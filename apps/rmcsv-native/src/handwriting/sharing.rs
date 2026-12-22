@@ -32,7 +32,7 @@ fn valid_line(line: &Line) -> bool {
         })
 }
 
-fn decode(bytes: &[u8], source: [u8; 32]) -> Result<Arc<Record>> {
+fn decode(bytes: &[u8], source: [u8; 32]) -> Result<Record> {
     let (pages, remaining) = postcard::take_from_bytes::<Vec<Page>>(bytes)?;
     ensure!(
         remaining.is_empty() && !pages.is_empty() && pages.len() <= 65535,
@@ -56,7 +56,31 @@ fn decode(bytes: &[u8], source: [u8; 32]) -> Result<Arc<Record>> {
     book.complete = true;
     book.build();
     ensure!(book.bytes() <= BUDGET, "Handwriting too large.");
-    Ok(Arc::new(book))
+    Ok(book)
+}
+
+#[test]
+fn imported_lines_follow_the_verified_sheet_even_when_old_numbers_fit() {
+    let page = |page: usize, key, text: &str| Page {
+        page,
+        key,
+        lines: Arc::from([Line {
+            text: text.into(),
+            bounds: [0.1, 0.2, 0.3, 0.1],
+            y: 0.2,
+            words: vec![],
+            alternatives: vec![],
+        }]),
+    };
+    // Old first sheet deleted, new second sheet blank. A page-count check
+    // alone would still accept both old numbers.
+    let pages = vec![page(0, [1; 32], "Removed"), page(1, [2; 32], "Live")];
+    let imported = decode(&postcard::to_allocvec(&pages).unwrap(), [3; 32]).unwrap();
+    let prior = super::index::PriorPages::new(Some(&imported));
+    let visible = prior.get(0, [2; 32]).unwrap();
+    assert_eq!(visible.page, 0);
+    assert_eq!(visible.lines[0].text, "Live");
+    assert!(prior.get(1, [4; 32]).is_none());
 }
 
 impl Catalog {
@@ -112,9 +136,10 @@ impl Exchange {
 
     pub fn available(&self, client: &Client, target: &Target, source: &[u8; 32]) -> bool {
         self.remote.as_ref().is_some_and(|remote| {
-            client
-                .ink_slot(&target.id, source)
-                .is_ok_and(|slot| remote.inventory.contains(&slot))
+            remote
+                .inventory
+                .lookup(client, &target.id, source)
+                .is_some()
         })
     }
 
@@ -123,12 +148,9 @@ impl Exchange {
         client: &Client,
         target: &Target,
         source: [u8; 32],
-    ) -> Option<Arc<Record>> {
+    ) -> Option<Record> {
         let remote = self.remote.as_ref()?;
-        let slot = client.ink_slot(&target.id, &source).ok()?;
-        if !remote.inventory.contains(&slot) {
-            return None;
-        }
+        let slot = remote.inventory.lookup(client, &target.id, &source)?;
         let download = async {
             let bytes = client.download_ink(&slot).await?;
             spawn_blocking(move || decode(&bytes, source)).await?
@@ -139,10 +161,7 @@ impl Exchange {
             result = timeout(Duration::from_secs(15), download) => result,
         };
         match result {
-            Ok(Ok(record)) => {
-                self.transferred += 1;
-                Some(record)
-            }
+            Ok(Ok(record)) => Some(record),
             error => {
                 self.failed = true;
                 // A slow connection must not hold up every uncached book.
@@ -159,7 +178,7 @@ impl Exchange {
         if !book.complete || book.skipped || book.pages.is_empty() || self.failed {
             return;
         }
-        let Ok(slot) = client.ink_slot(&target.id, &book.source) else {
+        let Ok(slot) = client.ink_slot_for_order(&target.id, &book.source, book.order_v2) else {
             return;
         };
         if remote.inventory.contains(&slot) {

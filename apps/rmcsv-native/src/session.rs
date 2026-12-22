@@ -8,14 +8,14 @@ use crate::{
 use anyhow::{Context as _, Result};
 use gpui::{Context, WindowHandle};
 use std::{
-    collections::BTreeMap,
     path::PathBuf,
-    sync::{Arc, Weak},
+    sync::Arc,
     time::{Duration, Instant},
 };
 use tokio::{runtime::Handle, sync::watch};
 use tokio_util::task::TaskTracker;
 
+mod books;
 mod indexing;
 mod power;
 pub use indexing::{IndexingChanged, Schedule};
@@ -47,7 +47,7 @@ pub struct Session {
     dir: PathBuf,
     pub client: Option<Client>,
     catalog: Option<Catalog>,
-    open_books: BTreeMap<String, Weak<Book>>,
+    open_books: books::OpenBooks,
     pub prefs: Preferences,
     pub clipboard: crate::clipboard::Snapshot,
     pub pairing_warning: bool,
@@ -84,7 +84,7 @@ impl Session {
             dir,
             client: None,
             catalog: None,
-            open_books: BTreeMap::new(),
+            open_books: Default::default(),
             prefs,
             clipboard: Default::default(),
             pairing_warning: false,
@@ -279,7 +279,7 @@ impl Session {
             let _ = share.update(cx, |_, w, _| w.remove_window());
         }
         self.catalog = None;
-        self.open_books.clear();
+        self.open_books = Default::default();
         self.revision += 1;
         self.prefs = Preferences::default();
         self.last_refresh = None;
@@ -318,28 +318,19 @@ impl Session {
 
     pub fn shared_book(&self, id: &str) -> Option<(u64, Document, Arc<Book>)> {
         let library = self.library()?;
-        let item = library.find(id).filter(|d| !d.pending)?;
-        let book = self.open_books.get(id)?.upgrade()?;
+        let item = library.find(id)?;
+        let book = self.open_books.get(self.generation, item)?;
         Some((library.revision, item.clone(), book))
     }
 
-    // Share only with readers of the same signed snapshot. No decrypted
-    // document is kept alive by the session after its last owner closes.
     pub fn register_book(&mut self, revision: u64, item: &Document, book: Arc<Book>) -> Arc<Book> {
-        if item.pending
-            || item.content_revision == 0
-            || book.preview_error.is_some()
-            || self.library().is_none_or(|l| l.revision != revision)
+        if self
+            .library()
+            .is_none_or(|l| l.revision != revision || l.find(&item.id) != Some(item))
         {
             return book;
         }
-        self.open_books.retain(|_, weak| weak.strong_count() > 0);
-        if let Some(open) = self.open_books.get(&item.id).and_then(Weak::upgrade) {
-            return open;
-        }
-        self.open_books
-            .insert(item.id.clone(), Arc::downgrade(&book));
-        book
+        self.open_books.register(self.generation, item, book)
     }
 
     pub fn indexed_library(&self) -> Option<(&Library, &Arc<Index>)> {

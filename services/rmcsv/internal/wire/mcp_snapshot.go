@@ -19,14 +19,30 @@ import (
 )
 
 const (
-	MaxMCPShareBytes   = 16 << 20
-	MaxMCPShareBox     = MaxMCPShareBytes + 12 + 16
-	MaxMCPShareRequest = ((MaxMCPShareBox+2)/3)*4 + 4096
+	// The writer advertises its file-selection rules outside the encrypted
+	// snapshot. Older readers can still open the same snapshot format.
+	MCPProjectionVersion = 1
+	MCPProjectionHeader  = "X-Rmcsv-Projection"
+	MaxMCPShareChunks    = 200000
+	MaxMCPRepairBytes    = 7*MaxMCPShareChunks + 64 // six-digit indices and separators
+	MaxMCPShareBytes     = 16 << 20
+	MaxMCPShareBox       = MaxMCPShareBytes + 12 + 16
+	MaxMCPShareRequest   = ((MaxMCPShareBox+2)/3)*4 + 4096
 )
+
+// MCPRepair is a 200 response to an uncommitted All refresh. Each entry
+// indexes the writer's Keep list. Only a 204 confirms publication.
+type MCPRepair struct {
+	Missing []int `json:"missing"`
+}
 
 // MCPRefresh is exchanged only with the tablet writer. Head and SnapshotID
 // identify the signed revision and the encrypted selection being replaced.
 type MCPRefresh struct {
+	// GET-only hints about whether the previous All inventory can be reused.
+	// Neither field grants access to any document.
+	Projection    int      `json:"projection,omitempty"`
+	Rebuild       bool     `json:"rebuild,omitempty"`
 	InkReset      string   `json:"inkReset,omitempty"`
 	InkGeneration string   `json:"inkGeneration,omitempty"`
 	Connection    string   `json:"connection"`
@@ -54,17 +70,19 @@ type MCPSnapshot struct {
 	Documents []MCPDocument `json:"documents"`
 }
 type MCPDocument struct {
-	OCRVersion string    `json:"ocrVersion,omitempty"`
-	Files      []MCPFile `json:"files,omitempty"`
-	ID         string    `json:"id"`
-	Title      string    `json:"title"`
-	Parent     string    `json:"parent"`
-	Folder     string    `json:"folder"`
-	Kind       string    `json:"kind"`
-	Modified   *int64    `json:"modified"`
-	Pinned     bool      `json:"pinned"`
-	PageCount  int       `json:"pageCount,omitempty"`
-	Pages      []MCPPage `json:"pages,omitempty"`
+	// Tablet-local transfer hint. Only the derived version tag is serialized.
+	CorrectedInkOrder bool      `json:"-"`
+	OCRVersion        string    `json:"ocrVersion,omitempty"`
+	Files             []MCPFile `json:"files,omitempty"`
+	ID                string    `json:"id"`
+	Title             string    `json:"title"`
+	Parent            string    `json:"parent"`
+	Folder            string    `json:"folder"`
+	Kind              string    `json:"kind"`
+	Modified          *int64    `json:"modified"`
+	Pinned            bool      `json:"pinned"`
+	PageCount         int       `json:"pageCount,omitempty"`
+	Pages             []MCPPage `json:"pages,omitempty"`
 }
 
 // MCPOCRPage holds only the portable text of an authenticated desktop

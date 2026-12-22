@@ -3,7 +3,15 @@ import { GripVertical, Check } from 'lucide-react';
 
 import { moveInGrid, revealThumbnail } from '../lib/grid';
 import { pageGridInset, pageRowHeight as rowHeight, usePageDrag } from './usePageDrag';
-import { type Page, type Crop, type Selection, type Source, arrange, pageLabel } from './editorModel';
+import {
+  type Page,
+  type Crop,
+  type Selection,
+  type Source,
+  arrange,
+  pageLabel,
+  pickRange,
+} from './editorModel';
 import { PagePreview } from './PagePreview';
 import type { LocalPreviews } from './LocalPDFPreview';
 
@@ -108,23 +116,11 @@ export function EditorPageGrid({
       reveal(key);
     },
   });
-  // Restore the original picks when a Shift range shrinks or changes direction.
-  const extension = useRef<{ base: Set<number>; start: number; add: boolean; result: Set<number> } | null>(
-    null,
-  );
+  const extension = useRef<ReturnType<typeof pickRange> | null>(null);
   function choose(index: number, extend: boolean, from = anchorIndex) {
-    const anchor = pages[index].key;
-    const { start, base, add } =
-      extend && extension.current?.result === picked
-        ? extension.current
-        : { start: extend && from >= 0 ? from : index, base: picked, add: !picked.has(anchor) };
-    const keys = new Set(base);
-    for (let i = Math.min(start, index); i <= Math.max(start, index); i++) {
-      if (add) keys.add(pages[i].key);
-      else keys.delete(pages[i].key);
-    }
-    extension.current = extend ? { start, base, add, result: keys } : null;
-    onSelect({ keys, anchor });
+    const range = pickRange(pages, picked, index, extend ? from : index, extend ? extension.current : null);
+    extension.current = extend ? range : null;
+    onSelect({ keys: range.result, anchor: pages[index].key });
   }
   function navigateCards(e: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;

@@ -8,6 +8,7 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,10 +20,13 @@ import (
 )
 
 type exportInput struct {
-	ID        string `json:"id" jsonschema:"Document ID from search_content or search_library."`
-	Pages     []int  `json:"pages,omitempty" jsonschema:"Ordered one-based page numbers. Omit both selections for the entire document."`
-	PageRange string `json:"page_range,omitempty" jsonschema:"Instead of pages, specify ranges like 2-8,12,20-21."`
-	Delivery  string `json:"delivery,omitempty" jsonschema:"link (default, anyone with the temporary URL can download) or inline (embedded MCP PDF resource)."`
+	Revision      string `json:"revision,omitempty" jsonschema:"Optional expected page revision from get_document_info or search_content revisions[id]. Rejects changed pages."`
+	ContextPages  int    `json:"context_pages,omitempty" jsonschema:"Include up to this many neighbors on either side of each selected page, 0-10. Overlaps appear once. Requires all-document sharing."`
+	AnnotatedOnly bool   `json:"annotated_only,omitempty" jsonschema:"Only export pages containing ink, highlights, captures, typed notes or embedded PDF markup. Requires all-document sharing. Omit context_pages."`
+	ID            string `json:"id" jsonschema:"Document ID from search_content or search_library."`
+	Pages         []int  `json:"pages,omitempty" jsonschema:"Ordered one-based page numbers. Omit both selections for the entire document."`
+	PageRange     string `json:"page_range,omitempty" jsonschema:"Instead of pages, specify ranges like 2-8,12,20-21."`
+	Delivery      string `json:"delivery,omitempty" jsonschema:"link (default, anyone with the temporary URL can download) or inline (embedded MCP PDF resource)."`
 }
 
 // Pin a bounded number of recent exports so image-cache churn does not
@@ -31,18 +35,25 @@ type exportInput struct {
 type exportLink struct {
 	vault, connection, snapshot, name string
 	expires                           time.Time
-	data                              []byte
+	pdf                               *renderedPages
 }
 type exportStore struct {
-	mu    sync.Mutex
-	links map[string]exportLink
-	used  int
+	mu     sync.Mutex
+	links  map[string]exportLink
+	pins   map[*renderedPages]int
+	used   int
+	expiry *time.Timer
 }
 
 const linkTTL = 5 * time.Minute
 
 func (e *exportStore) remove(id string) {
-	e.used -= len(e.links[id].data)
+	pdf := e.links[id].pdf
+	e.pins[pdf]--
+	if e.pins[pdf] == 0 {
+		delete(e.pins, pdf)
+		e.used -= len(pdf.PDF)
+	}
 	delete(e.links, id)
 }
 func (e *exportStore) forget(vault string) {
@@ -53,14 +64,47 @@ func (e *exportStore) forget(vault string) {
 			e.remove(k)
 		}
 	}
+	if len(e.links) == 0 && e.expiry != nil && e.expiry.Stop() {
+		e.expiry = nil
+	}
 }
+
+// A burst of repeated exports can evict thousands of tickets in five
+// minutes. Schedule only the next expiry, even when the oldest link is
+// evicted early. The download handler always checks the exact expiry.
+func (e *exportStore) expire() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	now := time.Now()
+	var next time.Time
+	for id, l := range e.links {
+		if !l.expires.After(now) {
+			e.remove(id)
+		} else if next.IsZero() || l.expires.Before(next) {
+			next = l.expires
+		}
+	}
+	if next.IsZero() {
+		e.expiry = nil
+	} else {
+		e.expiry.Reset(time.Until(next))
+	}
+}
+
 func (e *exportStore) issue(l exportLink) string {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if e.links == nil {
 		e.links = make(map[string]exportLink)
+		e.pins = make(map[*renderedPages]int)
 	}
-	for len(e.links) >= 128 || e.used+len(l.data) > 128<<20 {
+	// A cache hit pins the same immutable rendering. Count its bytes once,
+	// even if we evict the previous ticket while issuing this one.
+	e.pins[l.pdf]++
+	if e.pins[l.pdf] == 1 {
+		e.used += len(l.pdf.PDF)
+	}
+	for len(e.links) >= 128 || e.used > 128<<20 {
 		var oldest string
 		for id, prev := range e.links {
 			if oldest == "" || prev.expires.Before(e.links[oldest].expires) {
@@ -72,9 +116,10 @@ func (e *exportStore) issue(l exportLink) string {
 	ticket := randomID()
 	digest := tokenHash(ticket)
 	l.expires = time.Now().Add(linkTTL)
+	if e.expiry == nil {
+		e.expiry = time.AfterFunc(linkTTL, e.expire)
+	}
 	e.links[digest] = l
-	e.used += len(l.data)
-	time.AfterFunc(linkTTL, func() { e.mu.Lock(); defer e.mu.Unlock(); e.remove(digest) })
 	return ticket
 }
 
@@ -101,7 +146,7 @@ func (m *mcpService) downloadPDF(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "application/pdf")
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": l.name}))
-	http.ServeContent(w, r, l.name, time.Time{}, bytes.NewReader(l.data))
+	http.ServeContent(w, r, l.name, time.Time{}, bytes.NewReader(l.pdf.PDF))
 }
 
 func exportName(title string) string {
@@ -136,12 +181,35 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 	if err != nil {
 		return nil, nil, err
 	}
+	if err := s.checkRevision(d, in.Revision); err != nil {
+		return nil, nil, err
+	}
 	if isTextBook(d) {
 		return nil, nil, errors.New("this EPUB has no paginated PDF yet. Use read_pages for text sections")
 	}
 	var pages []int
-	if len(in.Pages) > 0 || in.PageRange != "" || !s.All {
+	span := strings.TrimSpace(in.PageRange)
+	whole := span == "" || (span == "all" && in.ContextPages == 0)
+	if len(in.Pages) > 0 || !whole || !s.All {
 		pages, err = selectedNumbers(in.Pages, in.PageRange, d.PageCount)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if in.AnnotatedOnly {
+		if in.ContextPages != 0 {
+			return nil, nil, errors.New("choose annotated_only or context_pages, not both")
+		}
+		info, err := m.inspectDocument(ctx, s, d, pages)
+		if err != nil {
+			return nil, nil, err
+		}
+		pages, err = info.markedPages()
+		if err != nil {
+			return nil, nil, err
+		}
+	} else if in.ContextPages != 0 {
+		pages, err = m.withContext(ctx, s, d, pages, d.PageCount, in.ContextPages)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -157,12 +225,11 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 		}
 	}
 	k := s.documentKey(d, "pdf")
-	k.revision = tokenHash(k.revision + fmt.Sprint(pages))
-	r, err := cached(ctx, &m.cache, k, func() (*renderedPages, int, error) {
+	build := func(ctx context.Context) (*renderedPages, int, error) {
 		var pdf *renderedPages
 		var err error
 		if s.All {
-			pdf, err = m.renderDocument(ctx, s, d, "pdf", pages, 0)
+			pdf, err = m.renderDocument(ctx, s, d, renderInput{Action: "pdf", Pages: pages})
 		} else {
 			input := renderInput{ID: d.ID, Action: "pdf"}
 			for i, p := range saved {
@@ -181,7 +248,21 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 			return nil, 0, err
 		}
 		return pdf, len(pdf.PDF) + 512, nil
-	})
+	}
+	var r *renderedPages
+	if s.All && len(pages) > 0 && pages[0] == 1 && pages[len(pages)-1] == len(pages) && slices.IsSorted(pages) {
+		// A cached whole book proves its actual length. Never widen an
+		// explicit range on a catalog count alone, or reorder a selection.
+		full := k.withPages(nil)
+		v, _ := m.cache.lookup(full)
+		if book, ok := v.data.(*renderedPages); ok && book.Count == len(pages) {
+			r, k = book, full
+		}
+	}
+	if r == nil {
+		k = k.withPages(pages)
+		r, err = cached(ctx, &m.cache, k, build)
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -194,6 +275,9 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 	}
 	name := exportName(d.Title)
 	msg := fmt.Sprintf("PDF · %d pages · %d bytes.", n, len(r.PDF))
+	if in.AnnotatedOnly || in.ContextPages != 0 {
+		msg += " Source pages " + searchClip(pageRanges(pages), 256) + "."
+	}
 	if !s.current {
 		msg += " A newer tablet revision is pending."
 	}
@@ -207,7 +291,7 @@ func (m *mcpService) exportPDF(ctx context.Context, req *mcp.CallToolRequest, in
 	if in.Delivery == "inline" {
 		resource = &mcp.EmbeddedResource{Resource: &mcp.ResourceContents{URI: "rmcsv://export/" + k.revision + ".pdf", MIMEType: "application/pdf", Blob: r.PDF}}
 	} else {
-		ticket := m.exports.issue(exportLink{vault: s.vault, connection: s.grant.Connection, snapshot: s.grant.SnapshotID, name: name, data: r.PDF})
+		ticket := m.exports.issue(exportLink{vault: s.vault, connection: s.grant.Connection, snapshot: s.grant.SnapshotID, name: name, pdf: r})
 		uri := m.resource() + "/exports/" + ticket + ".pdf"
 		msg += " [Download PDF](" + uri + "). Anyone with this link can download for up to five minutes."
 		resource = &mcp.ResourceLink{URI: uri, Name: name, MIMEType: "application/pdf", Size: new(int64(len(r.PDF)))}

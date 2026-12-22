@@ -252,14 +252,14 @@ impl QuickOpen {
         self.ink.update(
             if self.too_long { "" } else { &self.query },
             session,
-            || {
+            |state| {
                 let books = v
                     .index
                     .by_name
                     .iter()
                     .map(|&i| &v.docs[i])
                     .filter(|doc| handwriting::searchable(doc))
-                    .map(handwriting::Target::from)
+                    .map(|doc| state.handwriting_target(doc))
                     .collect();
                 handwriting::Scope::Library(books)
             },

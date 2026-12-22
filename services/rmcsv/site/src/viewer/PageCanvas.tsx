@@ -2,7 +2,7 @@ import { Button } from '@/components/ui/button';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { RenderedDocument } from '../render/pages';
 import type { DrawPage, PageRenderQueue } from './pageRenderQueue';
-import type { Size } from './pageLayout';
+import { pendingPageFit, type PageScale, type Size } from './pageLayout';
 
 // Scrolling changes a pending job's priority. It never invalidates a finished image.
 function usePageRequest(queue: PageRenderQueue, priority: number) {
@@ -29,7 +29,7 @@ function usePageRequest(queue: PageRenderQueue, priority: number) {
 export function PageCanvas({
   book,
   number,
-  width,
+  scale,
   ratio,
   queue,
   priority,
@@ -38,7 +38,7 @@ export function PageCanvas({
 }: {
   book: RenderedDocument;
   number: number;
-  width: number;
+  scale: PageScale;
   ratio: number;
   queue: PageRenderQueue;
   priority: number;
@@ -46,25 +46,50 @@ export function PageCanvas({
   onReload?: () => void;
 }) {
   const target = useRef<HTMLDivElement>(null);
+  const drawn = useRef<{ book: RenderedDocument; number: number; size: Size; pixels: number } | null>(null);
+  const pending = useRef<{ resize: (next: PageScale) => boolean; cancel: () => void } | null>(null);
   const [status, setStatus] = useState<{ error?: string; notice?: string; preview?: boolean }>();
   const [attempt, setAttempt] = useState(0);
   function retry() {
     if (onReload) return onReload();
+    drawn.current = null;
     setStatus(undefined);
     setAttempt((n) => n + 1);
   }
   const request = usePageRequest(queue, priority);
+  // Viewport changes can keep an in-flight paint. Other changes and
+  // unmounts always release the queued job, including its network reads.
+  useEffect(
+    () => () => {
+      pending.current?.cancel();
+      pending.current = null;
+    },
+    [book, number, ratio, request, onMeasure, attempt],
+  );
   useEffect(() => {
     const el = target.current;
-    if (!el) return;
-    return request(async (signal) => {
+    if (!el || pending.current?.resize(scale)) return;
+    pending.current?.cancel();
+    pending.current = null;
+    const oldPage = drawn.current;
+    if (
+      oldPage?.book === book &&
+      oldPage.number === number &&
+      oldPage.pixels === scale.size(oldPage.size).width * ratio
+    )
+      return;
+    drawn.current = null;
+    const { fitWidth, resize } = pendingPageFit(scale, ratio);
+    const cancel = request(async (signal) => {
       try {
-        const painted = await book.render(number - 1, width * ratio, signal);
+        const painted = await book.render(number - 1, scale.view.width * ratio, signal, { fitWidth });
         if (signal.aborted) {
           painted.canvas.width = 0;
           return;
         }
-        onMeasure(number, { width: painted.width, height: painted.height });
+        const size = { width: painted.width, height: painted.height };
+        drawn.current = { book, number, size, pixels: fitWidth(size) };
+        onMeasure(number, size);
         const old = el.firstElementChild;
         el.replaceChildren(painted.canvas);
         if (old instanceof HTMLCanvasElement) old.width = 0;
@@ -72,12 +97,16 @@ export function PageCanvas({
       } catch (error) {
         if (!signal.aborted)
           setStatus({ error: error instanceof Error ? error.message : 'Could not draw this sheet.' });
+      } finally {
+        if (!signal.aborted) pending.current = null;
       }
     });
-  }, [book, number, width, ratio, request, onMeasure, attempt]);
+    pending.current = { cancel, resize };
+  }, [book, number, scale, ratio, request, onMeasure, attempt]);
   useEffect(() => {
     const el = target.current;
     return () => {
+      drawn.current = null;
       const old = el?.firstElementChild;
       if (old instanceof HTMLCanvasElement) old.width = 0;
     };

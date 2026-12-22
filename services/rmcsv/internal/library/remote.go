@@ -157,6 +157,12 @@ func relayResponse(ctx context.Context, a *vault.Access, token, method, suffix s
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept-Encoding", "identity")
+	if suffix == "/chatgpt" {
+		req.Header.Set(wire.MCPProjectionHeader, strconv.Itoa(wire.MCPProjectionVersion))
+	}
+	if strings.HasPrefix(suffix, "/proposals/watch/") {
+		req.Header.Set("X-Rmcsv-Watch-Details", "1")
+	}
 	if method == "PUT" {
 		kind := "application/json"
 		if strings.HasPrefix(suffix, "/objects/") || strings.HasPrefix(suffix, "/chatgpt/") || suffix == "/screen" {

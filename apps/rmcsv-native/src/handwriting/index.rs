@@ -67,6 +67,10 @@ pub(super) struct Record {
     pub source: [u8; 32],
     pub complete: bool,
     pub skipped: bool,
+    // Stored alongside the local format version so older records can still
+    // be decoded as page checkpoints without changing their Postcard layout.
+    #[serde(skip)]
+    pub order_v2: bool,
     pub pages: Vec<Arc<Sheet>>,
     #[serde(with = "deltas")]
     postings: Vec<u32>,
@@ -74,6 +78,34 @@ pub(super) struct Record {
     bytes: OnceLock<usize>,
     #[serde(skip)]
     presence: OnceLock<Presence>,
+}
+
+// Checkpoints and portable records can use an older page order. Only the
+// fingerprint of a sheet in today's document can select its recognized lines.
+pub(super) struct PriorPages<'a> {
+    by_key: HashMap<[u8; 32], &'a Arc<Sheet>>,
+    pub last: usize,
+}
+
+impl<'a> PriorPages<'a> {
+    pub fn new(prior: Option<&'a Record>) -> Self {
+        let mut by_key = HashMap::new();
+        if let Some(record) = prior {
+            by_key.extend(record.pages.iter().map(|sheet| (sheet.key, sheet)));
+        }
+        let last = by_key.values().map(|s| s.page).max().unwrap_or_default();
+        Self { by_key, last }
+    }
+
+    pub fn get(&self, page: usize, key: [u8; 32]) -> Option<Arc<Sheet>> {
+        let &sheet = self.by_key.get(&key)?;
+        if sheet.page == page {
+            return Some(sheet.clone());
+        }
+        let mut reordered = Sheet::new(page, key, sheet.lines.clone());
+        reordered.skipped = sheet.skipped;
+        Some(Arc::new(reordered))
+    }
 }
 
 // Adjacent sorted postings differ by very little. Postcard encodes these
@@ -115,10 +147,42 @@ impl Record {
     }
 
     pub fn build(&mut self) {
+        self.build_reusing(None);
+    }
+
+    // A posting stores a vector offset. Keep it only when the very same
+    // sheet is still at that offset. Partial checkpoints can lack postings
+    // entirely, and small books or broad edits are cheaper to rebuild.
+    fn reusable(&self, previous: Self) -> Option<(Vec<bool>, Vec<u32>)> {
+        let count = self.pages.len();
+        if !previous.complete || count < 16 || count != previous.pages.len() {
+            return None;
+        }
+        let same: Vec<_> = self
+            .pages
+            .iter()
+            .zip(&previous.pages)
+            .map(|(a, b)| Arc::ptr_eq(a, b))
+            .collect();
+        if same.iter().filter(|&&unchanged| !unchanged).count() > count / 4 {
+            return None;
+        }
+        let mut retained = previous.postings;
+        retained.retain(|p| same.get((p & 0xffff) as usize) == Some(&true));
+        Some((same, retained))
+    }
+
+    pub fn build_reusing(&mut self, previous: Option<Self>) {
+        let (same, mut retained) = previous
+            .and_then(|old| self.reusable(old))
+            .unwrap_or_default();
         self.bytes.take();
         self.presence.take();
         self.postings.clear();
         for (id, sheet) in self.pages.iter().enumerate() {
+            if same.get(id) == Some(&true) {
+                continue;
+            }
             let mut add = |text: &str| {
                 self.postings
                     .extend(text.as_bytes().windows(3).map(|g| gram(g) | id as u32))
@@ -130,6 +194,12 @@ impl Record {
         }
         self.postings.sort_unstable();
         self.postings.dedup();
+        if !retained.is_empty() {
+            // The stable sort merges two sorted runs with disjoint sheet IDs.
+            retained.append(&mut self.postings);
+            retained.sort();
+            self.postings = retained;
+        }
         self.postings.shrink_to_fit();
     }
 
@@ -297,5 +367,87 @@ impl Catalog {
                 record,
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sheet(page: usize, version: u32) -> Arc<Sheet> {
+        let mut key = [0; 32];
+        key[..4].copy_from_slice(&version.to_le_bytes());
+        let lines = if version.is_multiple_of(7) {
+            vec![]
+        } else {
+            vec![Line {
+                text: format!("İstanbul {version} notebook notebook"),
+                alternatives: vec![format!("Other reading {version}")],
+                bounds: [0.1, 0.2, 0.3, 0.1],
+                words: vec![],
+                y: 0.2,
+            }]
+        };
+        Arc::new(Sheet::new(page, key, lines.into()))
+    }
+
+    #[test]
+    fn reused_postings_match_fresh_indexes() {
+        // Deterministic random edits, including repeated edits and pages
+        // whose recognized lines become empty.
+        let mut seed = 13u32;
+        let mut next = || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed
+        };
+        for n in [1, 8, 15, 16, 31, 64, 113] {
+            let mut old = Record::new([1; 32]);
+            old.pages = (0..n).map(|i| sheet(i, next())).collect();
+            old.complete = true;
+            old.build();
+            let saved = postcard::to_allocvec(&old).unwrap();
+            for case in 0..32 {
+                let mut prior: Record = postcard::from_bytes(&saved).unwrap();
+                let mut current = Record::new([2; 32]);
+                current.complete = true;
+                current.pages = prior.pages.clone();
+                let edits = match case {
+                    0 => 0,
+                    1 => {
+                        prior.complete = false;
+                        prior.postings.clear();
+                        1
+                    }
+                    2 => {
+                        current.pages.reverse();
+                        0
+                    }
+                    3 => {
+                        current.pages.push(sheet(n, next()));
+                        0
+                    }
+                    4 => {
+                        current.pages.pop();
+                        0
+                    }
+                    5 => n,
+                    _ => 1 + next() as usize % (n / 4 + 1),
+                };
+                for _ in 0..edits {
+                    let page = next() as usize % n;
+                    current.pages[page] = sheet(page, next());
+                }
+                let mut fresh = Record::new(current.source);
+                fresh.complete = true;
+                fresh.pages = current.pages.clone();
+                fresh.build();
+                current.build_reusing(Some(prior));
+                assert_eq!(
+                    postcard::to_allocvec(&current).unwrap(),
+                    postcard::to_allocvec(&fresh).unwrap(),
+                    "pages={n} case={case}"
+                );
+            }
+        }
     }
 }

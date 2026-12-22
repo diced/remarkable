@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"maps"
 	"path"
 	"slices"
 	"strconv"
@@ -74,17 +75,9 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 	if s.All && s.Ready && s.Base == next.Base {
 		for _, prior := range s.Documents {
 			d := prior
-			d.Files = nil
-			for _, f := range prior.Files {
-				if f.Path == d.ID+".ocr" {
-					continue
-				}
-				e, ok := m.find(f.Path)
-				if !ok || e.Dir || e.Hash != f.Hash || e.Size != f.Size {
-					return errFileChecksum
-				}
-				f.Chunks = slices.Clone(e.Chunks)
-				d.Files = append(d.Files, f)
+			d.Files, err = m.verifiedMCPFiles(prior)
+			if err != nil {
+				return err
 			}
 			d.OCRVersion = m.mcpInkVersion(o.Key, &d)
 			next.Documents = append(next.Documents, d)
@@ -103,7 +96,7 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 		return err
 	}
 	if s.All {
-		if err := m.mcpFiles(ctx, o, docs, details); err != nil {
+		if err := m.mcpFiles(ctx, o, docs, details, s.Documents); err != nil {
 			return err
 		}
 	}
@@ -143,7 +136,7 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 		}
 		d := details[i]
 		d.ID, d.Title, d.Kind, d.Parent, d.Folder = doc.ID, doc.Title, doc.Kind, doc.Parent, doc.Folder
-		if s.All {
+		if s.All && d.OCRVersion == "" {
 			d.OCRVersion = m.mcpInkVersion(o.Key, &d)
 		}
 		if old, ok := selected[d.ID]; ok && d.Kind == old.Kind && d.Kind != "folder" {
@@ -175,10 +168,33 @@ func refreshMCPCatalog(ctx context.Context, o *vault.Owner, s *wire.MCPSnapshot,
 	return nil
 }
 
-// Build the tablet-private transfer plan, never a copy of the relay's last
-// file list. The caller replaces every chunk reference with the separately
-// sealed equivalent before sending this snapshot to the connector.
-func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document, details []wire.MCPDocument) error {
+// Reuse a verified live-page filter, but take each file's chunk addresses
+// from the current signed manifest. OCR has its own inventory and reset check.
+func (m *manifest) verifiedMCPFiles(prior wire.MCPDocument) ([]wire.MCPFile, error) {
+	files := make([]wire.MCPFile, 0, len(prior.Files))
+	for _, f := range prior.Files {
+		if f.Path == prior.ID+".ocr" {
+			continue
+		}
+		e, ok := m.find(f.Path)
+		if !ok || e.Dir || e.Hash != f.Hash || e.Size != f.Size {
+			return nil, errFileChecksum
+		}
+		f.Chunks = slices.Clone(e.Chunks)
+		files = append(files, f)
+	}
+	return files, nil
+}
+
+// Build the tablet-private transfer plan. The caller replaces every chunk
+// reference with its separately sealed equivalent before sending the snapshot.
+func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document, details, previous []wire.MCPDocument) error {
+	tagged := make(map[string]*wire.MCPDocument)
+	for i, d := range previous {
+		if d.OCRVersion != "" {
+			tagged[d.ID] = &previous[i]
+		}
+	}
 	index := make(map[string]int)
 	batch := newEntryBatch(&o.Access, func(e entry, chunks map[string][]byte) error {
 		raw, err := readDescriptor(ctx, &o.Access, o.Key, e, chunks)
@@ -190,7 +206,7 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 		d := &details[index[id]]
 		scenes := make(map[string]string)
 		removed := make(map[string]bool)
-		pdf := false
+		pdf, custom := false, false
 		for _, f := range d.Files {
 			if strings.HasSuffix(f.Path, ".rm") {
 				pageID := strings.TrimSuffix(path.Base(f.Path), ".rm")
@@ -198,14 +214,32 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 				removed[pageID] = true
 			}
 			pdf = pdf || f.Path == id+".pdf"
+			custom = custom || strings.HasSuffix(f.Path, ".template")
+		}
+		var templates []string
+		if custom {
+			templates, err = m.mcpTemplates(ctx, o, id)
+			if err != nil && !errors.Is(err, wire.ErrMCPPages) {
+				return err
+			}
 		}
 		// For PDFs without an explicit native page list only the renderer
 		// can determine an exact count. Zero means unknown.
-		pages, err := wire.MCPSheetOrder(raw, scenes, pdf, 0, nil, removed)
+		history := wire.MCPSheetHistory{Deleted: removed}
+		pages, err := wire.MCPSheetOrder(raw, scenes, pdf, 0, templates, &history)
+		d.CorrectedInkOrder = history.CorrectedInkOrder
+		live := make(map[string]bool, len(pages))
+		patterns := make(map[string]bool)
 		if err == nil {
 			d.PageCount = len(pages)
 			for _, page := range pages {
 				delete(removed, page.ID)
+				live[page.ID] = true
+				if custom && page.Source == -1 {
+					if stem := wire.MCPTemplateStem(page.Template); stem != "" {
+						patterns[stem+".template"] = true
+					}
+				}
 			}
 			if pdf && pages == nil {
 				// An unindexed PDF may use numeric scene basenames for
@@ -213,6 +247,7 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 				for id := range scenes {
 					if n, err := strconv.Atoi(id); err == nil && n >= 0 && n < 20000 && strconv.Itoa(n) == id {
 						delete(removed, id)
+						live[id] = true
 					}
 				}
 			}
@@ -232,14 +267,47 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 					return true
 				}
 			}
-			return strings.EqualFold(path.Ext(member), ".rm") &&
-				removed[strings.TrimSuffix(path.Base(member), path.Ext(member))]
+			base := path.Base(member)
+			switch strings.ToLower(path.Ext(base)) {
+			case ".rm":
+				// The browser indexes only exact lower-case .rm suffixes.
+				sheet, ok := strings.CutSuffix(base, ".rm")
+				return !ok || !live[sheet]
+			case ".template":
+				return !patterns[base]
+			}
+			// A retired sheet may leave a UUID or legacy numeric image
+			// folder without either its scene or a tombstone in .content.
+			owner, _, nested := strings.Cut(member, "/")
+			if !nested || live[owner] {
+				return false
+			}
+			digits := strings.TrimPrefix(owner, "-")
+			return nativeID.MatchString(owner) || (digits != "" && strings.Trim(digits, "0123456789") == "")
 		})
 		return nil
 	})
 	for i, doc := range docs {
 		if doc.Trash || doc.Kind == "folder" {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// The tablet's OCR version binds the page order and every signed
+		// package member except metadata. A rename can reuse the old page
+		// list while titles, folders and inherited Trash come from this head.
+		if prior := tagged[doc.ID]; prior != nil && prior.Kind == doc.Kind {
+			d := *prior
+			if m.mcpInkVersion(o.Key, &d) == prior.OCRVersion {
+				files, err := m.verifiedMCPFiles(d)
+				if err != nil {
+					return err
+				}
+				details[i].Files, details[i].PageCount = files, d.PageCount
+				details[i].OCRVersion, details[i].CorrectedInkOrder = d.OCRVersion, d.CorrectedInkOrder
+				continue
+			}
 		}
 		index[doc.ID] = i
 		content, ok := m.find(doc.ID + ".content")
@@ -263,20 +331,52 @@ func (m *manifest) mcpFiles(ctx context.Context, o *vault.Owner, docs []Document
 type mcpPageSet struct {
 	pages    []wire.MCPSheet
 	scenes   map[string]string
+	patterns []string
 	manifest *manifest
 	doc      string
 }
 
-func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPDocument) (*mcpPageSet, error) {
-	set := &mcpPageSet{manifest: m, doc: d.ID, scenes: make(map[string]string)}
-	for e := range m.packageMembers(d.ID) {
-		if !e.Dir && strings.HasPrefix(e.Path, d.ID+"/") && strings.HasSuffix(e.Path, ".rm") {
+func (m *manifest) mcpTemplates(ctx context.Context, o *vault.Owner, id string) ([]string, error) {
+	e, ok := m.find(id + ".pagedata")
+	if !ok {
+		return nil, nil
+	}
+	if e.Dir || e.Size > 2<<20 {
+		return nil, wire.ErrMCPPages
+	}
+	data, err := readDescriptor(ctx, &o.Access, o.Key, *e, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer clear(data)
+	return strings.SplitN(strings.TrimPrefix(string(data), "\ufeff"), "\n", 20001), nil
+}
+
+func newMCPPageSet(m *manifest, doc string) (*mcpPageSet, error) {
+	set := &mcpPageSet{manifest: m, doc: doc, scenes: make(map[string]string)}
+	prefix := doc + "/"
+	for e := range m.packageMembers(doc) {
+		if e.Dir {
+			continue
+		}
+		if strings.HasSuffix(e.Path, ".template") {
+			set.patterns = append(set.patterns, e.Path)
+		}
+		if strings.HasPrefix(e.Path, prefix) && strings.HasSuffix(e.Path, ".rm") {
 			id := strings.TrimSuffix(path.Base(e.Path), ".rm")
 			if set.scenes[id] != "" {
 				return nil, wire.ErrMCPPages
 			}
 			set.scenes[id] = e.Path
 		}
+	}
+	return set, nil
+}
+
+func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPDocument) (*mcpPageSet, error) {
+	set, err := newMCPPageSet(m, d.ID)
+	if err != nil {
+		return nil, err
 	}
 	content, ok := m.find(d.ID + ".content")
 	if !ok || content.Dir || content.Size > 16<<20 {
@@ -287,17 +387,9 @@ func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPD
 		return nil, err
 	}
 	defer clear(raw)
-	var templates []string
-	if e, ok := m.find(d.ID + ".pagedata"); ok {
-		if e.Dir || e.Size > 2<<20 {
-			return nil, wire.ErrMCPPages
-		}
-		data, err := readDescriptor(ctx, &o.Access, o.Key, *e, nil)
-		if err != nil {
-			return nil, err
-		}
-		templates = strings.Split(string(data), "\n")
-		clear(data)
+	templates, err := m.mcpTemplates(ctx, o, d.ID)
+	if err != nil {
+		return nil, err
 	}
 	_, pdf := m.find(d.ID + ".pdf")
 	set.pages, err = wire.MCPSheetOrder(raw, set.scenes, pdf, d.PageCount, templates, nil)
@@ -307,12 +399,12 @@ func readMCPSheets(ctx context.Context, o *vault.Owner, m *manifest, d wire.MCPD
 func (set *mcpPageSet) lookup(id string) (wire.MCPSheet, int) {
 	var p wire.MCPSheet
 	number := 0
-	for i, sheet := range set.pages {
-		if sheet.ID == id {
+	for i := range set.pages {
+		if set.pages[i].ID == id {
 			if number != 0 {
 				return wire.MCPSheet{}, 0 // Ambiguous legacy ID.
 			}
-			p, number = sheet, i+1
+			p, number = set.pages[i], i+1
 		}
 	}
 	return p, number
@@ -323,38 +415,61 @@ func (set *mcpPageSet) lookup(id string) (wire.MCPSheet, int) {
 // reorder or an unrelated edit in .content must not replace a sharp original.
 func (set *mcpPageSet) inputs(key []byte, p wire.MCPSheet) (string, map[string]NativeObject) {
 	files := make(map[string]NativeObject)
+	scene := set.scenes[p.ID]
 	tag := "0"
 	if p.Stable {
 		tag = "1"
-		if set.scenes[p.ID] != "" {
+		if scene != "" {
 			tag = "2"
 		}
 	}
 	h := hmac.New(sha256.New, key)
 	h.Write([]byte("rmcsv/v2/chatgpt/sheet\x00" + set.doc + "\x00" + p.ID + "\x00" + strconv.FormatInt(p.Source, 10) + "\x00" + p.Template))
-	for e := range set.manifest.packageMembers(set.doc) {
-		if e.Dir {
-			continue
+	// A document can have thousands of scenes. Use the signed manifest's
+	// sorted paths to fetch only this sheet and its nested assets.
+	m := set.manifest
+	add := func(e *entry) {
+		if e != nil && !e.Dir {
+			files[e.Path] = NativeObject{Hash: e.Hash, Size: e.Size, Chunks: e.Chunks, Epoch: m.Epoch}
 		}
-		name := e.Path
-		switch {
-		case name == set.doc+".content", name == set.doc+".pagedata", name == set.doc+".pdf", name == set.doc+".epub":
-		case name == set.scenes[p.ID], strings.HasPrefix(name, set.doc+"/"+p.ID+"/"):
-		case strings.HasSuffix(name, ".template") && path.Base(name) == p.Template+".template":
-		default:
-			continue
+	}
+	content, paper := set.doc+".content", set.doc+".pagedata"
+	for _, name := range []string{content, paper, set.doc + ".pdf", set.doc + ".epub", scene} {
+		if name != "" {
+			e, _ := m.find(name)
+			add(e)
 		}
-		files[name] = NativeObject{Hash: e.Hash, Size: e.Size, Chunks: e.Chunks, Epoch: set.manifest.Epoch}
-		if p.Stable && (name == set.doc+".content" || name == set.doc+".pagedata") {
+	}
+	if stem := wire.MCPTemplateStem(p.Template); stem != "" {
+		template := stem + ".template"
+		for _, name := range set.patterns {
+			if path.Base(name) == template {
+				e, _ := m.find(name)
+				add(e)
+			}
+		}
+	}
+	assets := set.doc + "/" + p.ID + "/"
+	for i := m.lowerBound(assets); i < len(m.Entries) && strings.HasPrefix(m.Entries[i].Path, assets); i++ {
+		add(&m.Entries[i])
+	}
+	// Preserve manifest order and include a template under this page only once.
+	for _, name := range slices.Sorted(maps.Keys(files)) {
+		if p.Stable && (name == content || name == paper) {
 			continue // Already represented by the selected source and template.
 		}
-		h.Write([]byte("\x00" + name + "\x00" + e.Hash))
+		h.Write([]byte("\x00" + name + "\x00" + files[name].Hash))
 	}
 	return tag + hex.EncodeToString(h.Sum(nil))[1:], files
 }
 
 func refreshMCPSheets(ctx context.Context, o *vault.Owner, m, previous *manifest, d *wire.MCPDocument, old wire.MCPDocument, now, created int64, preview MCPPreview) error {
 	current, err := readMCPSheets(ctx, o, m, old)
+	if errors.Is(err, wire.ErrMCPPages) {
+		// The verified descriptor cannot establish any live authorized
+		// sheets. Do not keep retired pages readable in the old snapshot.
+		return nil
+	}
 	if err != nil {
 		return err
 	}
@@ -363,6 +478,9 @@ func refreshMCPSheets(ctx context.Context, o *vault.Owner, m, previous *manifest
 		before = current
 	} else if previous != nil && slices.ContainsFunc(old.Pages, func(p wire.MCPPage) bool { return p.Version == "" }) {
 		before, err = readMCPSheets(ctx, o, previous, old)
+		if errors.Is(err, wire.ErrMCPPages) {
+			return nil
+		}
 		if err != nil {
 			return err
 		}
@@ -377,14 +495,19 @@ func refreshMCPSheets(ctx context.Context, o *vault.Owner, m, previous *manifest
 			continue
 		}
 		seen[p.ID] = true
-		if p.Version == "" && before != nil {
+		version, files := current.inputs(o.Key, sheet)
+		if p.Version == "" && before == current {
+			if number != p.Number {
+				continue
+			}
+			p.Version = version
+		} else if p.Version == "" && before != nil {
 			prior, position := before.lookup(p.ID)
 			if position != p.Number {
 				continue
 			}
 			p.Version, _ = before.inputs(o.Key, prior)
 		}
-		version, files := current.inputs(o.Key, sheet)
 		if p.Captured == 0 {
 			p.Captured = created
 		}

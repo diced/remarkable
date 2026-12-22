@@ -17,6 +17,12 @@ type totals struct {
 	Bytes int64 `json:"bytes"`
 }
 
+type sizeScan struct {
+	once sync.Once
+	sum  totals
+	err  error
+}
+
 type vaultUsage struct {
 	TotalBytes       int64  `json:"totalBytes"`
 	Objects          totals `json:"objects"`
@@ -29,19 +35,26 @@ type vaultUsage struct {
 	HandwritingLimit totals `json:"handwritingLimit"`
 }
 
-// The relay exclusively owns these directories. A completed write evicts
-// just its shard. Concurrent readers share the same cold scan, and a scan
-// racing a write cannot put an obsolete result back into the cache.
+// Concurrent readers share one cold scan. Publish its immutable totals only
+// if the scan still owns this entry. A racing write may have evicted it.
 func (s *Store) measure(dir string) (totals, error) {
 	v, ok := s.sizes.Load(dir)
 	if !ok {
-		v, _ = s.sizes.LoadOrStore(dir, sync.OnceValues(func() (totals, error) { return countFiles(dir) }))
+		v, _ = s.sizes.LoadOrStore(dir, &sizeScan{})
 	}
-	result, err := v.(func() (totals, error))()
-	if err != nil {
-		s.sizes.Delete(dir)
+	if sum, ready := v.(totals); ready {
+		return sum, nil
 	}
-	return result, err
+	scan := v.(*sizeScan)
+	scan.once.Do(func() {
+		scan.sum, scan.err = countFiles(dir)
+		if scan.err != nil {
+			s.sizes.CompareAndDelete(dir, scan)
+		} else {
+			s.sizes.CompareAndSwap(dir, scan, scan.sum)
+		}
+	})
+	return scan.sum, scan.err
 }
 
 func countFiles(path string) (totals, error) {
@@ -101,20 +114,8 @@ func (s *Store) usage(ctx context.Context, id string) (vaultUsage, error) {
 	if err != nil {
 		return u, err
 	}
-	mu := s.stripe(id)
-	mu.Lock()
-	pending, err := s.proposalIndexLocked(id, true)
-	mu.Unlock()
-	if err != nil {
+	if err := s.measurePending(id, &u); err != nil {
 		return u, err
-	}
-	for _, p := range pending {
-		u.Pending.Count++
-		u.Pending.Bytes += p.size
-		u.PreviewBytes += int64(len(p.Preview))
-		if p.Conflict {
-			u.Conflicts++
-		}
 	}
 	u.Handwriting, err = s.inkFor(id).usage()
 	if err != nil {
@@ -124,6 +125,30 @@ func (s *Store) usage(ctx context.Context, id string) (vaultUsage, error) {
 	u.PendingLimit = totals{maxPendingProposals, proposalSpace}
 	u.TotalBytes = u.Objects.Bytes + u.Revisions.Bytes + u.Pending.Bytes + u.PreviewBytes + u.Handwriting.Bytes
 	return u, nil
+}
+
+func (s *Store) measurePending(id string, u *vaultUsage) error {
+	mu := s.stripe(id)
+	mu.Lock()
+	defer mu.Unlock()
+	pending, err := s.proposalIndexLocked(id, false)
+	if err != nil {
+		return err
+	}
+	infoDir := filepath.Join(s.vaultDir(id), "proposal-info")
+	for _, p := range pending {
+		_, size, err := proposalPreview(filepath.Join(infoDir, p.ID+".preview"), false)
+		if err != nil {
+			return err
+		}
+		u.Pending.Count++
+		u.Pending.Bytes += p.size
+		u.PreviewBytes += size
+		if p.Conflict {
+			u.Conflicts++
+		}
+	}
+	return nil
 }
 
 func (s *Store) serveUsage(w http.ResponseWriter, r *http.Request, id string) {

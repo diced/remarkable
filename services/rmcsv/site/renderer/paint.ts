@@ -1,61 +1,24 @@
 import { createCanvas, loadImage, type Canvas } from '@napi-rs/canvas';
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import { paintCaptures, sceneArtwork } from './scene';
-import { pointsPerUnit, type Book } from './pages';
+import { artwork, type PageArt } from './scene';
+import type { PaperLayer } from '../src/render/artwork';
+import { drawInk } from './orderedInk';
+import { pointsPerUnit, previewWarnings, type Book } from './pages';
 
-type Size = { width: number; height: number };
-export type PageArt = Awaited<ReturnType<typeof artwork>>;
-export async function artwork(book: Book, index: number, source?: Size) {
-  const page = book.sheets[index];
-  const width = source ? source.width / pointsPerUnit : book.width;
-  const height = source ? source.height / pointsPerUnit : book.height;
-  const scene = page.scene ? await sceneArtwork(book.data.get(page.scene)!, width, height, !!source) : null;
-  for (const warning of scene?.warnings ?? []) book.warnings.add(warning);
-  const w = scene?.width ?? width,
-    h = scene?.height ?? height;
-  if (!(w > 0 && h > 0 && w <= 100_000 && h <= 100_000)) throw Error();
-  let pattern = '';
-  if (
-    !source &&
-    scene?.backgroundVisible !== false &&
-    page.template &&
-    page.template.toLowerCase() !== 'blank'
-  ) {
-    try {
-      pattern = await book.patterns.render(page.template, w, h, book.signal);
-    } catch {
-      book.warnings.add('The page template could not be rendered.');
-    }
-  }
-  return {
-    scene,
-    pattern,
-    w,
-    h,
-    sourceX: (scene?.offsetX ?? 0) * pointsPerUnit,
-    sourceY: (scene?.offsetY ?? 0) * pointsPerUnit,
-    width: w * pointsPerUnit,
-    height: h * pointsPerUnit,
-    documentVisible: scene?.documentVisible ?? true,
-  };
-}
-
-// Node's SVG renderer ignores CSS blend modes. Keep masks and transforms in
-// both passes, then darken the actual page pixels beneath each marker.
-const marker = 'style="mix-blend-mode:darken"';
-const shapes =
-  /<defs>[\s\S]*?<\/defs>|<style>[\s\S]*?<\/style>|<text\b[^>]*>[\s\S]*?<\/text>|<(?:path|rect|circle|polyline|polygon)\b[^>]*\/>/g;
 type CachedPattern = { svg: string; image: Awaited<ReturnType<typeof loadImage>> };
 export async function composite(
   book: Book,
-  index: number,
   art: PageArt,
   targetWidth: number,
   source?: PDFPageProxy,
   overlayOnly = false,
   cache?: Partial<CachedPattern>,
+  only?: PaperLayer,
+  omitMarkers = false,
 ) {
-  const { scene, pattern, w, h } = art;
+  const { ink, pattern } = art;
+  const w = art.width / pointsPerUnit,
+    h = art.height / pointsPerUnit;
   const scale = Math.min(targetWidth / w, 8192 / h, Math.sqrt(8_000_000 / (w * h)));
   const width = Math.max(1, Math.round(w * scale));
   const height = Math.max(1, Math.min(Math.round(h * scale), Math.floor(8_000_000 / width)));
@@ -91,28 +54,46 @@ export async function composite(
     if (patterns) Object.assign(patterns, { svg, image });
     ctx.drawImage(image, 0, 0);
   }
+  if (pattern.includes('<text ') && (!only || only === 'pattern')) {
+    const { notebookFonts } = await import('../src/render/notebookText');
+    await notebookFonts();
+  }
+  if (only) {
+    if (art[only]) await layer(art[only]);
+    return canvas;
+  }
   if (pattern) await layer(pattern, cache);
-  if (scene) {
-    await paintCaptures(ctx, scene, (name) => book.image(book.sheets[index].id, name), book.warnings);
-    const drawing = scene.drawing;
-    if (!drawing.includes(marker)) await layer(drawing);
-    else {
-      await layer(drawing.replace(shapes, (tag) => (tag.includes(marker) ? '' : tag)));
-      ctx.globalCompositeOperation = 'darken';
-      await layer(
-        drawing.replace(shapes, (tag) => (tag.startsWith('<defs>') || tag.includes(marker) ? tag : '')),
-      );
-    }
+  if (art.typed) await layer(art.typed);
+  if (ink) {
+    // Decode plain strokes directly. For masks without blends or captures,
+    // SVG avoids repeated boolean operations on nested eraser paths.
+    if (ink.includes('<mask ') && !ink.includes('mix-blend-mode:darken') && !ink.includes('<use ')) {
+      await layer(ink);
+    } else await drawInk(ctx, ink, w, h, book.warnings, omitMarkers);
   }
   return canvas;
 }
 
 async function jpeg(canvas: Canvas, maxBytes: number) {
+  let reduced = false;
+  let dense = false;
   for (;;) {
-    for (const quality of [85, 65, 45]) {
-      const encoded = await canvas.encode('jpeg', quality);
-      if (encoded.length <= maxBytes) return encoded.toString('base64');
+    // If even the lowest quality was far too large, try that first at
+    // the next size. Always return the highest fitting quality.
+    let low: Buffer | undefined = dense ? await canvas.encode('jpeg', 45) : undefined;
+    if (!low || low.length <= maxBytes) {
+      const high = await canvas.encode('jpeg', 85);
+      if (high.length <= maxBytes) return { encoded: high, reduced };
+      reduced = true;
+      if (!low && high.length > 2 * maxBytes) low = await canvas.encode('jpeg', 45);
+      if (!low || low.length <= maxBytes) {
+        const medium = await canvas.encode('jpeg', 65);
+        if (medium.length <= maxBytes) return { encoded: medium, reduced };
+        low ??= await canvas.encode('jpeg', 45);
+        if (low.length <= maxBytes) return { encoded: low, reduced };
+      }
     }
+    dense = low.length > 2 * maxBytes;
     if (canvas.width <= 128 && canvas.height <= 128) throw Error();
     const small = createCanvas(
       Math.max(1, Math.floor(canvas.width * 0.75)),
@@ -123,33 +104,53 @@ async function jpeg(canvas: Canvas, maxBytes: number) {
   }
 }
 
-export async function renderPages(book: Book, width: number, pdf?: PDFDocumentProxy) {
+export async function renderPages(
+  book: Book,
+  width: number,
+  pdf?: PDFDocumentProxy,
+  batchSize = book.pages.length,
+) {
   const patterns: Partial<CachedPattern> = {};
-  const maxBytes = Math.min(1 << 20, Math.floor((16 << 20) / book.pages.length));
-  const results = new Map<number, Promise<string>>();
-  async function one(number: number) {
+  // The relay may send only the misses of a larger selection.
+  const maxBytes = Math.min(1 << 20, Math.floor((16 << 20) / batchSize));
+  const results = new Map<number, ReturnType<typeof one>>();
+  async function one(number: number, warnings: Set<string>) {
+    const page = { ...book, warnings };
     const index = number - 1;
     const sheet = book.sheets[index];
     const source = sheet.sourcePage === null ? undefined : await pdf!.getPage(sheet.sourcePage + 1);
     try {
-      const art = await artwork(book, index, source?.getViewport({ scale: 1 }));
-      const canvas = await composite(book, index, art, width, source, false, patterns);
-      return jpeg(canvas, maxBytes);
+      const art = await artwork(page, index, source?.getViewport({ scale: 1 }));
+      const canvas = await composite(page, art, width, source, false, patterns);
+      return jpeg(canvas, maxBytes).then((result) => ({ ...result, warnings }));
     } finally {
       source?.cleanup();
     }
   }
-  const images: string[] = [];
+  const images: Buffer[] = [];
+  const reduced: boolean[] = [];
+  const byPage: string[][] = [];
   // Keep at most two surfaces in flight to overlap encoding with page rendering.
   for (let i = 0; i < book.pages.length; i += 2) {
     const pair = book.pages.slice(i, i + 2).map((number) => {
       const saved = results.get(number);
       if (saved) return saved;
-      const result = one(number);
+      const warnings = new Set<string>();
+      const result = pdf ? previewWarnings.run(warnings, one, number, warnings) : one(number, warnings);
       results.set(number, result);
       return result;
     });
-    images.push(...(await Promise.all(pair)));
+    for (const result of await Promise.all(pair)) {
+      images.push(result.encoded);
+      reduced.push(result.reduced);
+      byPage.push([...result.warnings]);
+    }
   }
-  return { count: book.sheets.length, images, warnings: [...book.warnings] };
+  // Index the shared warning table so even 48 identical warnings fit the pipe header.
+  const warnings = [...new Set([...book.warnings, ...byPage.flat()])];
+  const pageWarnings =
+    warnings.length && !book.warnings.size
+      ? byPage.map((row) => row.map((warning) => warnings.indexOf(warning)))
+      : undefined;
+  return { count: book.sheets.length, images, reduced, warnings, pageWarnings };
 }

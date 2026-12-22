@@ -27,6 +27,7 @@ type Server struct {
 	mux       *http.ServeMux
 	mu        sync.Mutex
 	room      *room
+	startSeq  uint64
 	workers   sync.WaitGroup
 }
 type room struct {
@@ -151,7 +152,17 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	}
 	creating := r.URL.Path == "/screenshare/v1/rooms"
 	var ice json.RawMessage
+	var start uint64
 	if creating {
+		// Fetch ICE outside the lock. A newer start or an explicit stop
+		// while we wait must take precedence over this request.
+		if r.Context().Err() != nil {
+			return
+		}
+		s.mu.Lock()
+		s.startSeq++
+		start = s.startSeq
+		s.mu.Unlock()
 		ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 		ice = s.publisher.ICEServers(ctx)
 		cancel()
@@ -165,6 +176,13 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 	room := s.room
 	status := http.StatusOK
 	if creating {
+		if r.Context().Err() != nil {
+			return
+		}
+		if start != s.startSeq {
+			http.Error(w, "room request superseded", http.StatusConflict)
+			return
+		}
 		room = s.newRoom(account, device, ice)
 		status = http.StatusCreated
 	} else {
@@ -174,6 +192,7 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		}
 		switch {
 		case r.Method == http.MethodDelete:
+			s.startSeq++
 			s.stopLocked()
 			w.WriteHeader(http.StatusNoContent)
 			return

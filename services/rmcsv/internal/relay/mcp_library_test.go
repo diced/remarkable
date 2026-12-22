@@ -27,6 +27,50 @@ import (
 	"rmcsv/internal/wire"
 )
 
+func TestMCPMissingPageDescriptor(t *testing.T) {
+	book, err := noteEPUB("Plan", "Read chapter three")
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, h, token, id := benchMCPFixture(t, 2, false, func(d *chatDocument, add func(string, []byte)) {
+		d.Files = nil
+		if d.Title == "Notebook 1" {
+			d.Kind = "pdf"
+			add(d.ID+".pdf", []byte("%PDF-1.7\nexample\n%%EOF"))
+		} else {
+			d.Kind = "epub"
+			add(d.ID+".epub", book)
+		}
+	})
+	status := structuredCall[syncResult](t, h, token, "get_sync_status", syncInput{})
+	found := structuredCall[searchResults](t, h, token, "search_library", searchInput{SharedPagesOnly: true})
+	if status.Available != 1 || found.Total != 1 || len(found.Items) != 1 || found.Items[0].Availability != "epub_text" {
+		t.Fatalf("catalog and status disagree about readable documents: %+v, %+v", found, status)
+	}
+	info := structuredCall[documentInfo](t, h, token, "get_document_info", documentInfoInput{ID: id})
+	if info.Document.Availability != "unavailable" || info.Document.AllPages {
+		t.Fatalf("offered PDF without its native page list: %+v", info)
+	}
+	for _, tool := range []string{"read_pages", "export_pdf"} {
+		if _, ok := benchMCPCall(h, token, tool, map[string]any{"id": id, "pages": []int{1}}); ok {
+			t.Errorf("%s opened a PDF without a descriptor", tool)
+		}
+	}
+	search := structuredCall[contentResults](t, h, token, "search_content", contentSearchInput{ID: id, Query: "example"})
+	if !search.Partial || search.Documents != 0 || len(search.Warnings) == 0 {
+		t.Fatalf("missing document omitted without warning: %+v", search)
+	}
+	text, ok := benchMCPCall(h, token, "read_pages", pageInput{ID: found.Items[0].ID, Mode: "ocr"})
+	if !ok || !bytes.Contains(text, []byte("Read chapter three")) {
+		t.Fatal("an unconverted EPUB should still be readable")
+	}
+	m.cache.mu.Lock()
+	defer m.cache.mu.Unlock()
+	if m.cache.workers != nil {
+		t.Fatal("started a page renderer without a descriptor")
+	}
+}
+
 func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient hpke.PrivateKey, reader string,
 	request func(string, string, string, string, int) *http.Response, signIn func(chatApproval) (string, string)) {
 	t.Helper()
@@ -57,7 +101,7 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 		}
 	}
 	if strings.Contains(tools, "read_pages") || strings.Contains(tools, "search_library") ||
-		strings.Contains(tools, "search_content") || strings.Contains(tools, "export_pdf") {
+		strings.Contains(tools, "search_content") || strings.Contains(tools, "get_document_info") || strings.Contains(tools, "export_pdf") {
 		t.Fatal("create-only connection exposed library tools")
 	}
 	call := func(name string, args map[string]any, success bool) string {
@@ -71,7 +115,9 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	}
 	call("search_library", map[string]any{}, false)
 	call("create_note", map[string]any{"title": "Notes", "text": "Grüße & 你好", "folder": "Work"}, true)
-	call("create_folder", map[string]any{"title": "Trips"}, true)
+	if body := call("create_folder", map[string]any{"title": "Trips"}, true); strings.Contains(body, "change_id") || strings.Contains(body, "expected_id") {
+		t.Fatal("create-only connection exposed library tracking")
+	}
 	call("upload_epub", map[string]any{"file": chatFile{ID: "demo", URL: downloadURL + "&epub=1", MIME: "application/epub+zip", Name: "Book.epub"}}, true)
 	call("create_folder", map[string]any{"title": "../Bad"}, false)
 	call("upload_epub", map[string]any{"file": chatFile{ID: "file", URL: downloadURL}}, false)
@@ -117,6 +163,12 @@ func exerciseExpandedMCP(t *testing.T, m *mcpService, head wire.Head, recipient 
 	call("read_pages", map[string]any{"id": item, "pages": []int{2, 2}}, false)
 	call("read_pages", map[string]any{"id": item, "page_range": "2", "mode": "ocr"}, false)
 	call("search_content", map[string]any{"query": "Research"}, false)
+	if info := call("get_document_info", map[string]any{"id": item}, true); !strings.Contains(info, `"shared_pages":[2]`) || strings.Contains(info, "annotated_pages") || strings.Contains(info, base64.StdEncoding.EncodeToString(photo.Bytes())) {
+		t.Fatal("selected images metadata exceeded its scope")
+	}
+	call("get_document_info", map[string]any{"id": folder}, false)
+	call("export_pdf", map[string]any{"id": item, "pages": []int{2}, "annotated_only": true}, false)
+	call("read_pages", map[string]any{"id": item, "pages": []int{2}, "context_pages": 1}, false)
 	call("export_pdf", map[string]any{"id": item}, false)
 	call("export_pdf", map[string]any{"id": item, "page_range": "1-2"}, false)
 	if os.Getenv("RMCSV_MCP_RENDERER_DIR") != "" {

@@ -59,7 +59,12 @@ func benchMCPWithOCR(t *testing.T, count int) (*mcpService, http.Handler, string
 	return benchMCPFixture(t, count, true)
 }
 
-func benchMCPFixture(t *testing.T, count int, withOCR bool) (*mcpService, http.Handler, string, string) {
+func benchMCPFixture(t *testing.T, count int, withOCR bool, customize ...func(*chatDocument, func(string, []byte))) (*mcpService, http.Handler, string, string) {
+	t.Helper()
+	return benchMCPBooks(t, 2, count, withOCR, customize...)
+}
+
+func benchMCPBooks(t *testing.T, books, count int, withOCR bool, customize ...func(*chatDocument, func(string, []byte))) (*mcpService, http.Handler, string, string) {
 	t.Helper()
 	check := func(err error) {
 		t.Helper()
@@ -83,12 +88,15 @@ func benchMCPFixture(t *testing.T, count int, withOCR bool) (*mcpService, http.H
 	m := &mcpService{store: st, origin: "https://notes.example", uploads: make(chan struct{}, 2), flows: map[string]mcpFlow{}}
 	token := vault + "." + randomID()
 	g := mcpGrant{Mode: "catalog", Connection: randomID(), Resource: m.resource(), Recipient: randomID(), AccessHash: tokenHash(token), AccessUntil: time.Now().Add(time.Hour), All: true, AutoProof: randomID(), AutoHead: h.ID(), capability: make([]byte, 32)}
+	// Model a current tablet so handwriting-only reads can use its verified
+	// page order. Legacy compatibility is covered by TestMCPUnverifiedPageOrder.
+	g.AutoProjection = wire.MCPProjectionVersion
 	g.AccessBox, err = g.wrapCapability(token)
 	check(err)
 	dir := m.mcpChunkDir(vault, g.Connection)
 	check(os.MkdirAll(dir, 0700))
 	snap := wire.MCPSnapshot{All: true, Ready: true, Created: time.Now().UnixMilli(), Base: base64.StdEncoding.EncodeToString(h.Signature)}
-	for j := range 2 {
+	for j := range books {
 		id := fmt.Sprintf("10000000-0000-4000-8000-%012d", j)
 		doc := chatDocument{ID: id, Title: fmt.Sprintf("Notebook %d", j+1), Kind: "notebook", PageCount: count}
 		add := func(name string, b []byte) {
@@ -124,6 +132,9 @@ func benchMCPFixture(t *testing.T, count int, withOCR bool) (*mcpService, http.H
 			check(err)
 			add(id+".ocr", ocr)
 			doc.OCRVersion = tokenHash(id)
+		}
+		for _, apply := range customize {
+			apply(&doc, add)
 		}
 		snap.Documents = append(snap.Documents, doc)
 	}
@@ -316,6 +327,45 @@ func TestMCPMeasurementsTools(t *testing.T) {
 			if size == 512 {
 				m.cache.forget(vault)
 				export("export_full_cold", 1, map[string]string{"id": id})
+			}
+		})
+	}
+}
+
+// Many notebooks exercise the cost of checking native typed text across
+// a library, even when the matching words occur only in recognized ink.
+func TestMCPMeasurementsNotebooks(t *testing.T) {
+	if os.Getenv("RMCSV_BENCH") == "" {
+		t.Skip("opt-in synthetic HTTP measurements")
+	}
+	for _, row := range [][2]int{{12, 87}, {32, 87}, {5, 512}} {
+		books, pages := row[0], row[1]
+		t.Run(fmt.Sprintf("%dx%d", books, pages), func(t *testing.T) {
+			m, h, token, id := benchMCPBooks(t, books, pages, true)
+			vault, _, _ := strings.Cut(token, ".")
+			for _, run := range []struct {
+				label string
+				n     int
+			}{{"books_cold", 3}, {"books_warm", 10}} {
+				var payload []byte
+				measureMCP(t, run.label, run.n, func() (int, bool) {
+					if run.label == "books_cold" {
+						m.cache.forget(vault)
+					}
+					var ok bool
+					payload, ok = benchMCPCall(h, token, "search_content", contentSearchInput{Query: "handwritten assignment", Match: "phrase"})
+					return len(payload), ok
+				})
+				var response struct {
+					Result struct{ StructuredContent contentResults }
+				}
+				if err := json.Unmarshal(payload, &response); err != nil {
+					t.Fatal(err)
+				}
+				result := response.Result.StructuredContent
+				if result.Partial || result.Documents != books || result.Pages != books*pages || len(result.Hits) != 7 || result.Hits[0].ID != id {
+					t.Fatalf("wrong coverage: %+v", result)
+				}
 			}
 		})
 	}

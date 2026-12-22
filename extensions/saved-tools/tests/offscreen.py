@@ -124,6 +124,7 @@ def fixtures(work, applied):
     }""")
     qml("Store", """Item { id: backend; property var store: backend; property var tools: []; property int serial:0
         readonly property int capacity: 5
+        property int updates: 0
         property int visibleCount: 0
         readonly property var entries: tools.slice(0, visibleCount)
         function setVisibleCount(count) {
@@ -137,6 +138,7 @@ def fixtures(work, applied):
             return true
         }
         function update(id,values) {
+            ++updates
             const i=entries.findIndex(x=>x.id===id);if(i<0)return false
             tools=tools.map((x,n)=>n===i?Object.assign({},x,values):x);return true
         }
@@ -303,6 +305,9 @@ def run(work):
         press(second, thickness=3)
         press(second, toolColor=9)
         assert entries()[1]["colorCode"] == 4294901760
+        updates = store.property("updates")
+        second.change({"color": 9, "colorCode": -65536})
+        assert store.property("updates") == updates
         assert (bar.property("lineTool"), bar.property("lineColor"), bar.property("lineArgbCode"),
                 bar.property("lineThickness")) == (2, 9, 4294901760, 1.5)
         assert bar.property("selectedPen") == second and second.property("foldoutVisible")

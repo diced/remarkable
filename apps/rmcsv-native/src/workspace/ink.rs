@@ -23,7 +23,7 @@ impl InkSearch {
         &mut self,
         query: &str,
         session: &Entity<Session>,
-        scope: impl FnOnce() -> Scope,
+        scope: impl FnOnce(&Session) -> Scope,
         receive: fn(&mut Workspace, Progress, &mut Cx),
         cx: &mut Cx,
     ) {
@@ -52,7 +52,7 @@ impl InkSearch {
         let (job, mut results) = Job::start(
             client,
             state.ink.clone(),
-            scope(),
+            scope(state),
             query.to_owned(),
             &state.runtime,
         );

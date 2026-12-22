@@ -11,13 +11,241 @@ use anyhow::{Context, Result, ensure};
 use kurbo::{Affine, Rect};
 use lopdf::{Dictionary, Document as Pdf, Object, ObjectId, Stream, dictionary};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     fmt::Write,
 };
 
 struct Source {
     pages: Vec<ObjectId>,
     links: links::Links,
+    layers: Option<Layers>,
+}
+
+// A page Form keeps its optional content references but loses the source
+// catalog. Rebuild the default configuration using only groups reachable
+// from the exported sheets, including for each PDF in a ZIP.
+struct Layers {
+    visible: BTreeMap<ObjectId, bool>,
+    locked: Vec<ObjectId>,
+    radio: Vec<Vec<ObjectId>>,
+    intent: Vec<Object>,
+    usage: Vec<(Dictionary, Vec<ObjectId>)>,
+}
+
+// The reader identifies groups by the dictionaries in the open document.
+// Assembly uses object IDs, which survive import and renumbering.
+pub(super) fn layer_defaults<K: Ord, I: Iterator<Item = Result<K>>>(
+    base: &[u8],
+    groups: impl Iterator<Item = Result<K>>,
+    on: I,
+    off: I,
+) -> Result<BTreeMap<K, bool>> {
+    let initial = match base {
+        b"ON" => true,
+        b"OFF" => false,
+        _ => anyhow::bail!("Invalid layer base state"),
+    };
+    let mut visible = BTreeMap::new();
+    for id in groups {
+        visible.insert(id?, initial);
+    }
+    for (ids, state) in [(on, true), (off, false)] {
+        for id in ids {
+            *visible.get_mut(&id?).context("Unknown layer")? = state;
+        }
+    }
+    Ok(visible)
+}
+
+impl Layers {
+    fn read(pdf: &Pdf) -> Result<Option<Self>> {
+        let catalog = pdf.catalog()?;
+        if !catalog.has(b"OCProperties") {
+            return Ok(None);
+        }
+        let properties = catalog.get_deref(b"OCProperties", pdf)?;
+        if matches!(properties, Object::Null) {
+            return Ok(None);
+        }
+        let properties = properties.as_dict()?;
+        let defaults = properties.get_deref(b"D", pdf)?.as_dict()?;
+        let base = if defaults.has(b"BaseState") {
+            defaults.get_deref(b"BaseState", pdf)?.as_name()?
+        } else {
+            b"ON"
+        };
+        let groups = properties
+            .get_deref(b"OCGs", pdf)?
+            .as_array()?
+            .iter()
+            .map(|group| {
+                let id = group.as_reference()?;
+                ensure!(
+                    pdf.get_dictionary(id)?.has_type(b"OCG"),
+                    "Invalid PDF layer"
+                );
+                Ok(id)
+            });
+        let overrides = |key: &[u8]| -> Result<_> {
+            let list = if defaults.has(key) {
+                defaults.get_deref(key, pdf)?.as_array()?.as_slice()
+            } else {
+                &[]
+            };
+            Ok(list.iter().map(|id| Ok(id.as_reference()?)))
+        };
+        let visible = layer_defaults(base, groups, overrides(b"ON")?, overrides(b"OFF")?)?;
+        let mut locked = Vec::new();
+        if defaults.has(b"Locked") {
+            for group in defaults.get_deref(b"Locked", pdf)?.as_array()? {
+                let id = group.as_reference()?;
+                ensure!(visible.contains_key(&id), "Unknown locked layer");
+                locked.push(id);
+            }
+        }
+        // Radio buttons can share indirect arrays. Bound their expanded size.
+        let mut radio = Vec::new();
+        if defaults.has(b"RBGroups") {
+            let mut budget = 1_000_000usize;
+            for set in defaults.get_deref(b"RBGroups", pdf)?.as_array()? {
+                let refs = pdf.dereference(set)?.1.as_array()?;
+                budget = budget
+                    .checked_sub(refs.len() + 1)
+                    .context("Too many layer switches")?;
+                let mut members = Vec::with_capacity(refs.len());
+                for group in refs {
+                    let id = group.as_reference()?;
+                    ensure!(visible.contains_key(&id), "Unknown layer in radio group");
+                    members.push(id);
+                }
+                if members.len() > 1 {
+                    radio.push(members);
+                }
+            }
+        }
+        // A rule can refer to the same large name or array many times.
+        // Bound expansion when normalizing indirect entries to plain names.
+        let mut name_budget = 4usize << 20;
+        let mut name = |v: &Object| -> Result<Object> {
+            let bytes = pdf.dereference(v)?.1.as_name()?;
+            name_budget = name_budget
+                .checked_sub(bytes.len() + size_of::<Object>())
+                .context("Oversized layer metadata")?;
+            Ok(Object::Name(bytes.to_vec()))
+        };
+        let mut names = |value: &Object| -> Result<Vec<Object>> {
+            let values = match value {
+                Object::Array(a) => a.as_slice(),
+                _ => std::slice::from_ref(value),
+            };
+            values.iter().map(&mut name).collect()
+        };
+        let intent = if defaults.has(b"Intent") {
+            names(defaults.get_deref(b"Intent", pdf)?)?
+        } else {
+            vec!["View".into()]
+        };
+        let mut usage = Vec::new();
+        if defaults.has(b"AS") {
+            let mut budget = 1_000_000usize;
+            for entry in defaults.get_deref(b"AS", pdf)?.as_array()? {
+                let rule = pdf.dereference(entry)?.1.as_dict()?;
+                let event = rule.get_deref(b"Event", pdf)?.as_name()?;
+                ensure!(
+                    matches!(event, b"View" | b"Print" | b"Export"),
+                    "Invalid layer event"
+                );
+                let categories = names(rule.get_deref(b"Category", pdf)?)?;
+                // An omitted OCGs list applies to this source's groups only.
+                let mut groups = Vec::new();
+                if rule.has(b"OCGs") {
+                    let refs = rule.get_deref(b"OCGs", pdf)?.as_array()?;
+                    budget = budget
+                        .checked_sub(refs.len())
+                        .context("Too many layer rules")?;
+                    for group in refs {
+                        let id = group.as_reference()?;
+                        ensure!(visible.contains_key(&id), "Unknown layer in usage rule");
+                        groups.push(id);
+                    }
+                } else {
+                    budget = budget
+                        .checked_sub(visible.len())
+                        .context("Too many layer rules")?;
+                    groups.extend(visible.keys().copied());
+                }
+                let rule =
+                    dictionary! {"Event"=>Object::Name(event.to_vec()), "Category"=>categories};
+                usage.push((rule, groups));
+            }
+        }
+        Ok(Some(Self {
+            visible,
+            locked,
+            radio,
+            intent,
+            usage,
+        }))
+    }
+
+    fn apply(pdf: &mut Pdf, sources: &[Source]) -> Result<()> {
+        let mut groups = Vec::new();
+        let mut off = Vec::new();
+        let mut locked = Vec::new();
+        let mut radio = Vec::new();
+        let mut usage = Vec::new();
+        let mut intent = None;
+        for layers in sources.iter().filter_map(|s| s.layers.as_ref()) {
+            let start = groups.len();
+            for (&id, &visible) in &layers.visible {
+                if pdf.objects.contains_key(&id) {
+                    groups.push(Object::Reference(id));
+                    if !visible {
+                        off.push(Object::Reference(id));
+                    }
+                }
+            }
+            if groups.len() == start {
+                continue;
+            }
+            ensure!(
+                intent.is_none_or(|prior| prior == &layers.intent),
+                "Incompatible PDF layer intents"
+            );
+            intent = Some(&layers.intent);
+            let retained = |ids: &[ObjectId]| -> Vec<Object> {
+                ids.iter()
+                    .filter(|id| pdf.objects.contains_key(id))
+                    .copied()
+                    .map(Object::Reference)
+                    .collect()
+            };
+            locked.extend(retained(&layers.locked));
+            for ids in &layers.radio {
+                let selected = retained(ids);
+                if selected.len() > 1 {
+                    radio.push(Object::Array(selected));
+                }
+            }
+            for (rule, ids) in &layers.usage {
+                let selected = retained(ids);
+                if !selected.is_empty() {
+                    let mut rule = rule.clone();
+                    rule.set("OCGs", selected);
+                    usage.push(Object::Dictionary(rule));
+                }
+            }
+        }
+        if let Some(intent) = intent {
+            let defaults = dictionary! {
+                "BaseState"=>"ON", "OFF"=>off, "Intent"=>intent.clone(),
+                "Order"=>groups.clone(), "Locked"=>locked, "RBGroups"=>radio, "AS"=>usage
+            };
+            pdf.catalog_mut()?
+                .set("OCProperties", dictionary! {"OCGs"=>groups,"D"=>defaults});
+        }
+        Ok(())
+    }
 }
 
 fn import(dst: &mut Pdf, bytes: &[u8], check: &mut Check<'_>) -> Result<Source> {
@@ -33,10 +261,16 @@ fn import(dst: &mut Pdf, bytes: &[u8], check: &mut Check<'_>) -> Result<Source> 
         "Invalid PDF page count"
     );
     let links = links::Links::new(&src);
+    let layers = Layers::read(&src)
+        .context("Cannot preserve PDF layer visibility. Export Original PDF instead.")?;
     check()?;
     dst.max_id = src.max_id;
     dst.objects.extend(src.objects);
-    Ok(Source { pages, links })
+    Ok(Source {
+        pages,
+        links,
+        layers,
+    })
 }
 
 fn inherited<'a>(pdf: &'a Pdf, mut page: ObjectId, key: &[u8]) -> Option<&'a Object> {
@@ -289,17 +523,23 @@ struct Sheet {
     forms: Dictionary,
 }
 
+#[derive(Hash, PartialEq, Eq)]
+enum ArtworkKey<'a> {
+    Sheet(*const Page),
+    Paper(*const Document, &'a str),
+}
+
 struct Builder<'a> {
     pdf: Pdf,
     root: ObjectId,
     slots: Vec<ObjectId>,
     sources: Vec<Source>,
-    // Each import has its own sheets, but imports with exactly the same
-    // source files can share PDF objects and resolve links across copies.
+    // Identical plain PDFs can share objects and resolve links across copies.
+    // Independent imports of a layered PDF need independent switches.
     inputs: BTreeMap<&'a super::Files, usize>,
     documents: HashMap<*const Document, usize>,
     originals: HashMap<ObjectId, Form>,
-    artwork: HashMap<*const Page, (ObjectId, Affine)>,
+    artwork: HashMap<ArtworkKey<'a>, (ObjectId, Affine)>,
     warnings: Vec<String>,
 }
 
@@ -348,8 +588,11 @@ impl<'a> Builder<'a> {
                 std::collections::btree_map::Entry::Vacant(new) => {
                     let bytes = item.doc.original().context("Missing original PDF")?;
                     let index = self.sources.len();
-                    self.sources.push(import(&mut self.pdf, bytes, check)?);
-                    new.insert(index);
+                    let source = import(&mut self.pdf, bytes, check)?;
+                    if source.layers.is_none() {
+                        new.insert(index);
+                    }
+                    self.sources.push(source);
                     index
                 }
             };
@@ -360,8 +603,8 @@ impl<'a> Builder<'a> {
 
     fn page(
         &mut self,
-        item: &OutputPage<'_>,
-        p: &Page,
+        item: &OutputPage<'a>,
+        p: &'a Page,
         slot: ObjectId,
         crop: Rect,
         check: &mut Check<'_>,
@@ -386,6 +629,18 @@ impl<'a> Builder<'a> {
                 .context("Missing original PDF")?;
             let id = *source.pages.get(i).context("Missing original PDF page")?;
             if let std::collections::hash_map::Entry::Vacant(entry) = self.originals.entry(id) {
+                // Markup and links are rebuilt independently of the page
+                // stream. Flattening conditional annotations could reveal them.
+                if source.layers.is_some() {
+                    ensure!(
+                        !self
+                            .pdf
+                            .get_page_annotations(id)?
+                            .iter()
+                            .any(|a| a.has(b"OC")),
+                        "Cannot preserve layered PDF annotations. Export Original PDF instead."
+                    );
+                }
                 entry.insert(Form::new(&mut self.pdf, id, false, check)?);
             }
             let form = &self.originals[&id];
@@ -407,9 +662,14 @@ impl<'a> Builder<'a> {
                 return Ok(sheet);
             }
         }
-        // Split and duplicate sheets share their uncropped artwork. Everything
-        // from the pen geometry to the alpha mask is identical for both halves.
-        let key = std::ptr::from_ref(p);
+        // Without a scene or PDF, the document defines the sheet size and
+        // template assets. Convert identical paper just once, even across
+        // different page IDs. Split sheets can always reuse their own layer.
+        let key = if p.scene.is_none() && p.source.is_none() && p.markup.svg.is_empty() {
+            ArtworkKey::Paper(std::ptr::from_ref(item.doc), p.template.trim())
+        } else {
+            ArtworkKey::Sheet(std::ptr::from_ref(p))
+        };
         let (id, matrix) = if let Some(&layer) = self.artwork.get(&key) {
             layer
         } else {
@@ -462,7 +722,7 @@ impl<'a> Builder<'a> {
 
     fn insert(
         &mut self,
-        item: &OutputPage<'_>,
+        item: &OutputPage<'a>,
         position: usize,
         check: &mut Check<'_>,
     ) -> Result<()> {
@@ -484,8 +744,21 @@ impl<'a> Builder<'a> {
     }
 
     fn bind_links(&mut self, check: &mut Check<'_>) -> Result<()> {
+        // Only controls for existing artwork may survive. A switch on a
+        // selected page must not pull an omitted page's layer into the file.
+        let mut selected = HashSet::new();
+        if self.sources.iter().any(|s| s.layers.is_some()) {
+            check()?;
+            selected.extend(self.pdf.traverse_objects(|_| {}));
+        }
         for source in &mut self.sources {
-            source.links.bind(&mut self.pdf, check)?;
+            source.links.bind(&mut self.pdf, check, &|id| {
+                selected.contains(&id)
+                    && source
+                        .layers
+                        .as_ref()
+                        .is_some_and(|layers| layers.visible.contains_key(&id))
+            })?;
         }
         Ok(())
     }
@@ -537,6 +810,7 @@ pub fn assemble_to_checked(
     let mut out = super::output::Limited::new(writer, limit.min(LIMIT));
     finish(
         builder.pdf,
+        &builder.sources,
         builder.warnings,
         &mut out,
         || progress(items.len(), items.len()),
@@ -583,6 +857,7 @@ pub(super) fn individual(
         }
         finish(
             part,
+            &builder.sources,
             std::mem::take(&mut builder.warnings),
             writer,
             progress,
@@ -593,6 +868,7 @@ pub(super) fn individual(
 
 fn finish(
     mut pdf: Pdf,
+    sources: &[Source],
     warnings: Vec<String>,
     mut writer: &mut dyn std::io::Write,
     mut progress: impl FnMut() -> Result<()>,
@@ -602,6 +878,7 @@ fn finish(
     progress()?;
     check()?;
     pdf.prune_objects();
+    Layers::apply(&mut pdf, sources)?;
     check()?;
     pdf.renumber_objects();
     progress()?;
@@ -623,4 +900,298 @@ fn finish(
         extension: "pdf",
         warnings,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::Format;
+    use std::io::{Cursor, Read};
+    use zip::ZipArchive;
+
+    fn layered(first_on: bool, annotation: bool) -> Result<Document> {
+        let mut pdf = Pdf::with_version("1.7");
+        let pages = pdf.new_object_id();
+        let mut children = Vec::new();
+        let mut layers = Vec::new();
+        for label in ["first", "second"] {
+            let group =
+                pdf.add_object(dictionary! {"Type"=>"OCG", "Name"=>Object::string_literal(label)});
+            layers.push(Object::Reference(group));
+            let content = pdf.add_object(Stream::new(
+                dictionary! {},
+                b"/OC /Layer BDC 0 0 1 rg 0 0 100 100 re f EMC".to_vec(),
+            ));
+            let resources = dictionary! {"Properties"=>dictionary!{"Layer"=>group}};
+            let mut page = dictionary! {
+                "Type"=>"Page", "Parent"=>pages, "Resources"=>resources, "Contents"=>content,
+                "MediaBox"=>vec![0.into(),0.into(),100.into(),100.into()]
+            };
+            if annotation {
+                let stroke = |y: i64| {
+                    dictionary! {
+                        "Type"=>"Annot", "Subtype"=>"Ink", "BS"=>dictionary!{"W"=>8},
+                        "Rect"=>vec![5.into(), (y-5).into(), 95.into(), (y+5).into()],
+                        "InkList"=>vec![Object::Array(vec![10.into(),y.into(),90.into(),y.into()])]
+                    }
+                };
+                let mut layer = stroke(50);
+                layer.set("OC", group);
+                let mut marks = vec![
+                    pdf.add_object(stroke(75)).into(),
+                    pdf.add_object(layer).into(),
+                ];
+                if label == "second" {
+                    let mut conditional = stroke(25);
+                    conditional.set("OC", dictionary! {"Type"=>"OCMD", "OCGs"=>group});
+                    marks.push(pdf.add_object(conditional).into());
+                }
+                page.set("Annots", marks);
+            }
+            children.push(Object::Reference(pdf.add_object(page)));
+        }
+        let rule = dictionary! {"Event"=>"Print","Category"=>vec!["Print".into()]};
+        let mut config = dictionary! {"AS"=>vec![Object::Dictionary(rule)]};
+        if !annotation {
+            let radio = pdf.add_object(Object::Array(layers.clone()));
+            config.set("RBGroups", vec![Object::Reference(radio)]);
+            let mut links = Vec::new();
+            // One valid switch and one invalid page reference. Neither a
+            // malformed target nor a chained action may retain another page.
+            for target in [layers[1].clone(), children[1].clone()] {
+                let switch = dictionary! {
+                    "S"=>"SetOCGState", "State"=>vec!["ON".into(), target], "PreserveRB"=>true,
+                    "Next"=>dictionary!{"S"=>"GoTo", "D"=>vec![children[1].clone(),"Fit".into()]}
+                };
+                links.push(Object::Reference(pdf.add_object(dictionary! {
+                    "Type"=>"Annot","Subtype"=>"Link","Rect"=>vec![0.into(),0.into(),10.into(),10.into()],
+                    "A"=>switch
+                })));
+            }
+            pdf.get_dictionary_mut(children[0].as_reference()?)?
+                .set("Annots", links);
+        }
+        pdf.objects.insert(
+            pages,
+            dictionary! {"Type"=>"Pages","Kids"=>children,"Count"=>2}.into(),
+        );
+        if first_on {
+            config.set("BaseState", "OFF");
+            config.set("ON", vec![layers[0].clone()]);
+        } else {
+            config.set("OFF", vec![layers[0].clone()]);
+            config.set("Locked", vec![layers[0].clone()]);
+        }
+        let properties = pdf.add_object(dictionary! {"OCGs"=>layers,"D"=>config});
+        let catalog = pdf
+            .add_object(dictionary! {"Type"=>"Catalog","Pages"=>pages,"OCProperties"=>properties});
+        pdf.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes)?;
+        Document::local_pdf(bytes)
+    }
+
+    #[test]
+    fn mixed_pdf_layers_keep_their_visibility_without_omitted_groups() -> Result<()> {
+        let hidden = layered(false, false)?;
+        let visible = layered(true, false)?;
+        let pages = [&hidden, &visible].map(|doc| OutputPage {
+            doc,
+            index: 0,
+            crop: [0.; 4],
+            note: None,
+        });
+        let out = assemble(&pages, |_, _| Ok(()))?;
+        let pdf = Pdf::load_mem(&out.bytes)?;
+        let props = pdf.catalog()?.get_deref(b"OCProperties", &pdf)?.as_dict()?;
+        let groups = props.get(b"OCGs")?.as_array()?;
+        assert_eq!(groups.len(), 2);
+        let config = props.get(b"D")?.as_dict()?;
+        assert_eq!(config.get(b"OFF")?.as_array()?, &groups[..1]);
+        assert_eq!(config.get(b"Locked")?.as_array()?, &groups[..1]);
+        let rules = config.get(b"AS")?.as_array()?;
+        assert_eq!(rules.len(), 2);
+        for (rule, group) in rules.iter().zip(groups) {
+            let name = pdf
+                .get_dictionary(group.as_reference()?)?
+                .get(b"Name")?
+                .as_str()?;
+            assert_eq!(name, b"first");
+            assert_eq!(
+                rule.as_dict()?.get(b"OCGs")?.as_array()?,
+                std::slice::from_ref(group)
+            );
+        }
+        #[cfg(target_vendor = "apple")]
+        {
+            let exported = Document::local_pdf(out.bytes)?;
+            assert_eq!(exported.render(0, 100)?.get_pixel(50, 50).0, [255; 4]);
+            assert_eq!(
+                exported.render(1, 100)?.get_pixel(50, 50).0,
+                [0, 0, 255, 255]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn individual_pdf_layers_are_scoped_to_each_zip_entry() -> Result<()> {
+        let doc = layered(false, false)?;
+        let out = doc.export(Format::PdfZip, &[0, 1], "Layers", |_, _| Ok(()))?;
+        let mut archive = ZipArchive::new(Cursor::new(out.bytes))?;
+        for i in 0..2 {
+            let mut bytes = Vec::new();
+            archive.by_index(i)?.read_to_end(&mut bytes)?;
+            let pdf = Pdf::load_mem(&bytes)?;
+            let props = pdf.catalog()?.get_deref(b"OCProperties", &pdf)?.as_dict()?;
+            assert_eq!(props.get(b"OCGs")?.as_array()?.len(), 1);
+            let config = props.get(b"D")?.as_dict()?;
+            assert_eq!(config.get(b"OFF")?.as_array()?.len(), 1 - i);
+            assert!(config.get(b"RBGroups")?.as_array()?.is_empty());
+            assert!(pdf.get_page_annotations(pdf.get_pages()[&1])?.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn layer_switches_are_scoped_to_their_selection_and_source() -> Result<()> {
+        // Each page uses one layer. The first page switches to the second
+        // layer only when the second page is part of the same export.
+        let first = layered(true, false)?;
+        let second = Document::local_pdf(first.original().unwrap().to_vec())?;
+        let plan = [
+            (&first, 0),
+            (&second, 0),
+            (&first, 1),
+            (&second, 1),
+            (&first, 0),
+        ]
+        .map(|(doc, index)| OutputPage {
+            doc,
+            index,
+            crop: [0.; 4],
+            note: None,
+        });
+        let out = assemble(&plan, |_, _| Ok(()))?;
+        let pdf = Pdf::load_mem(&out.bytes)?;
+        let properties = pdf.catalog()?.get(b"OCProperties")?.as_dict()?;
+        assert_eq!(properties.get(b"OCGs")?.as_array()?.len(), 4);
+        let defaults = properties.get(b"D")?.as_dict()?;
+        let radio = defaults.get(b"RBGroups")?.as_array()?;
+        assert_eq!(radio.len(), 2);
+        let off = defaults.get(b"OFF")?.as_array()?;
+        assert_eq!(off.len(), 2);
+        assert_ne!(off[0], off[1]);
+        let pages = pdf.get_pages();
+        for (page, copy) in [(1, 0), (2, 1), (5, 0)] {
+            let links = pdf.get_page_annotations(pages[&page])?;
+            assert_eq!(links.len(), 1);
+            let action = links[0].get(b"A")?.as_dict()?;
+            assert_eq!(action.get(b"S")?.as_name()?, b"SetOCGState");
+            assert!(action.get(b"PreserveRB")?.as_bool()?);
+            assert!(!action.has(b"Next"));
+            let state = action.get(b"State")?.as_array()?;
+            assert_eq!(state[0].as_name()?, b"ON");
+            assert_eq!(state[1], off[copy]);
+            assert_eq!(radio[copy].as_array()?[1], state[1]);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn previews_keep_plain_and_visible_ink_and_warn_about_uncertain_ink() -> Result<()> {
+        for first_on in [false, true] {
+            let doc = layered(first_on, true)?;
+            for (index, shown) in [first_on, !first_on].into_iter().enumerate() {
+                let markup = &doc.pages[index].markup;
+                assert_eq!(markup.svg.matches("<path ").count(), 1 + usize::from(shown));
+                assert_eq!(markup.incomplete, index == 1);
+                #[cfg(target_vendor = "apple")]
+                {
+                    let image = doc.render(index, 100)?;
+                    let black = |y| image.get_pixel(50, y).0 == [0, 0, 0, 255];
+                    assert!(black(25), "plain annotation");
+                    assert_eq!(black(50), shown, "layered annotation");
+                    assert!(!black(75), "uncertain annotation");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn layered_annotations_are_never_flattened_unconditionally() -> Result<()> {
+        let doc = layered(false, true)?;
+        let error = doc
+            .export(Format::Pdf, &[0], "Layers", |_, _| Ok(()))
+            .err()
+            .unwrap();
+        assert!(error.to_string().contains("layered PDF annotations"));
+        assert!(
+            doc.export(Format::OriginalPdf, &[], "Layers", |_, _| Ok(()))
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn plain_sheets_reuse_their_own_documents_template_only() -> Result<()> {
+        let notebook = || {
+            Document::open(
+                "n",
+                BTreeMap::from([
+                    (
+                        "n.content".into(),
+                        br#"{"pages":["a","b","c","d"]}"#.to_vec(),
+                    ),
+                    (
+                        "n.pagedata".into(),
+                        "\u{feff}P Grid small\nBlank\nP Grid small\nP Grid small\n"
+                            .as_bytes()
+                            .to_vec(),
+                    ),
+                ]),
+            )
+        };
+        let mut doc = notebook()?;
+        let other = notebook()?;
+        doc.pages[3].markup.svg = r#"<rect width="12" height="12" fill="red"/>"#.into();
+        let page = |index| OutputPage {
+            doc: &doc,
+            index,
+            crop: [0.; 4],
+            note: None,
+        };
+        let pages = [
+            page(0),
+            page(1),
+            page(2),
+            page(3),
+            OutputPage {
+                doc: &other,
+                ..page(0)
+            },
+            OutputPage {
+                crop: [10., 0., 0., 0.],
+                ..page(3)
+            },
+        ];
+        let out = assemble(&pages, |_, _| Ok(()))?;
+        assert!(out.warnings.is_empty());
+        let pdf = Pdf::load_mem(&out.bytes)?;
+        let mut forms = Vec::new();
+        for id in pdf.page_iter() {
+            let resources = pdf.get_dictionary(id)?.get(b"Resources")?.as_dict()?;
+            let objects = resources.get(b"XObject")?.as_dict()?;
+            forms.push(objects.get(b"Ink")?.as_reference()?);
+        }
+        assert_eq!(forms.len(), pages.len());
+        assert_eq!(forms[0], forms[2]);
+        assert_ne!(forms[0], forms[1]);
+        assert_ne!(forms[0], forms[3]);
+        assert_ne!(forms[0], forms[4]);
+        assert_eq!(forms[3], forms[5]);
+        Ok(())
+    }
 }

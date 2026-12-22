@@ -18,7 +18,7 @@ func Load(path string, value any) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || info.Size() > maxStateSize {
+	if !info.Mode().IsRegular() || info.Size() < 0 || info.Size() > maxStateSize {
 		return errors.New("invalid state file")
 	}
 	switch value.(type) {
@@ -33,18 +33,24 @@ func Load(path string, value any) error {
 	}
 	defer f.Close()
 	current, err := f.Stat()
-	if err != nil || !os.SameFile(info, current) {
+	if err != nil || !os.SameFile(info, current) || current.Size() != info.Size() {
 		return errors.New("state file changed during open")
 	}
-	raw, err := io.ReadAll(io.LimitReader(f, maxStateSize+1))
-	if err != nil {
+	return decodeState(f, info.Size(), value)
+}
+
+func decodeState(f io.Reader, size int64, value any) error {
+	// Native sync reads one state file per distinct object. Allocate only
+	// its checked size and reject short reads or an unexpected suffix.
+	raw := make([]byte, size+1)
+	defer clear(raw)
+	if _, err := io.ReadFull(f, raw[:size]); err != nil {
 		return err
 	}
-	defer clear(raw)
-	if len(raw) > maxStateSize {
-		return errors.New("state exceeds size limit")
+	if n, err := f.Read(raw[size:]); n != 0 || err != io.EOF {
+		return errors.New("state file changed during read")
 	}
-	if err = json.Unmarshal(raw, value); err != nil {
+	if err := json.Unmarshal(raw[:size], value); err != nil {
 		return errors.New("invalid state JSON")
 	}
 	if v, ok := value.(validated); ok {

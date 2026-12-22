@@ -301,6 +301,36 @@ func removeOptional(name string) error {
 	return err
 }
 
+// Both reads and storage accounting open the optional preview so an
+// unreadable file cannot be mistaken for an absent one. The vault stripe
+// keeps the file stable between Stat and ReadFull.
+func proposalPreview(path string, readBody bool) ([]byte, int64, error) {
+	f, err := os.Open(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, 0, nil
+	}
+	if err != nil {
+		return nil, 0, err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, 0, err
+	}
+	n := info.Size()
+	if !info.Mode().IsRegular() || n < wire.MinProposalSize || n > wire.MaxProposalHeader+wire.MinProposalSize {
+		return nil, 0, errDamaged
+	}
+	if !readBody {
+		return nil, n, nil
+	}
+	body := make([]byte, n)
+	if _, err := io.ReadFull(f, body); err != nil {
+		return nil, 0, err
+	}
+	return body, n, nil
+}
+
 // The tablet's list and long poll only need IDs and conflict flags.
 func (s *Store) proposalIndexLocked(id string, includePreviews bool) ([]proposalEntry, error) {
 	dir := s.vaultDir(id)
@@ -321,8 +351,8 @@ func (s *Store) proposalIndexLocked(id string, includePreviews bool) ([]proposal
 		prefix := filepath.Join(infoDir, file.Name())
 		var preview []byte
 		if includePreviews {
-			preview, err = readSmall(prefix+".preview", wire.MaxProposalHeader+wire.MinProposalSize)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
+			preview, _, err = proposalPreview(prefix+".preview", true)
+			if err != nil {
 				return nil, err
 			}
 		}
@@ -356,6 +386,7 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 	defer timer.Stop()
 	mu := s.stripe(id)
 	expired := false
+	details := r.Header.Get("X-Rmcsv-Watch-Details") == "1"
 	for {
 		mu.Lock()
 		index, err := s.proposalIndexLocked(id, false)
@@ -375,16 +406,29 @@ func (s *Store) watchProposals(w http.ResponseWriter, r *http.Request, id, token
 		}
 		// A changed sharing selection wakes the tablet even with an empty
 		// proposal queue. Its own automatic snapshot PUT keeps this cursor.
+		var selection string
 		if m, ok := r.Context().Value(mcpWatchKey{}).(*mcpService); ok {
 			if g, err := m.loadGrant(id); err == nil && g.autoRefresh() {
 				io.WriteString(h, "chatgpt:"+g.Connection+":"+g.AutoSelection)
 				if g.All {
+					io.WriteString(h, ":projection:"+strconv.Itoa(wire.MCPProjectionVersion))
+					if details && len(index) == 0 {
+						selection = hex.EncodeToString(h.Sum(nil))
+					}
 					io.WriteString(h, ":ink:"+m.inkGeneration(id))
 				}
 			}
 		}
 		current := hex.EncodeToString(h.Sum(nil))
 		if expired || current != cursor {
+			// Keep the long-poll cursor identical for all clients. Only an
+			// empty queue can carry the optional selection and checkpoint
+			// hint. A native commit alone must never wake this poll.
+			if selection != "" {
+				if head, err := s.latestLocked(id); err == nil {
+					current += ":" + selection + ":" + head.ID()
+				}
+			}
 			mu.Unlock()
 			w.Header().Set("Content-Type", "text/plain")
 			io.WriteString(w, current)

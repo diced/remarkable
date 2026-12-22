@@ -2,15 +2,51 @@ import type { RmParagraph, RmText, RmTextSpan } from 'remarkable-rm';
 import { escapeText } from './templates';
 import sans from '@fontsource-variable/noto-sans/files/noto-sans-latin-wght-normal.woff2?inline';
 import serif from '@fontsource-variable/eb-garamond/files/eb-garamond-latin-wght-normal.woff2?inline';
+import ranges from '@fontsource-variable/noto-sans/unicode.json?raw';
+// A relative path keeps Vite from treating the extensionless licenses as
+// external JavaScript modules in the Node bundle.
+import sansLicense from '../../node_modules/@fontsource-variable/noto-sans/LICENSE?raw';
+import serifLicense from '../../node_modules/@fontsource-variable/eb-garamond/LICENSE?raw';
 
 type Anchor = { x: number; y: number };
 const families = { NotebookSans: sans, NotebookSerif: serif };
-const css = Object.entries(families)
-  .map(
-    ([name, url]) =>
-      '@font-face{font-family:' + name + ";font-weight:100 900;src:url('" + url + "') format('woff2')}",
-  )
-  .join('');
+const subsets = {
+  'latin-ext': () =>
+    import('@fontsource-variable/noto-sans/files/noto-sans-latin-ext-wght-normal.woff2?inline'),
+  greek: () => import('@fontsource-variable/noto-sans/files/noto-sans-greek-wght-normal.woff2?inline'),
+  'greek-ext': () =>
+    import('@fontsource-variable/noto-sans/files/noto-sans-greek-ext-wght-normal.woff2?inline'),
+  cyrillic: () => import('@fontsource-variable/noto-sans/files/noto-sans-cyrillic-wght-normal.woff2?inline'),
+  'cyrillic-ext': () =>
+    import('@fontsource-variable/noto-sans/files/noto-sans-cyrillic-ext-wght-normal.woff2?inline'),
+  devanagari: () =>
+    import('@fontsource-variable/noto-sans/files/noto-sans-devanagari-wght-normal.woff2?inline'),
+  vietnamese: () =>
+    import('@fontsource-variable/noto-sans/files/noto-sans-vietnamese-wght-normal.woff2?inline'),
+};
+type Subset = keyof typeof subsets;
+const coverage = new Map<string, Subset | 'latin'>();
+const unicode = JSON.parse(ranges) as Record<Subset | 'latin', string>;
+// Use the ranges shipped alongside the exact Fontsource font files. Prefer
+// the base font for overlapping characters such as punctuation.
+for (const name of [...(Object.keys(subsets) as Subset[]), 'latin' as const]) {
+  for (const part of unicode[name].split(',')) {
+    const [first, last = first] = part
+      .slice(2)
+      .split('-')
+      .map((v) => parseInt(v, 16));
+    for (let i = first; i <= last; i++) coverage.set(String.fromCodePoint(i), name);
+  }
+}
+const fontCSS = (name: string, url: string) =>
+  '@font-face{font-family:' + name + ";font-weight:100 900;src:url('" + url + "') format('woff2')}";
+const css =
+  '/*' +
+  escapeText(sansLicense + '\n' + serifLicense) +
+  '*/' +
+  Object.entries(families)
+    .map(([name, url]) => fontCSS(name, url))
+    .join('');
 const decoderSteps: Record<RmParagraph['style'], number> = {
   plain: 70,
   heading: 150,
@@ -27,14 +63,92 @@ const startID = '0:281474976710654',
 // oxlint-disable-next-line no-control-regex
 const xmlText = (s: string) => escapeText(s.replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, ''));
 
-export async function layoutText(text: RmText, decoded: Map<string, number>, requested: Set<string>) {
+const loading = new Map<string, Promise<string>>();
+function loadFont(name: string, source: () => Promise<string>) {
+  const existing = loading.get(name);
+  if (existing) return existing;
   const fontset = (self as unknown as { fonts: FontFaceSet }).fonts;
-  await Promise.all(
-    Object.entries(families).map(async ([name, url]) => {
+  const pending = source()
+    .then(async (url) => {
       const face = await new FontFace(name, 'url(' + url + ')', { weight: '100 900' }).load();
       fontset.add(face);
+      return url;
+    })
+    .catch((error) => {
+      loading.delete(name);
+      throw error;
+    });
+  loading.set(name, pending);
+  return pending;
+}
+
+export async function notebookFonts() {
+  await Promise.all(Object.entries(families).map(([name, url]) => loadFont(name, async () => url)));
+}
+
+async function pageFonts(text: RmText) {
+  const used = new Set<Subset>();
+  const warnings: string[] = [];
+  let missing = false;
+  let retryable = false;
+  for (const p of text.paragraphs)
+    for (const span of p.spans) {
+      for (const char of span.text.normalize('NFC')) {
+        const subset = coverage.get(char);
+        if (subset && subset !== 'latin') used.add(subset);
+        else if (!subset && !/\s/u.test(char)) missing = true;
+      }
+    }
+  const faces = await Promise.all(
+    [...used].map(async (subset) => {
+      const name = 'Notebook-' + subset;
+      try {
+        const url = await loadFont(name, async () => (await subsets[subset]()).default);
+        return fontCSS(name, url);
+      } catch {
+        used.delete(subset);
+        retryable = true;
+        return '';
+      }
     }),
   );
+  if (retryable) warnings.push('Some notebook fonts could not be loaded. Typed text may look different.');
+  if (missing)
+    warnings.push(
+      'Some typed characters may appear as boxes because the offline fonts do not cover them.' +
+        (import.meta.env.SSR ? ' Use read_pages with mode ocr for the original text.' : ''),
+    );
+
+  // Skia uses the first font in an SVG font-family list. Select each run
+  // explicitly, keeping the original word and anchor positions intact.
+  function runs(word: string) {
+    if (!used.size) return xmlText(word);
+    let result = '',
+      current: Subset | undefined;
+    for (const char of xmlText(word)) {
+      const subset = coverage.get(char);
+      const next = subset && subset !== 'latin' && used.has(subset) ? subset : undefined;
+      if (current !== next) {
+        if (current) result += '</tspan>';
+        if (next) result += '<tspan font-family="Notebook-' + next + '">';
+        current = next;
+      }
+      result += char;
+    }
+    return current ? result + '</tspan>' : result;
+  }
+  return {
+    runs,
+    warnings,
+    retryable,
+    css: css + faces.join(''),
+    fallback: [...used].map((s) => ', Notebook-' + s).join(''),
+  };
+}
+
+export async function layoutText(text: RmText, decoded: Map<string, number>, requested: Set<string>) {
+  await notebookFonts();
+  const fonts = await pageFonts(text);
   const ctx = new OffscreenCanvas(1, 1).getContext('2d')!;
   const anchors = new Map<string, Anchor>();
   // The decoder indexes live character IDs in reading order under each paragraph's original Y.
@@ -45,7 +159,7 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
     if (row) row.push(id);
     else idsByRow.set(y, [id]);
   }
-  const out: string[] = ['<style>' + css + '</style>'];
+  const out: string[] = ['<style>' + fonts.css + '</style>'];
   const left = text.position.x + 4,
     width = Math.max(32, text.width - 8);
   if (![left, width, text.position.y].every((v) => Number.isFinite(v) && Math.abs(v) < 131072))
@@ -97,20 +211,24 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
     }
     if (para.style === 'numbered') ordinal++;
     else ordinal = 0;
-    if (listed) {
-      const mark = ordinal
-        ? ordinal + '.'
-        : para.style.startsWith('checkbox')
-          ? para.style === 'checkbox'
-            ? '☐'
-            : '☑'
-          : '•';
+    if (para.style.startsWith('checkbox')) {
+      const l = x - 36,
+        t = baseline - 23;
+      out.push(
+        `<rect x="${l}" y="${t}" width="22" height="22" fill="none" stroke="#000000" stroke-width="2"/>`,
+      );
+      if (para.style === 'checkbox-checked')
+        out.push(
+          `<polyline points="${l + 4},${t + 11} ${l + 9},${t + 16} ${l + 18},${t + 5}" fill="none" stroke="#000000" stroke-width="3"/>`,
+        );
+    } else if (listed) {
+      const mark = ordinal ? ordinal + '.' : '•';
       out.push(
         '<text x="' +
           (x - 12) +
           '" y="' +
           baseline +
-          '" text-anchor="end" font-size="' +
+          '" font-family="NotebookSans" text-anchor="end" font-size="' +
           size +
           '">' +
           mark +
@@ -130,7 +248,7 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
         return;
       }
       const weight = span.bold ? 700 : subheading ? 500 : 400;
-      ctx.font = (span.italic ? 'italic ' : '') + weight + ' ' + size + 'px ' + family;
+      ctx.font = (span.italic ? 'italic ' : '') + weight + ' ' + size + 'px ' + family + fonts.fallback;
       // The original renderer calibrates the substitute fonts to the tablet's glyph widths.
       const stretch = heading
         ? span.bold
@@ -145,7 +263,8 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
             : span.bold
               ? 0.9528
               : 0.9687;
-      const advance = ctx.measureText(word).width * stretch;
+      const display = word.normalize('NFC');
+      const advance = ctx.measureText(display).width * stretch;
       if (advance > column && word.length > 1 && word.trim() && [...word].length > 1) {
         for (const char of word) token(char, span);
         return;
@@ -177,7 +296,7 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
         '" lengthAdjust="spacingAndGlyphs"' +
         attrs +
         '>' +
-        xmlText(word) +
+        fonts.runs(display) +
         '</tspan>';
       columnX += advance;
     }
@@ -192,5 +311,11 @@ export async function layoutText(text: RmText, decoded: Map<string, number>, req
     anchors.set('0:0', first);
   }
   if (last) anchors.set(endID, last);
-  return { drawing: out.join(''), anchors, bottom: baseline + descent + 24 };
+  return {
+    drawing: out.join(''),
+    anchors,
+    bottom: baseline + descent + 24,
+    warnings: fonts.warnings,
+    retryable: fonts.retryable,
+  };
 }

@@ -134,7 +134,7 @@ func serve(dir, socket, addr string, discovery bool) error {
 	defer tcp.Close()
 	config := serverTLS(cert, h)
 	go acceptConnections(local, func(c net.Conn) {
-		go stream(clipboardStream{c, transport.SyncWriter{Conn: c}, c}, h, tablet, "")
+		go stream(c, h, tablet, "")
 	})
 	slots := make(chan struct{}, 8)
 	go acceptConnections(tcp, func(c net.Conn) {

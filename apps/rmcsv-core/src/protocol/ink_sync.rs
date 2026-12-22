@@ -32,6 +32,18 @@ impl InkInventory {
             .get(&slot.handle)
             .is_some_and(|v| *v == hex::encode(slot.version))
     }
+
+    // One handle per book. Either projection can supply lines for reuse,
+    // but the reader checks their sheet fingerprints before using them.
+    pub fn lookup(&self, client: &Client, id: &str, source: &[u8; 32]) -> Option<InkSlot> {
+        let slot = client.ink_slot(id, source).ok()?;
+        self.records.get(&slot.handle)?;
+        if self.contains(&slot) {
+            return Some(slot);
+        }
+        let updated = client.ink_slot_for_order(id, source, true).ok()?;
+        self.contains(&updated).then_some(updated)
+    }
 }
 
 impl InkSlot {
@@ -56,6 +68,15 @@ fn identifier(master: &[u8], domain: &[u8], info: &[u8]) -> Result<[u8; 32]> {
 
 impl Client {
     pub fn ink_slot(&self, id: &str, source: &[u8; 32]) -> Result<InkSlot> {
+        self.ink_slot_for_order(id, source, false)
+    }
+
+    pub fn ink_slot_for_order(
+        &self,
+        id: &str,
+        source: &[u8; 32],
+        order_v2: bool,
+    ) -> Result<InkSlot> {
         self.active()?;
         ensure!(document_id(id), "Invalid document.");
         let address = identifier(
@@ -66,7 +87,12 @@ impl Client {
         let mut context = [0; 64];
         context[..32].copy_from_slice(&address);
         context[32..].copy_from_slice(source);
-        let version = identifier(self.key(), b"rmcsv/v2/handwriting/version/v1", &context)?;
+        let domain = if order_v2 {
+            b"rmcsv/v2/handwriting/version/v2"
+        } else {
+            b"rmcsv/v2/handwriting/version/v1"
+        };
+        let version = identifier(self.key(), domain, &context)?;
         Ok(InkSlot {
             handle: hex::encode(address),
             version,

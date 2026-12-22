@@ -201,6 +201,10 @@ impl Session {
             .is_some_and(|client| self.prefs.ink_sync_vault.as_deref() == Some(client.vault_id()))
     }
 
+    pub fn handwriting_target(&self, item: &crate::protocol::Document) -> handwriting::Target {
+        self.open_books.target(self.generation, item)
+    }
+
     pub fn toggle_handwriting_sync(&mut self, cx: &mut Context<Self>) {
         if self.storage.clearing.is_some() || self.storage.removing_shared {
             return;
@@ -347,7 +351,10 @@ impl Session {
             .collect();
         docs.sort_unstable_by_key(|d| std::cmp::Reverse(d.modified));
         let total = docs.len();
-        let targets = docs.into_iter().map(handwriting::Target::from).collect();
+        let targets = docs
+            .into_iter()
+            .map(|doc| self.handwriting_target(doc))
+            .collect();
         let revision = self.revision;
         self.indexing.timer = None;
         let action = if sync_only { "Syncing" } else { "Indexing" };

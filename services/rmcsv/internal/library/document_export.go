@@ -56,8 +56,17 @@ func ExportDocument(ctx context.Context, a *vault.Access, id, dest string) (*vau
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(staged.Name())
-	defer staged.Close()
+	original, err := staged.Stat()
+	if err != nil {
+		staged.Close()
+		return nil, err
+	}
+	defer func() {
+		staged.Close()
+		if sameStage(staged.Name(), original) {
+			_ = os.Remove(staged.Name())
+		}
+	}()
 	h, err := WriteDocument(ctx, a, id, staged)
 	if err != nil {
 		return nil, err
@@ -70,6 +79,9 @@ func ExportDocument(ctx context.Context, a *vault.Access, id, dest string) (*vau
 	}
 	if err = ctx.Err(); err != nil {
 		return nil, err
+	}
+	if !sameStage(staged.Name(), original) {
+		return nil, errors.New("export staging file changed")
 	}
 	if err = os.Link(staged.Name(), dest); err != nil {
 		return nil, err
@@ -131,12 +143,15 @@ func WriteDocument(ctx context.Context, a *vault.Access, id string, output io.Wr
 			_, err = w.Write(raw)
 			return err
 		}
-		return streamFileChunks(ctx, a, key, e, w, chunks)
+		return downloadFile(ctx, a, key, e, w, chunks)
 	})
 	if err != nil {
 		return nil, err
 	}
 	if err = archive.Close(); err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	return h, nil
@@ -159,7 +174,10 @@ func OriginalPDF(ctx context.Context, a *vault.Access, id string, out io.Writer)
 	if !ok || pdf.Dir {
 		return nil, errors.New("document has no original PDF")
 	}
-	if err = streamFile(ctx, a, epochKey(a, m.Epoch), *pdf, out); err != nil {
+	if err = downloadFile(ctx, a, epochKey(a, m.Epoch), *pdf, out, nil); err != nil {
+		return nil, err
+	}
+	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
 	return h, nil

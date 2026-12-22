@@ -1,5 +1,5 @@
 //! Core Graphics owns PDF decoding. Page references never outlive their document.
-use super::markup::Markup;
+use super::markup::{Markup, Reader};
 use anyhow::{Context, Result, ensure};
 use core_graphics::{
     base::kCGImageAlphaPremultipliedLast,
@@ -27,8 +27,10 @@ unsafe extern "C" {
     fn CGPDFDocumentRelease(document: Ref);
     fn CGPDFDocumentIsUnlocked(document: Ref) -> bool;
     fn CGPDFDocumentGetNumberOfPages(document: Ref) -> usize;
+    fn CGPDFDocumentGetCatalog(document: Ref) -> Ref;
     fn CGPDFDocumentGetPage(document: Ref, one_based: usize) -> Ref;
     fn CGPDFPageGetDictionary(page: Ref) -> Ref;
+    fn CGPDFDictionaryGetObject(dict: Ref, key: *const c_char, value: *mut Ref) -> bool;
     fn CGPDFDictionaryGetNumber(dict: Ref, key: *const c_char, value: *mut f64) -> bool;
     fn CGPDFDictionaryGetArray(dict: Ref, key: *const c_char, array: *mut Ref) -> bool;
     fn CGPDFDictionaryGetDictionary(dict: Ref, key: *const c_char, value: *mut Ref) -> bool;
@@ -158,6 +160,13 @@ pub(super) struct Dict<'a>(Ref, PhantomData<&'a Pdf<'a>>);
 pub(super) struct Array<'a>(Ref, PhantomData<&'a Pdf<'a>>);
 
 impl<'a> Dict<'a> {
+    pub fn has(&self, key: &CStr) -> bool {
+        let mut value = null_mut();
+        unsafe { CGPDFDictionaryGetObject(self.0, key.as_ptr(), &mut value) }
+    }
+    pub fn identity(&self) -> usize {
+        self.0.addr()
+    }
     pub fn dict(&self, key: &CStr) -> Option<Self> {
         let mut ptr = null_mut();
         unsafe { CGPDFDictionaryGetDictionary(self.0, key.as_ptr(), &mut ptr) }
@@ -208,6 +217,8 @@ impl<'a> Array<'a> {
 pub(super) struct Pdf<'a> {
     ptr: NonNull<c_void>,
     _buffer: PhantomData<&'a [u8]>,
+    #[cfg(target_os = "macos")]
+    media: std::cell::OnceCell<Vec<Option<(f64, f64)>>>,
 }
 impl Drop for Pdf<'_> {
     fn drop(&mut self) {
@@ -225,6 +236,8 @@ impl<'a> Pdf<'a> {
         let doc = Self {
             ptr,
             _buffer: PhantomData,
+            #[cfg(target_os = "macos")]
+            media: std::cell::OnceCell::new(),
         };
         ensure!(
             unsafe { CGPDFDocumentIsUnlocked(ptr.as_ptr()) },
@@ -236,6 +249,10 @@ impl<'a> Pdf<'a> {
 
     pub fn len(&self) -> usize {
         unsafe { CGPDFDocumentGetNumberOfPages(self.ptr.as_ptr()) }
+    }
+    pub fn catalog(&self) -> Option<Dict<'_>> {
+        let ptr = unsafe { CGPDFDocumentGetCatalog(self.ptr.as_ptr()) };
+        (!ptr.is_null()).then_some(Dict(ptr, PhantomData))
     }
     fn dictionary(&self, page: Ref) -> Option<Dict<'_>> {
         let ptr = unsafe { CGPDFPageGetDictionary(page) };
@@ -273,7 +290,70 @@ impl<'a> Pdf<'a> {
         })
     }
 
-    pub fn inspect(&self, index: usize, budget: &mut usize) -> Result<(f64, f64, Markup)> {
+    // Quartz walks a flat page tree from the start for each new page handle.
+    // Validate its order once so simple sheets can be measured directly.
+    // Drawing still uses Quartz's page handle and its full transform.
+    #[cfg(target_os = "macos")]
+    fn media_sizes(&self) -> Option<Vec<Option<(f64, f64)>>> {
+        let catalog = self.catalog()?;
+        let root = catalog.dict(c"Pages")?;
+        let kids = root.array(c"Kids")?;
+        let count = kids.len();
+        let modified =
+            |dict: &Dict<'_>| dict.has(c"CropBox") || dict.has(c"Rotate") || dict.has(c"UserUnit");
+        if catalog.name(c"Type")? != b"Catalog"
+            || root.name(c"Type")? != b"Pages"
+            || root.integer(c"Count")? != count as i64
+            || count != self.len()
+            || root.has(c"Parent")
+            || modified(&root)
+        {
+            return None;
+        }
+        let size = |page: &Dict<'_>| {
+            if modified(page) || (page.has(c"Annots") && page.array(c"Annots")?.len() != 0) {
+                return None;
+            }
+            let media = page.array(c"MediaBox")?;
+            if media.len() != 4 || media.number(0)? != 0. || media.number(1)? != 0. {
+                return None;
+            }
+            let (w, h) = (media.number(2)?, media.number(3)?);
+            (w > 0. && h > 0. && w <= 100_000. && h <= 100_000.).then_some((w, h))
+        };
+        let mut sizes = Vec::with_capacity(count);
+        for i in 0..count {
+            let page = kids.dict(i)?;
+            if page.name(c"Type")? != b"Page"
+                || page.has(c"Kids")
+                || page.has(c"Count")
+                || page.dict(c"Parent")?.identity() != root.identity()
+            {
+                return None;
+            }
+            sizes.push(size(&page));
+        }
+        Some(sizes)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn media_size(&self, index: usize) -> Option<(f64, f64)> {
+        self.media
+            .get_or_init(|| self.media_sizes().unwrap_or_default())
+            .get(index)
+            .copied()
+            .flatten()
+    }
+
+    pub fn inspect(&self, index: usize, reader: &mut Reader<'_>) -> Result<(f64, f64, Markup)> {
+        #[cfg(target_os = "macos")]
+        if let Some((w, h)) = self.media_size(index) {
+            return Ok((w, h, Markup::default()));
+        }
+        self.inspect_page(index, reader)
+    }
+
+    fn inspect_page(&self, index: usize, reader: &mut Reader<'_>) -> Result<(f64, f64, Markup)> {
         let page = self.page(index)?;
         let (w, h) = Self::drawing_size(page)?;
         // Quartz reports the box in PDF units. Ink placement and exported
@@ -283,7 +363,7 @@ impl<'a> Pdf<'a> {
         };
         let unit = dict.number(c"UserUnit").unwrap_or(1.);
         ensure!(unit.is_finite() && unit > 0., "Invalid PDF user unit");
-        let mut markup = Markup::read(dict, budget);
+        let mut markup = Markup::read(dict, reader);
         if !markup.svg.is_empty() {
             let source = CGRect::new(&CGPoint::new(0., 0.), &CGSize::new(w, h));
             let t = unsafe { CGPDFPageGetDrawingTransform(page, CROP_BOX, source, 0, true) };
@@ -323,6 +403,96 @@ impl<'a> Pdf<'a> {
         context.scale(w / pw, h / ph);
         context.concat_ctm(transform);
         unsafe { CGContextDrawPDFPage(context.as_ptr().cast(), page) };
+        Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use lopdf::{Dictionary, Document, Object, dictionary};
+
+    fn fixture(mut root: Dictionary, pages: Vec<Dictionary>) -> Result<Vec<u8>> {
+        let mut pdf = Document::with_version("1.7");
+        let tree = pdf.new_object_id();
+        let mut kids = Vec::new();
+        for attributes in pages {
+            let mut page = dictionary! {
+                "Type"=>"Page", "Parent"=>tree,
+                "MediaBox"=>vec![0.into(), 0.into(), 612.into(), 792.into()],
+            };
+            for (key, value) in attributes {
+                page.set(key, value);
+            }
+            kids.push(Object::Reference(pdf.add_object(page)));
+        }
+        root.set("Type", "Pages");
+        root.set("Count", kids.len() as i64);
+        root.set("Kids", kids);
+        pdf.objects.insert(tree, root.into());
+        let catalog = pdf.add_object(dictionary! {"Type"=>"Catalog", "Pages"=>tree});
+        pdf.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes)?;
+        Ok(bytes)
+    }
+
+    fn compare(pdf: &Pdf<'_>, index: usize, direct: bool) {
+        assert_eq!(pdf.media_size(index).is_some(), direct);
+        let actual = pdf.inspect(index, &mut Reader::new(pdf.catalog()));
+        let reference = pdf.inspect_page(index, &mut Reader::new(pdf.catalog()));
+        let result = |value: Result<(f64, f64, Markup)>| {
+            value
+                .map(|(w, h, marks)| (w, h, marks.svg, marks.incomplete))
+                .map_err(|e| e.to_string())
+        };
+        assert_eq!(result(actual), result(reference), "page {index}");
+    }
+
+    #[test]
+    fn direct_measurement_matches_quartz_and_preserves_exceptional_pages() -> Result<()> {
+        let crop = vec![10.into(), 20.into(), 300.into(), 400.into()];
+        let stroke = dictionary! {
+            "Subtype"=>"Ink", "InkList"=>vec![Object::Array(vec![1.into(),2.into(),3.into(),4.into()])],
+        };
+        let pages = vec![
+            dictionary! {},
+            dictionary! {"MediaBox"=>vec![0.into(),0.into(),317.25.into(),450.5.into()], "Annots"=>Vec::<Object>::new()},
+            dictionary! {"Rotate"=>90},
+            dictionary! {"CropBox"=>crop.clone()},
+            dictionary! {"UserUnit"=>1.5},
+            dictionary! {"Annots"=>vec![Object::Dictionary(stroke)]},
+            dictionary! {"Annots"=>42},
+            dictionary! {"MediaBox"=>crop},
+            dictionary! {"MediaBox"=>vec![0.into(),0.into(),0.into(),500.into()]},
+            dictionary! {"UserUnit"=>0},
+        ];
+        let bytes = fixture(dictionary! {}, pages)?;
+        let pdf = Pdf::open(&bytes)?;
+        for i in (0..=pdf.len()).rev() {
+            compare(&pdf, i, i < 2);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn inherited_settings_and_non_page_children_require_quartz() -> Result<()> {
+        for root in [
+            dictionary! {"Rotate"=>270},
+            dictionary! {"CropBox"=>vec![10.into(),20.into(),300.into(),400.into()]},
+            dictionary! {"UserUnit"=>2},
+        ] {
+            let bytes = fixture(root, vec![dictionary! {}])?;
+            compare(&Pdf::open(&bytes)?, 0, false);
+        }
+        for other in [
+            dictionary! {"Type"=>"Other"},
+            dictionary! {"Parent"=>dictionary!{"Type"=>"Pages"}},
+            dictionary! {"Kids"=>Vec::<Object>::new()},
+        ] {
+            let bytes = fixture(dictionary! {}, vec![dictionary! {}, other])?;
+            compare(&Pdf::open(&bytes)?, 0, false);
+        }
         Ok(())
     }
 }

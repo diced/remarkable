@@ -1,22 +1,26 @@
-import { parse, type RmItem } from 'remarkable-rm';
+import { parse, type RmItem, type RmStroke } from 'remarkable-rm';
 import { imageMarker, prepareNative, type Capture } from './nativeFormat';
 import { ballpointMask } from './ballpoint';
-import { penWidth, strokeSVG } from './strokes';
+import { eraserPath, palette, penWidth, strokeSVG } from './strokes';
 
 export interface NativeArtwork {
   offsetX: number;
   offsetY: number;
   drawing: string;
+  typed?: string;
   width: number;
   height: number;
+  baseHeight: number;
   hasMarks: boolean;
   warnings: string[];
+  retryable: boolean;
   images: string[];
   backgroundVisible: boolean;
   documentVisible: boolean;
 }
 const maxPoints = 240_000;
 const maxCharacters = 16_000_000;
+const pointsPerUnit = 0.317180616;
 
 export interface NativeImage {
   name: string;
@@ -51,20 +55,48 @@ function imageElement(image: Capture, index: number, asset: number, matrix: Nati
   return `<clipPath id="crop-${index}"><polygon points="${poly}"/></clipPath><g clip-path="url(#crop-${index})"><use href="#asset-${asset}" transform="matrix(${matrix.join(' ')})"/></g>`;
 }
 
+// v3/v5 recorded coordinates on the upright 1404 × 1872 screen. Match the
+// native reader's f32 frame, then convert PDF points back to paper units.
+function legacyFrame(width: number, height: number, source: boolean, landscape: boolean) {
+  const f32 = Math.fround;
+  const fit = Math.min(
+    f32((landscape ? 1872 : 1404) / f32(width * pointsPerUnit)),
+    f32((landscape ? 1404 : 1872) / f32(height * pointsPerUnit)),
+  );
+  const scale = source ? f32(1 / fit) : 1;
+  const units = source ? 1 / pointsPerUnit : 1;
+  const length = (v: number) => f32(v * scale) * units;
+  function coordinate(value: number, limit: number) {
+    const v = length(value);
+    // A rounding error at the paper edge must not add a five-millimetre margin.
+    return Math.abs(v - limit) < 0.01 ? limit : v;
+  }
+  return (stroke: RmStroke) => {
+    stroke.thicknessScale = length(stroke.thicknessScale);
+    for (const p of stroke.points) {
+      const { x, y } = p;
+      p.x = coordinate(landscape ? y : x, width);
+      p.y = coordinate(landscape ? f32(1404 - x) : y, height);
+      p.width = length(p.width);
+    }
+  };
+}
+
 export async function nativeArtwork(
   bytes: Uint8Array,
   requestedWidth?: number,
   requestedHeight?: number,
   sourcePage = false,
-  drawImage?: (image: NativeImage) => void,
+  landscape = false,
 ): Promise<NativeArtwork> {
   if (bytes.length > 8 * 1024 * 1024) throw Error('The native page exceeds the rendering limit.');
   const format = prepareNative(bytes);
   const doc = parse(format.input);
   const page = doc.pages[0];
   if (doc.pages.length !== 1) throw Error('Unexpected native page count.');
-  const width = (sourcePage ? requestedWidth : format.width) ?? requestedWidth ?? 1404;
-  const height = (sourcePage ? requestedHeight : format.height) ?? requestedHeight ?? 1872;
+  const width = (sourcePage ? requestedWidth : format.width) ?? requestedWidth ?? (landscape ? 1872 : 1404);
+  const height =
+    (sourcePage ? requestedHeight : format.height) ?? requestedHeight ?? (landscape ? 1404 : 1872);
   if (
     !Number.isFinite(width) ||
     !Number.isFinite(height) ||
@@ -98,6 +130,7 @@ export async function nativeArtwork(
   }
   const images: string[] = [],
     defs: string[] = [];
+  const textureBudget = { remaining: 64 << 20 };
   let points = 0,
     objects = 0,
     chars = 0,
@@ -108,6 +141,7 @@ export async function nativeArtwork(
     return s;
   };
   const modern = doc.version === 6;
+  const place = modern ? null : legacyFrame(width, height, sourcePage, landscape);
   const center = modern ? width / 2 : 0;
   let left = 0,
     top = 0,
@@ -135,6 +169,7 @@ export async function nativeArtwork(
         points += item.points.length;
         if (points > maxPoints) throw Error('The native page contains too many points.');
         if (!item.points.length) continue;
+        place?.(item);
         const erasing = item.pen === 'eraser' || item.pen === 'eraser-area';
         const widths: number[] | null = erasing ? null : [];
         for (const p of item.points) {
@@ -150,10 +185,16 @@ export async function nativeArtwork(
           if (!result.length) continue;
           if (defs.length >= 180) throw Error('The native page contains too many erase regions.');
           const id = 'erase-' + defs.length;
-          const path = item.points.map((p) => p.x + ',' + p.y).join(' ');
-          const thick = Math.max(1, item.points[0].width / (modern ? 4 : 1), item.thicknessScale);
-          const erase =
+          const path =
             item.pen === 'eraser-area'
+              ? item.points.map((p) => p.x + ',' + p.y).join(' ')
+              : eraserPath(item.points);
+          const first = item.points[0];
+          const thick = Math.max(1, penWidth(item, first, modern), item.thicknessScale);
+          if (!Number.isFinite(thick) || thick > 262144) throw Error('Invalid eraser width.');
+          const erase = item.points.every((p) => p.x === first.x && p.y === first.y)
+            ? `<circle cx="${first.x}" cy="${first.y}" r="${thick / 2}" fill="black"/>`
+            : item.pen === 'eraser-area'
               ? `<polygon fill="black" points="${path}"/>`
               : `<polyline fill="none" stroke="black" stroke-width="${thick}" stroke-linecap="round" stroke-linejoin="round" points="${path}"/>`;
           defs.push(
@@ -167,8 +208,11 @@ export async function nativeArtwork(
         } else {
           hasMarks = true;
           const stroke = strokeSVG(item, widths);
-          if (item.toolId === 15 && item.points.length > 1) {
-            const mask = ballpointMask(item.points, widths, modern);
+          if (
+            item.toolId === 15 &&
+            item.points.some((p) => p.x !== item.points[0].x || p.y !== item.points[0].y)
+          ) {
+            const mask = ballpointMask(item.points, widths, modern, textureBudget);
             if (mask !== null) {
               if (mask) {
                 const id = 'ballpoint-' + objects;
@@ -208,16 +252,14 @@ export async function nativeArtwork(
           if (n < 0) n = images.push(name) - 1;
           for (const p of picture.vertices) visible(p.x + anchorX, p.y + anchorY);
           const matrix = imageMatrix(picture);
-          if (matrix) {
-            if (drawImage) {
-              drawImage({ name, vertices: picture.vertices, matrix, x: center + anchorX, y: anchorY });
-              result.push('<g/>'); // Keep following erasers in the scene.
-            } else result.push(content(imageElement(picture, index, n, matrix)));
-          }
+          if (matrix) result.push(content(imageElement(picture, index, n, matrix)));
           hasMarks = true;
           continue;
         }
-        const { r, g, b } = item.colour;
+        // Glyph ranges use ordinary palette colors with fixed 40% opacity.
+        // A custom AARRGGBB value replaces just the three color channels.
+        const { r, g, b, a } = item.colour;
+        const fill = a === undefined && item.penColour ? palette[item.penColour] : `rgb(${r},${g},${b})`;
         for (const rect of item.rectangles) {
           if (![rect.x, rect.y, rect.width, rect.height].every(coordinate))
             throw Error('Invalid highlight placement.');
@@ -227,7 +269,7 @@ export async function nativeArtwork(
           visible(rect.x + rect.width + anchorX, rect.y + rect.height + anchorY);
           result.push(
             content(
-              `<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="rgb(${r},${g},${b})" fill-opacity=".4" style="mix-blend-mode:darken"/>`,
+              `<rect x="${rect.x}" y="${rect.y}" width="${rect.width}" height="${rect.height}" fill="${fill}" fill-opacity="0.4"/>`,
             ),
           );
         }
@@ -239,11 +281,12 @@ export async function nativeArtwork(
   const drawing = page.layers.filter((l) => l.visible).map((l) => renderItems(l.items, 0, 0, 0));
   if (hasText && text) {
     hasMarks = true;
-    drawing.unshift(content(text.drawing));
+    for (const warning of text.warnings) format.warnings.add(warning);
+    content(text.drawing);
     visible(0, text.bottom);
   }
   if (sourcePage) {
-    const margin = (5 * 72) / 25.4 / 0.317180616;
+    const margin = (5 * 72) / 25.4 / pointsPerUnit;
     if (left < 0) left -= margin;
     if (top < 0) top -= margin;
     if (right > width) right += margin;
@@ -258,23 +301,18 @@ export async function nativeArtwork(
     }
     bottom = deepest > height + 47 ? bottom + 47 : height;
   }
+  const origin = '<g transform="translate(' + (center - left) + ' ' + -top + ')">';
   return {
-    drawing:
-      '<defs>' +
-      defs.join('') +
-      '</defs><g transform="translate(' +
-      (center - left) +
-      ' ' +
-      -top +
-      ')">' +
-      drawing.join('') +
-      '</g>',
+    drawing: '<defs>' + defs.join('') + '</defs>' + origin + drawing.join('') + '</g>',
+    typed: hasText && text ? origin + text.drawing + '</g>' : undefined,
     width: right - left,
     height: bottom - top,
+    baseHeight: height,
     offsetX: -left,
     offsetY: -top,
     hasMarks,
     warnings: [...format.warnings],
+    retryable: text?.retryable ?? false,
     images,
     backgroundVisible: format.backgroundVisible,
     documentVisible: format.documentVisible,

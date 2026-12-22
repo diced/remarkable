@@ -439,6 +439,99 @@ mod tests {
         Ok((digest(&bytes), bytes.into()))
     }
 
+    async fn cached_reader(dir: &std::path::Path, head: &Head) -> Result<Client> {
+        let reader = serde_json::from_value(serde_json::json!({
+            "server":"","username":"","vault":"","seed":"","checkpoint":head,
+            "grant":{"vault":"","recipient":"","ciphertext":"","signature":""}
+        }))?;
+        let access = Access {
+            key: Zeroizing::new([0; 32]),
+            token: Zeroizing::default(),
+            epoch: 1,
+            first: head.clone(),
+        };
+        Client::new(reqwest::Client::new(), dir.to_owned(), reader, access, true).await
+    }
+
+    #[tokio::test]
+    async fn individual_reads_preserve_file_boundaries_and_validate_each_hash() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("rmcsv-cache-{}", uuid::Uuid::new_v4()));
+        let head = Head {
+            vault: String::new(),
+            parent: String::new(),
+            signature: String::new(),
+            sequence: 1,
+            manifest: String::new(),
+        };
+        let client = cached_reader(&dir, &head).await?;
+        let mut files = Vec::new();
+        let mut expected = BTreeMap::new();
+        let mut objects = Downloads::new();
+        for (i, size) in [0, 73_000, 2 * CHUNK + 7, 11, CHUNK, 0, 81_000]
+            .into_iter()
+            .enumerate()
+        {
+            let path = format!("page-{i}");
+            let mut data = vec![0; size];
+            let mut chunks = Vec::new();
+            for (part, bytes) in data.chunks_mut(CHUNK).enumerate() {
+                bytes.fill((10 * i + part) as u8);
+                let (id, body) = encrypted("chunk", bytes)?;
+                objects.insert(id.clone(), body);
+                chunks.push(id);
+            }
+            files.push(Arc::new(Entry {
+                path: path.clone(),
+                dir: false,
+                size,
+                chunks,
+                hash: digest(&data),
+            }));
+            expected.insert(path, data);
+        }
+        // A second name for the same encrypted object must have its own
+        // output bytes, and its own descriptor still needs verification.
+        let shared = &files[1];
+        files.push(Arc::new(Entry {
+            path: "copy".into(),
+            dir: false,
+            size: shared.size,
+            chunks: shared.chunks.clone(),
+            hash: shared.hash.clone(),
+        }));
+        expected.insert("copy".into(), expected["page-1"].clone());
+        client.inner.cache.as_ref().unwrap().put(&objects)?;
+        let mut loaded = client.read_members(&files, true).await?;
+        assert_eq!(loaded, expected);
+        loaded.get_mut("copy").unwrap().fill(0);
+        assert_eq!(loaded["page-1"], expected["page-1"]);
+        assert!(
+            client
+                .read_group(files.clone(), ReadMode::Download)
+                .await?
+                .is_empty()
+        );
+        // A one-byte discrepancy fits the same padded ciphertext. Check the
+        // second descriptor's plaintext length independently of its digest.
+        let size = files[1].size;
+        assert_eq!(ciphertext_len(size), ciphertext_len(size + 1));
+        for (length, hash) in [
+            (size, digest(b"wrong copy")),
+            (size + 1, files[1].hash.clone()),
+        ] {
+            let copy = Arc::get_mut(files.last_mut().unwrap()).unwrap();
+            copy.size = length;
+            copy.hash = hash;
+            for mode in [ReadMode::Download, ReadMode::Offline, ReadMode::Transient] {
+                let err = client.read_group(files.clone(), mode).await.unwrap_err();
+                assert_eq!(err.to_string(), "Document checksum failed.");
+            }
+        }
+        drop(client);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn verify_downloads_from_a_partial_cache() -> Result<()> {
         // A local cache and synthetic in-memory checkpoint. No server or saved login.
@@ -464,18 +557,7 @@ mod tests {
             sequence: 1,
             manifest: manifest_id.clone(),
         };
-        let reader = serde_json::from_value(serde_json::json!({
-            "server":"","username":"","vault":"","seed":"","checkpoint":head,
-            "grant":{"vault":"","recipient":"","ciphertext":"","signature":""}
-        }))?;
-        let access = Access {
-            key: Zeroizing::new([0; 32]),
-            token: Zeroizing::default(),
-            epoch: 1,
-            first: head.clone(),
-        };
-        let mut client =
-            Client::new(reqwest::Client::new(), dir.clone(), reader, access, true).await?;
+        let mut client = cached_reader(&dir, &head).await?;
         let cache = client.inner.cache.as_ref().unwrap();
         cache.put(&Downloads::from([
             (manifest_id.clone(), body.clone()),
@@ -495,6 +577,25 @@ mod tests {
             Some(crate::protocol::Cache::new(&partial)?);
         let cache = client.inner.cache.as_ref().unwrap();
         cache.pin(snapshot.pins.clone());
+        assert!(!client.has_ink_files(&id, head.sequence).await?);
+        assert!(client.has_ink_files(&id, head.sequence + 1).await.is_err());
+        for (trash, pending) in [(true, false), (false, true), (false, false)] {
+            {
+                let mut state = client.inner.session.lock().await;
+                let item = &mut Arc::make_mut(&mut state.library.docs)[0];
+                item.trash = trash;
+                item.pending = pending;
+            }
+            let available = !trash && !pending;
+            assert_eq!(
+                client.has_ink_files(&id, head.sequence).await.is_ok(),
+                available
+            );
+            assert_eq!(
+                client.ink_files(&id, head.sequence).await.is_ok(),
+                available
+            );
+        }
         assert!(
             snapshot
                 .missing_pins(cache)
@@ -535,7 +636,12 @@ mod tests {
         assert_eq!(opened[&format!("{id}.pdf")], book);
         let mut wrong: Entry = serde_json::from_value(manifest["entries"][1].clone())?;
         wrong.hash = digest(b"different");
-        assert!(client.read_file(&wrong, ReadMode::Download).await.is_err());
+        assert!(
+            client
+                .read_group(vec![Arc::new(wrong)], ReadMode::Download)
+                .await
+                .is_err()
+        );
         drop(client);
         std::fs::remove_dir_all(dir)?;
         Ok(())

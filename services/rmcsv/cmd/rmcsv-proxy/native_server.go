@@ -27,6 +27,7 @@ import (
 	"rmcsv/internal/nativescreen"
 	"rmcsv/internal/nativesync"
 	"rmcsv/internal/vault"
+	"rmcsv/internal/wire"
 )
 
 const defaultNativeSource = "/home/root/.local/share/remarkable/xochitl"
@@ -210,6 +211,7 @@ func runNativeServer(ctx context.Context, state string, owner *vault.Owner, o na
 		ErrorLog: log.New(io.Discard, "", 0), BaseContext: func(net.Listener) context.Context { return ctx }}
 	go func() { <-ctx.Done(); _ = srv.Close() }()
 	backend.shareWake = make(chan struct{}, 1)
+	backend.inkWake = make(chan struct{}, 1)
 	go backend.watchMCP(ctx)
 	go watchNativeQueue(ctx, owner, backend, service)
 	fmt.Println("Serving native sync on", o.listen)
@@ -221,26 +223,21 @@ func runNativeServer(ctx context.Context, state string, owner *vault.Owner, o na
 }
 
 func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBackend, service *nativesync.Service) {
-	cursor := ""
+	var previous library.NativeQueue
 	delay := time.Second
 	for ctx.Err() == nil {
-		next, err := pollNativeQueue(ctx, owner, cursor, service.Rechecks())
-		if err == nil && next == "" {
-			cursor = ""
+		next, err := pollNativeQueue(ctx, owner, previous.Cursor, service.Rechecks())
+		if err == nil && next.Cursor == "" {
+			previous = library.NativeQueue{}
 			continue
 		}
-		if err == nil && next != cursor {
-			_, err = backend.Head(ctx)
-			if err == nil {
-				cursor = next
-				backend.requestMCPRefresh()
-				service.Notify()
-			}
+		if err == nil && next.Cursor != previous.Cursor {
+			err = backend.dispatchNativeWake(ctx, previous, next, service.Notify)
 		}
 		if err != nil {
 			// The first successful check after an outage must notify xochitl even
 			// if the website queue has not changed since the last successful sync.
-			cursor = ""
+			previous = library.NativeQueue{}
 			wait, wake := delay, service.Rechecks()
 			if hold := time.Until(library.RelayRetryAt(err)); hold > 0 {
 				// Reconnects may wake a network retry, but must respect a busy relay.
@@ -255,34 +252,93 @@ func watchNativeQueue(ctx context.Context, owner *vault.Owner, backend *nativeBa
 			delay = min(2*delay, time.Minute)
 			continue
 		}
+		previous = next
 		delay = time.Second
 	}
 }
 
+func (b *nativeBackend) dispatchNativeWake(ctx context.Context, previous, next library.NativeQueue, notify func()) error {
+	// Only two consecutive empty queues for the same selection and
+	// checkpoint can differ solely by the handwriting generation.
+	if next.Selection != "" && next.Selection == previous.Selection && next.Head == previous.Head && b.nativeIdle(next.Head) {
+		b.requestMCPInkRefresh()
+		return nil
+	}
+	if _, err := b.Head(ctx); err != nil {
+		return err
+	}
+	b.requestMCPRefresh()
+	notify()
+	return nil
+}
+
+// A watch hint is never sufficient on its own. Leave any outstanding
+// transaction, epoch change or uncertain tablet state to the full Head path.
+func (b *nativeBackend) nativeIdle(pin string) bool {
+	b.roots.Lock()
+	defer b.roots.Unlock()
+	if b.rootBackoff != nil {
+		return false
+	}
+	_, unlock, err := endpoint.StateLock(filepath.Dir(b.state), "proxy")
+	if err != nil {
+		return false
+	}
+	defer unlock()
+	for _, name := range []string{b.state + ".pending", filepath.Join(b.dir, "commit.json")} {
+		if _, err := os.Lstat(name); !errors.Is(err, os.ErrNotExist) {
+			return false
+		}
+	}
+	var o vault.Owner
+	var st nativeState
+	if vault.Load(b.state, &o) != nil || o.Checkpoint == nil || o.Checkpoint.ID() != pin ||
+		vault.Load(filepath.Join(b.dir, "root.json"), &st) != nil || st.Pin != pin || st.Epoch != o.Epoch ||
+		st.Head.Generation < 1 || !wire.ValidID(st.Head.Hash) {
+		return false
+	}
+	cached, exists, err := tabletCachedHead(b.source)
+	return err == nil && (!exists || cached == st.Head)
+}
+
 // An empty cursor requests an immediate authenticated check. A socket reconnect
 // interrupts the normal 50-second long poll so the tablet need not wait for it.
-func pollNativeQueue(ctx context.Context, owner *vault.Owner, cursor string, recheck <-chan struct{}) (string, error) {
+func pollNativeQueue(ctx context.Context, owner *vault.Owner, cursor string, recheck <-chan struct{}) (library.NativeQueue, error) {
+	return pollQueue(ctx, cursor, recheck, func(ctx context.Context, cursor string) (library.NativeQueue, error) {
+		return library.WaitForNativeQueue(ctx, owner, cursor)
+	})
+}
+
+func pollQueue(ctx context.Context, cursor string, recheck <-chan struct{}, wait func(context.Context, string) (library.NativeQueue, error)) (library.NativeQueue, error) {
 	if cursor == "" {
+		// Coalesce reconnects into this check. The zero cursor always gets an
+		// immediate response, so allow the same Wi-Fi budget as a head read.
 		select {
 		case <-recheck:
 		default:
 		}
-		return library.WaitForNativeChanges(ctx, owner, strings.Repeat("0", 64))
+		check, cancel := context.WithTimeout(ctx, 24*time.Second)
+		defer cancel()
+		return wait(check, strings.Repeat("0", 64))
 	}
 	poll, cancel := context.WithCancel(ctx)
 	defer cancel()
 	done := make(chan struct{})
-	var next string
+	var next library.NativeQueue
 	var err error
 	go func() {
-		next, err = library.WaitForNativeChanges(poll, owner, cursor)
+		next, err = wait(poll, cursor)
 		close(done)
 	}()
 	select {
 	case <-recheck:
 		cancel()
 		<-done
-		return "", nil
+		// A busy response may have arrived concurrently with the reconnect.
+		if !library.RelayRetryAt(err).IsZero() {
+			return library.NativeQueue{}, err
+		}
+		return library.NativeQueue{}, nil
 	case <-done:
 		return next, err
 	}

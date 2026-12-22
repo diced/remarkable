@@ -141,7 +141,14 @@ func TestHostedChatGPT(t *testing.T) {
 		if rec.Code != status {
 			t.Fatalf("%s %s: expected %d, received %d: %s", method, path, status, rec.Code, rec.Body.String())
 		}
-		return rec.Result()
+		response := rec.Result()
+		if path == "/mcp" && status == http.StatusOK {
+			policy := response.Header.Get("Cache-Control")
+			if !strings.Contains(policy, "no-store") || !strings.Contains(policy, "no-transform") {
+				t.Fatalf("unexpected MCP response cache policy %q", policy)
+			}
+		}
+		return response
 	}
 	var tokens struct {
 		Access  string `json:"access_token"`
@@ -240,6 +247,9 @@ func TestHostedChatGPT(t *testing.T) {
 	check(err)
 	if !bytes.Contains(buf, []byte("queued for tablet sync")) || bytes.Contains(buf, []byte("sig=private")) {
 		t.Fatalf("unexpected upload result %s", buf)
+	}
+	if bytes.Contains(buf, []byte("change_id")) || bytes.Contains(buf, []byte("expected_id")) {
+		t.Fatal("legacy PDF-only upload exposed library tracking")
 	}
 	index, err := st.proposalIndexLocked(id, true)
 	check(err)

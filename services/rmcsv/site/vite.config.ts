@@ -1,5 +1,6 @@
-import { cpSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { brotliCompressSync, constants } from 'node:zlib';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { nativeRenderer } from './native-renderer.vite';
@@ -17,6 +18,26 @@ export default defineConfig(({ command, isPreview }) => {
       react(),
       tailwindcss(),
       nativeRenderer(),
+      {
+        name: 'reader-compressed-assets',
+        apply: 'build',
+        writeBundle({ dir = 'dist' }, bundle) {
+          // Only the reader's public, fingerprinted code has encoded variants.
+          for (const name of Object.keys(bundle)) {
+            if (!/^assets\/[^/]+-[A-Za-z0-9_-]{8}\.(m?js|css)$/.test(name)) continue;
+            const file = join(dir, name);
+            const data = readFileSync(file);
+            if (data.length < 4096) continue;
+            const encoded = brotliCompressSync(data, {
+              params: {
+                [constants.BROTLI_PARAM_QUALITY]: 8,
+                [constants.BROTLI_PARAM_MODE]: constants.BROTLI_MODE_TEXT,
+              },
+            });
+            if (encoded.length < data.length) writeFileSync(file + '.br', encoded);
+          }
+        },
+      },
       {
         name: 'pdf-reader-assets',
         apply: 'build',

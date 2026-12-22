@@ -62,6 +62,50 @@ func (m *mcpService) toolServer(mode string) *mcp.Server {
 }
 
 type mcpWatchKey struct{}
+type mcpRequestKey struct{}
+
+// The SDK replaces Cache-Control when it selects JSON or event-stream mode.
+// Keep its no-transform directive, but don't let caches retain tool results.
+type mcpResponse struct {
+	http.ResponseWriter
+	started bool
+}
+
+func (w *mcpResponse) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *mcpResponse) WriteHeader(status int) {
+	if !w.started {
+		w.Header().Set("Cache-Control", "no-store, no-transform")
+		w.started = true
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *mcpResponse) Write(p []byte) (int, error) {
+	if !w.started {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+// The SDK detaches the HTTP context for resumable calls. These stateless
+// reads cannot resume, so keep the SDK context and also stop on disconnect.
+// Shared cache jobs continue while another caller is waiting.
+func stopOnDisconnect[I, O any](read mcp.ToolHandlerFor[I, O]) mcp.ToolHandlerFor[I, O] {
+	return func(ctx context.Context, req *mcp.CallToolRequest, in I) (*mcp.CallToolResult, O, error) {
+		if request, ok := ctx.Value(mcpRequestKey{}).(context.Context); ok {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithCancel(ctx)
+			defer cancel()
+			stop := context.AfterFunc(request, cancel)
+			defer stop()
+			if request.Err() != nil {
+				cancel()
+			}
+		}
+		return read(ctx, req, in)
+	}
+}
 
 func (m *mcpService) handler(next http.Handler) http.Handler {
 	origin, _ := url.Parse(m.origin)
@@ -80,12 +124,16 @@ func (m *mcpService) handler(next http.Handler) http.Handler {
 	})
 	protected := auth.RequireBearerToken(m.verifyToken, &auth.RequireBearerTokenOptions{
 		ResourceMetadataURL: m.origin + "/.well-known/oauth-protected-resource/mcp",
-	})(transport)
+	})(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		transport.ServeHTTP(&mcpResponse{ResponseWriter: w}, r)
+	}))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var serve http.HandlerFunc
 		path := r.URL.EscapedPath()
 		switch path {
 		case "/mcp":
+			ctx := r.Context()
+			r = r.WithContext(context.WithValue(ctx, mcpRequestKey{}, ctx))
 			serve = protected.ServeHTTP
 		case "/mcp/authorize":
 			serve = m.authorize
@@ -145,9 +193,11 @@ type uploadInput struct {
 }
 
 type uploadResult struct {
-	Status string `json:"status"`
-	Title  string `json:"title"`
-	Folder string `json:"folder"`
+	Status     string `json:"status"`
+	Title      string `json:"title"`
+	Folder     string `json:"folder"`
+	ChangeID   string `json:"change_id,omitempty" jsonschema:"Use with get_sync_status to check this queued creation."`
+	ExpectedID string `json:"expected_id,omitempty" jsonschema:"Expected document or folder ID after the tablet accepts this change."`
 }
 
 func (m *mcpService) beginCreate(ctx context.Context, req *mcp.CallToolRequest, pdf bool) (context.Context, func(), string, mcpGrant, error) {
@@ -227,13 +277,19 @@ func (m *mcpService) queueCreate(ctx context.Context, vault string, grant mcpGra
 		return uploadResult{}, errors.New("no verified tablet snapshot is available")
 	}
 	fields["base"] = base64.StdEncoding.EncodeToString(head.Signature)
-	if err := m.queueChange(ctx, vault, grant, randomID(), fields, payload); err != nil {
+	proposal := randomID()
+	if err := m.queueChange(ctx, vault, grant, proposal, fields, payload); err != nil {
 		return uploadResult{}, err
 	}
 	if folder != "" {
 		folder = "/" + folder
 	}
-	return uploadResult{Status: "queued for tablet sync", Title: title, Folder: "My files" + folder}, nil
+	result := uploadResult{Status: "queued for tablet sync", Title: title, Folder: "My files" + folder}
+	if grant.shared() {
+		result.ChangeID = grant.changeID(vault, proposal, true)
+		result.ExpectedID = wire.ProposalDocumentID(proposal)
+	}
+	return result, nil
 }
 
 func (m *mcpService) queueChange(ctx context.Context, vault string, grant mcpGrant, id string, fields map[string]any, payload []byte) error {

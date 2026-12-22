@@ -101,6 +101,9 @@ export async function openLiveScreen(
   const url = relayURL(access.url) + '/v2/vaults/' + access.vault + '/screen/live/' + viewer;
   const session = new AbortController();
   const stop = AbortSignal.any([session.signal, signal]);
+  // A relay fallback keeps the same stream but retires the direct offer.
+  const direct = new AbortController();
+  const directSignal = AbortSignal.any([stop, direct.signal]);
   let rtc: NativePeer | undefined;
   let peer = '',
     canRelay = false,
@@ -120,6 +123,7 @@ export async function openLiveScreen(
     );
   }
   async function draw(data: Uint8Array<ArrayBuffer>) {
+    if (stop.aborted) return;
     const progress = await receive(data);
     if (stop.aborted || progress === undefined) return;
     if (progress === 'partial') {
@@ -142,6 +146,7 @@ export async function openLiveScreen(
       return fail('Direct connection failed. Update the tablet proxy to enable relayed Screen Share.');
     relaying = true;
     visible = false;
+    direct.abort();
     rtc?.close(false);
     rtc = undefined;
     active('relay');
@@ -159,6 +164,7 @@ export async function openLiveScreen(
       referrerPolicy: 'no-referrer',
       headers: { Authorization: 'Bearer ' + access.readToken },
     });
+    stop.throwIfAborted();
     if ([403, 404, 410].includes(response.status)) return 'unsupported';
     if (response.status === 204) return 'idle';
     if (response.status === 429) return 'busy';
@@ -173,8 +179,11 @@ export async function openLiveScreen(
     expectDisplay(9000);
     let sequence = 1n;
     for await (const packet of packets(response.body, stop)) {
+      // A single fetch chunk may already hold several signaling messages.
+      stop.throwIfAborted();
       const { stamp, plaintext } = await openScreenPacket(access, packet);
       try {
+        stop.throwIfAborted();
         const view = new DataView(plaintext.buffer, plaintext.byteOffset, plaintext.byteLength);
         if (
           plaintext.length < 40 ||
@@ -211,9 +220,9 @@ export async function openLiveScreen(
         } else if (!relaying) {
           if (!rtc) throw Error('Missing WebRTC session.');
           try {
-            const answer = await rtc.signal(msg, stop);
+            const answer = await rtc.signal(msg, directSignal);
             if (answer && !relaying)
-              await sendReply(access, url, viewer, peer, { description: answer }, stop);
+              await sendReply(access, url, viewer, peer, { description: answer }, directSignal);
           } catch {
             stop.throwIfAborted();
             useRelay();

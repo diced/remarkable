@@ -1,21 +1,14 @@
-import { grayscale, PDFArray, PDFDocument, PDFName, PDFNumber, PDFPage } from 'pdf-lib';
+import { grayscale, PDFArray, PDFDocument, PDFName, PDFNumber, PDFObjectCopier, PDFPage } from 'pdf-lib';
+import { copyOptionalContent } from '../export/optionalContent';
+import { ensurePageContents, pageRotation, userUnit, visibleBox } from './pdfGeometry';
 import type { OutputPage } from './pdfToolsEngine';
-import { bindLinks, sourceLinks } from './pdfToolsLinks';
+import { bindAnnotations, sourceAnnotations } from './pdfToolsLinks';
 
 type Box = ReturnType<PDFPage['getMediaBox']>;
 
-function intersect(media: Box, crop: Box): Box {
-  const x = Math.max(media.x, crop.x),
-    y = Math.max(media.y, crop.y);
-  const width = Math.min(media.x + media.width, crop.x + crop.width) - x;
-  const height = Math.min(media.y + media.height, crop.y + crop.height) - y;
-  return width > 0 && height > 0 ? { x, y, width, height } : media;
-}
-
-function visibleBox(page: PDFPage, selection: OutputPage) {
-  const box = intersect(page.getMediaBox(), page.getCropBox());
-  const rotation = ((page.getRotation().angle % 360) + 360) % 360;
-  if (![0, 90, 180, 270].includes(rotation)) throw new Error('This page has an unsupported rotation.');
+function croppedBox(page: PDFPage, selection: OutputPage) {
+  const box = visibleBox(page);
+  const rotation = pageRotation(page);
   const sideways = rotation === 90 || rotation === 270;
   const { top, right, bottom, left } = selection.crop ?? { top: 0, right: 0, bottom: 0, left: 0 };
   if (
@@ -41,13 +34,12 @@ function visibleBox(page: PDFPage, selection: OutputPage) {
 }
 
 function makeNote(output: PDFDocument, original: PDFPage, spec: OutputPage) {
-  const box = visibleBox(original, spec);
+  const box = croppedBox(original, spec);
   const width = box.sideways ? box.height : box.width;
   const height = box.sideways ? box.width : box.height;
   const page = PDFPage.create(output);
   page.setSize(width, height);
-  const unit = original.node.lookupMaybe(PDFName.of('UserUnit'), PDFNumber)?.asNumber() ?? 1;
-  if (!Number.isFinite(unit) || unit <= 0) throw new Error('Invalid PDF page units.');
+  const unit = userUnit(original);
   if (unit !== 1) page.node.set(PDFName.of('UserUnit'), PDFNumber.of(unit));
   if (spec.note === 'lined') {
     const step = Math.max(22 / unit, height / 100);
@@ -99,21 +91,23 @@ async function compose(sources: Sources, pages: OutputPage[]) {
         throw new Error('A source page is missing.');
       if (pages[i].note) plan[i] = makeNote(output, input.getPage(page - 1), pages[i]);
     }
-    // One copy per source preserves shared fonts and images across copied pages.
+    // Use the same copier for pages and layer defaults so references match.
     const content = indices.filter((i) => !pages[i].note);
     const numbers = content.map((i) => pages[i].page);
-    const { links, prepare } = sourceLinks(input);
+    const { annotations, prepare } = sourceAnnotations(input);
     numbers.forEach(prepare);
-    const copies = await output.copyPages(
-      input,
-      numbers.map((number) => number - 1),
-    );
+    await input.flush();
+    const copier = PDFObjectCopier.for(input.context, output.context);
+    const copies = numbers.map((number) => {
+      const node = copier.copy(input.getPage(number - 1).node);
+      return PDFPage.of(node, output.context.register(node), output);
+    });
     const cropped = new Map<PDFPage, Box>();
     content.forEach((index, j) => {
       const page = copies[j],
         spec = pages[index];
       if (spec.crop && Object.values(spec.crop).some((value) => value !== 0)) {
-        const { x, y, width, height } = visibleBox(page, spec);
+        const { x, y, width, height } = croppedBox(page, spec);
         cropped.set(page, { x, y, width, height });
         page.setCropBox(x, y, width, height);
         page.setMediaBox(x, y, width, height);
@@ -121,10 +115,12 @@ async function compose(sources: Sources, pages: OutputPage[]) {
       }
       plan[index] = page;
     });
-    bindLinks(output, copies, numbers, links, cropped);
+    const retained = bindAnnotations(output, copies, numbers, annotations, copier, cropped);
+    copyOptionalContent(input, output, numbers, copier, retained);
     sources.delete(source);
   }
   for (const page of plan) output.addPage(page);
+  ensurePageContents(output);
   return output.save();
 }
 

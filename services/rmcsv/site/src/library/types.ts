@@ -69,6 +69,11 @@ export interface Library {
   submitChange: SubmitChange;
   docs: ReadonlyMap<string, LibraryDocument>;
   files(id: string): string[];
+  /** A bounded read-ahead window for the opened notebook's signed scenes. */
+  sceneReader?(id: string): {
+    prepare(paths: string[], signal: AbortSignal): Promise<void>;
+    read(path: string, signal: AbortSignal): Promise<Uint8Array<ArrayBuffer>>;
+  };
   /** Each read owns its backing buffer. Callers may clear it or transfer it to a worker. */
   readFile(
     id: string,

@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLockFile>
+#include <QMap>
 #include <QSaveFile>
 #include <QUuid>
 #include <cmath>
@@ -37,11 +38,14 @@ QVariantMap normalized(const QJsonObject &object) {
     return {{"tool", tool.toInt()}, {"color", color.toInt()}, {"colorCode", colorCode},
             {"thickness", width.toDouble()}, {"snapHighlighterToText", snap.toBool()}};
 }
-QString legacyId(const QVariantMap &pen) {
-    // V1 disallowed duplicate pens. A name-based UUID therefore identifies the
-    // same legacy entry across readers, even before the first v2 write.
+QString legacyId(const QVariantMap &pen, QMap<QByteArray, int> &occurrences) {
+    // Signed and unsigned QRgb values can normalize to identical settings.
+    // Keep the original ID for the first pen and distinguish later copies
+    // deterministically until the first v2 write records their IDs.
     static const QUuid space(QStringLiteral("3980879c-0414-41ef-90c9-c44baeb84316"));
-    const auto bytes = QJsonDocument(QJsonObject::fromVariantMap(pen)).toJson(QJsonDocument::Compact);
+    auto bytes = QJsonDocument(QJsonObject::fromVariantMap(pen)).toJson(QJsonDocument::Compact);
+    const int occurrence = occurrences[bytes]++;
+    if (occurrence) bytes.append('\n').append(QByteArray::number(occurrence));
     return QUuid::createUuidV5(space, bytes).toString(QUuid::WithoutBraces);
 }
 
@@ -85,13 +89,14 @@ bool PresetStore::read(State &result) const {
     const auto count = root.value("visibleCount");
     if (!count.isUndefined() && !integer(count, 0, capacity)) return false;
     result.visibleCount = count.toInt(array.toArray().size());
+    QMap<QByteArray, int> occurrences;
     for (const auto &value : array.toArray()) {
         auto object = value.toObject();
         QString id;
         if (!legacy) id = object.take("id").toString();
         auto pen = normalized(object);
         if (pen.isEmpty()) return false;
-        if (legacy) id = legacyId(pen);
+        if (legacy) id = legacyId(pen, occurrences);
         const QUuid uuid(id);
         if (uuid.isNull() || id != uuid.toString(QUuid::WithoutBraces) || slotIndex(result.tools, id) >= 0)
             return false;

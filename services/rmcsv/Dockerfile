@@ -6,6 +6,8 @@ RUN corepack pnpm install --frozen-lockfile
 COPY site/ ./
 RUN corepack pnpm build && corepack pnpm build:renderer
 
+# Only external Node imports are production dependencies. Browser packages
+# and the bundled PDF writer are already compiled into the two web outputs.
 # Install the renderer's native canvas for the target architecture.
 FROM --platform=$BUILDPLATFORM node:24-bookworm-slim AS renderer
 WORKDIR /opt/rmcsv-renderer

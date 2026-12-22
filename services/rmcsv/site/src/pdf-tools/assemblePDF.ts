@@ -22,8 +22,29 @@ export async function assemblePDF(
     }
     const book = group.source.doc;
     setStatus('Preparing ' + book.name);
-    const numbers = [...new Set(group.pages.map((page) => page.page))].sort((a, b) => a - b);
+    const numbers = [...new Set(group.pages.map((page) => page.page))];
+    // One notebook can be exported in the edited order directly. Repeated
+    // backgrounds still need the usual link-target ordering before assembly.
+    const originals = new Set<number>();
+    const direct =
+      groups.length === 1 &&
+      numbers.length === output.length &&
+      output.every((page, index) => {
+        if (page.source !== group.id || page.page !== numbers[index] || page.note || page.bounds || page.crop)
+          return false;
+        const original = book.book.pages[page.page - 1]?.sourcePage;
+        if (original == null) return true;
+        if (originals.has(original)) return false;
+        originals.add(original);
+        return true;
+      });
+    if (!direct) numbers.sort((a, b) => a - b);
     const result = await exportDocument(library, book.entry, book.book, 'pdf', numbers, signal);
+    signal.throwIfAborted();
+    // Recovering from unsupported artwork can leave unused image resources.
+    // Keep the worker's reachable-object copy for those exports.
+    if (direct && !result.requiresAssembly && !result.warnings.length)
+      return { pages: output, blob: result.blob, warnings: result.warnings };
     data.set(group.id, result.blob);
     for (const warning of result.warnings) warnings.add(warning);
     remapped.set(group.id, new Map(numbers.map((n, i) => [n, i + 1])));

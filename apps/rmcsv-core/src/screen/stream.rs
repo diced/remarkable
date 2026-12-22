@@ -165,6 +165,26 @@ impl Viewer {
         });
     }
 
+    // Return true when a hidden window needs the next visibility notification.
+    fn publish(&mut self, phase: Phase, decoder: &mut Decoder) -> bool {
+        if !decoder.has_frame() {
+            // A resize invalidates the old page for both display and copying.
+            // A split update to the same canvas still has a usable frame.
+            self.status(phase);
+            return false;
+        }
+        self.was_live = true;
+        let rotation = *self.rotation.borrow_and_update();
+        if !*self.visible.borrow_and_update() {
+            return true;
+        }
+        self.updates.send_replace(Snapshot {
+            phase,
+            display: decoder.display(rotation),
+        });
+        false
+    }
+
     // Keep checking the tablet's signed heartbeats even on direct WebRTC.
     // Return Ok to try the same session's relay, errors for a fresh challenge.
     async fn receive(
@@ -229,16 +249,8 @@ impl Viewer {
             // Preserve ordered deltas and signed heartbeats when covered. The
             // first visibility notification publishes all dirty rows together,
             // even when the tablet has since stopped sending pixels.
-            if changed && decoder.has_frame() {
-                self.was_live = true;
-                deferred = !*self.visible.borrow_and_update();
-                let rotation = *self.rotation.borrow_and_update();
-                if !deferred && let Some(display) = decoder.display(rotation) {
-                    self.updates.send_replace(Snapshot {
-                        phase,
-                        display: Some(display),
-                    });
-                }
+            if changed {
+                deferred = self.publish(phase, &mut decoder);
             }
             // A static page can be quiet indefinitely. A split update or a resize
             // must finish even if the separate signed heartbeat is still healthy.
@@ -422,6 +434,57 @@ pub async fn run_with_visibility(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resize_retires_the_live_snapshot_until_new_pixels_arrive() -> Result<()> {
+        use flate2::{Compression, write::ZlibEncoder};
+        use std::io::Write;
+
+        // One black pixel at (0, 0), valid in either orientation.
+        let mut z = ZlibEncoder::new(Vec::new(), Compression::fast());
+        z.write_all(&[0, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 2, 0, 0])?;
+        let payload = z.finish()?;
+        let mut frame = vec![0, 0, 1];
+        frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        frame.extend(payload);
+        let size = [104, 0, 0, 0, 2, 0, 1];
+
+        for phase in [Phase::Relay, Phase::Direct] {
+            let (updates, latest) = watch::channel(Snapshot::default());
+            let (shown, visible) = watch::channel(true);
+            let (_turn, rotation) = watch::channel(0);
+            let mut viewer = Viewer {
+                updates,
+                rotation,
+                visible,
+                was_live: false,
+            };
+            let mut decoder = Decoder::default();
+            decoder.receive(&size)?;
+            assert!(decoder.receive(&frame)?);
+            assert!(!viewer.publish(phase, &mut decoder));
+            assert!(!decoder.receive(&size)?);
+            assert!(!decoder.receive(&frame[..3])?);
+            assert!(latest.borrow().display.is_some());
+            decoder.receive(&frame[3..])?;
+
+            shown.send_replace(false);
+            assert!(decoder.receive(&[104, 0, 0, 0, 1, 0, 2])?);
+            assert!(!viewer.publish(phase, &mut decoder));
+            assert!(latest.borrow().phase == phase);
+            assert!(latest.borrow().display.is_none());
+            assert!(viewer.was_live && decoder.awaiting_frame());
+            assert!(decoder.receive(&frame)?);
+            assert!(viewer.publish(phase, &mut decoder));
+            assert!(latest.borrow().display.is_none());
+            shown.send_replace(true);
+            assert!(!viewer.publish(phase, &mut decoder));
+            let snapshot = latest.borrow();
+            let display = snapshot.display.as_ref().unwrap();
+            assert_eq!((display.width, display.height), (1, 2));
+        }
+        Ok(())
+    }
 
     #[test]
     fn ready_accepts_go_ice_field_casing_and_null_options() -> Result<()> {

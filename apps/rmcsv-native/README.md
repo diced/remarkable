@@ -39,6 +39,8 @@ Documents can be up to 256 MiB. EPUB previews need a tablet-generated PDF. Custo
 
 Use **⌘⇧F** across the library or **⌘F** in one document. Select a result to jump to its page. Temporary boxes mark the matching words or line. **Possible match** means an alternate reading or close spelling. Press **Esc** to dismiss the highlights.
 
+**After upgrading**, keep your existing index and run **Index now** once while online. The reader checks earlier results against the current page order and reuses matching pages. If a document isn't cached, its handwriting results may be incomplete offline until that check finishes. If you sync handwriting, update every participating desktop. For ChatGPT, follow the [connection upgrade steps](../../services/rmcsv/CHATGPT.md#upgrading-an-existing-connection).
+
 - **Settings → General → Handwriting search** offers Manual (default), Hourly, Every 6 hours and Daily. **Index now** starts a pass. **Stop** interrupts it.
 - **Only run scheduled indexing when plugged in** starts checked. Unplugging pauses scheduled work. You can still search or use **Index now**. Power saving also pauses automatic updates.
 - The first pass downloads missing notebooks and annotated PDFs as needed. Later passes reuse unchanged pages. Indexing slows when all library windows are hidden or minimized and stops when the last one closes.
@@ -59,6 +61,7 @@ Use **⌘⇧F** across the library or **⌘F** in one document. Select a result 
 - **⌘E** opens the grid. Click pages, Shift-click a range, or type `1, 3–7, 9`. **Annotated** and **Bookmarks** can include adjacent sheets. In Find, the export icon selects matching pages.
 - Review **Selected only**. Undo with **⌘Z** or redo with **⌘⇧Z**. **⌘⇧C** copies one page as PNG from the grid or reader.
 - Choose a combined PDF, separate PDFs, PNG or SVG. Originals and .rmdoc archives always include the whole document.
+- Previews, PNG and SVG use the PDF’s default layer visibility for annotations. If a rule makes visibility uncertain, the reader skips that annotation and shows a warning. Choose **Original PDF** to preserve layered annotations and their rules.
 - **Edit selected** opens PDF tools. Arrange, duplicate (**⌘D**), reverse, split, interleave, crop or add note pages. **⌘F** finds a file to append. Cropping leaves the hidden content in the file.
 - Save or send a copy before closing. You can cancel during preparation. Confirmed saves finish before the window closes.
 
@@ -86,4 +89,4 @@ Install Rust via rustup. Run the command from this directory.
 | Mac | Xcode Command Line Tools and Go 1.26+ | `sh scripts/build-macos.sh` | `build/rmcsv.app` |
 | Windows | Visual Studio C++ Build Tools and Windows SDK | `./scripts/build-windows.ps1` | `build/win-x64` or `build/win-arm64` |
 
-Xcode 26 or newer builds the adaptive Mac icon. Command Line Tools alone produce a static icon. For local signing, set `~/.config/rmcsv/signing-identity` or `RMCSV_SIGN_IDENTITY`. CI and unconfigured builds use ad-hoc signing.
+Xcode 26 or newer builds the adaptive Mac icon when `../rmcsv-ios/AppIcon.icon` is available. Other builds use the static `assets/Icon.svg`. For local signing, set `~/.config/rmcsv/signing-identity` or `RMCSV_SIGN_IDENTITY`. CI and unconfigured builds use ad-hoc signing.

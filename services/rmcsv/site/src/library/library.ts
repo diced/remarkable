@@ -7,6 +7,7 @@ import type { SignedLibrary, LibraryDocument, SaveCheckpoint } from './types';
 import { withWebChanges } from './pending';
 import { downloadBlob } from './download';
 import { storedZip } from './zip';
+import { DocumentChunks } from './documentChunks';
 import {
   chunkSize,
   fileBytes,
@@ -29,6 +30,7 @@ type Metadata = Pick<
 type CachedMetadata = { chunk: string | undefined; hash: string; size: number; value: Metadata };
 type CachedCatalog = {
   catalog: SignedLibrary;
+  chunks: DocumentChunks;
   members: ReadonlyMap<string, readonly Entry[]>;
   metadata: ReadonlyMap<string, CachedMetadata>;
   ownTrash: ReadonlySet<string>;
@@ -36,6 +38,11 @@ type CachedCatalog = {
 
 // Reuse verified catalogs only within the access session that opened them.
 const catalogs = new WeakMap<Access, CachedCatalog>();
+
+export function releaseDocumentCache(access: Access) {
+  catalogs.get(access)?.chunks.close();
+  catalogs.delete(access);
+}
 
 async function authenticatedHead(
   access: Access,
@@ -301,6 +308,14 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
       }
     }
   }
+  const chunks = previous?.chunks ?? new DocumentChunks(access);
+  function member(id: string, name: string, maxBytes: number) {
+    if (!docs.has(id) || !belongsTo(id, name)) throw Error('This file is outside the selected document.');
+    const file = entries.get(name);
+    if (!file || file.dir || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || file.size > maxBytes)
+      throw Error('Document file is unavailable or too large.');
+    return file;
+  }
   const catalog: SignedLibrary = {
     // Screen Share belongs to the access grant and stays connected across notebook revisions.
     liveScreen: previous?.catalog.liveScreen ?? screenViewer(access),
@@ -309,12 +324,16 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
     files(id) {
       return (documentMembers.get(id) ?? []).filter((e) => !e.dir).map((e) => e.path);
     },
+    sceneReader(id) {
+      // Prefetch inspects the manifest and skips anything outside its small
+      // batch limit. Reject oversized scenes at read time so that one sheet
+      // can fall back to its tablet preview without failing the whole export.
+      return chunks.sceneReader((name, purpose) =>
+        member(id, name, purpose === 'prepare' ? Number.MAX_SAFE_INTEGER : 8 << 20),
+      );
+    },
     async readFile(id, name, maxBytes = maxExport, signal) {
-      if (!docs.has(id) || !belongsTo(id, name)) throw Error('This file is outside the selected document.');
-      const file = entries.get(name);
-      if (!file || file.dir || !Number.isSafeInteger(maxBytes) || maxBytes < 0 || file.size > maxBytes)
-        throw Error('Document file is unavailable or too large.');
-      return fileBytes(access, epoch, file, signal);
+      return chunks.read(member(id, name, maxBytes), signal);
     },
     async download(id, format, signal) {
       signal?.throwIfAborted();
@@ -343,7 +362,7 @@ async function signedLibrary(access: Access, signal?: AbortSignal): Promise<Cach
   };
   const ownTrash = new Set<string>();
   for (const [id, metadata] of verifiedMetadata) if (metadata.value.trash) ownTrash.add(id);
-  const cached = { catalog, members: documentMembers, metadata: verifiedMetadata, ownTrash };
+  const cached = { catalog, chunks, members: documentMembers, metadata: verifiedMetadata, ownTrash };
   catalogs.set(access, cached);
   return cached;
 }

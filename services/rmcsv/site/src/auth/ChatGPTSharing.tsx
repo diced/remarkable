@@ -4,7 +4,14 @@ import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import type { Library, LibraryDocument } from '../library/types';
 import type { ReaderSession } from './useReaderSession';
-import { canSharePages, maxPages, type Approval, type ChatGPTConnection, type PageChoice } from './chatGPT';
+import {
+  canSharePages,
+  maxPages,
+  refreshPageChoices,
+  type Approval,
+  type ChatGPTConnection,
+  type PageChoice,
+} from './chatGPT';
 
 const selectStyle =
   'min-w-0 rounded-md border border-input bg-card p-2 text-sm pointer-coarse:min-h-11 pointer-coarse:text-base';
@@ -163,8 +170,9 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
   const [days, setDays] = useState<Approval['days']>(30);
   const existing = connection && 'connection' in connection ? connection : null;
   const [all, setAll] = useState(existing?.all ?? false);
+  const recheck = all && existing?.canRecheck;
   const [auto, setAuto] = useState(Boolean(existing?.auto && !existing.all));
-  const [selections, setSelections] = useState<PageChoice[]>([]);
+  const [picked, setPicked] = useState<PageChoice[]>([]);
   const [progress, setProgress] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState('');
@@ -172,9 +180,10 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
   const sharing = connection ? 'connection' in connection : mode !== 'create';
   const { chatGPTDocuments } = session;
   const docs = useMemo(
-    () => (sharing ? chatGPTDocuments(library) : null),
-    [sharing, library, chatGPTDocuments],
+    () => (sharing && !all ? chatGPTDocuments(library) : null),
+    [sharing, all, library, chatGPTDocuments],
   );
+  const selections = docs ? refreshPageChoices(docs, picked) : picked;
   const changed = !all && selections.some(({ doc }) => docs?.get(doc.id) !== doc);
   const busy = session.busy || Boolean(progress);
   useLayoutEffect(() => {
@@ -219,11 +228,13 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
         );
         if (connection)
           setDone(
-            all
-              ? 'All documents and pages will be available after your updated tablet syncs.'
-              : selections.length
-                ? 'Catalog and selected pages updated.'
-                : 'Catalog updated. No pages are shared.',
+            recheck
+              ? 'Recheck requested. The last shared copy stays available until your tablet finishes.'
+              : all
+                ? 'All documents and pages will be available after your updated tablet syncs.'
+                : selections.length
+                  ? 'Catalog and selected pages updated.'
+                  : 'Catalog updated. No pages are shared.',
           );
       }
     } catch (cause) {
@@ -303,7 +314,7 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                       setMode(event.target.checked ? 'catalog' : 'create');
                       setAll(false);
                       setAuto(false);
-                      setSelections([]);
+                      setPicked([]);
                     }}
                   />
                   Allow ChatGPT to search my library
@@ -320,7 +331,7 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                 </label>
               </>
             )}
-            {docs ? (
+            {sharing ? (
               <>
                 <fieldset className='grid min-w-0 gap-2 rounded-md border border-border px-3 py-2'>
                   <legend className='px-1 font-medium'>What can ChatGPT read?</legend>
@@ -352,6 +363,8 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                 </fieldset>
                 {existing?.preparing ? (
                   <output>Waiting for the tablet to finish the first sync. Keep it online.</output>
+                ) : existing?.inventoryPending ? (
+                  <output>Waiting for the tablet to recheck shared files. Keep it online.</output>
                 ) : existing?.updated ? (
                   <p className={hintStyle}>Last shared {new Date(existing.updated).toLocaleString()}.</p>
                 ) : null}
@@ -369,7 +382,7 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                       60-page selection limit doesn’t apply.
                     </p>
                   </>
-                ) : (
+                ) : docs ? (
                   <>
                     <p className={hintStyle}>
                       Sharing gives this server and ChatGPT the titles, folders, IDs, types, favorites and
@@ -402,10 +415,10 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
                       library={library}
                       docs={docs}
                       selections={selections}
-                      setSelections={setSelections}
+                      setSelections={setPicked}
                     />
                   </>
-                )}
+                ) : null}
               </>
             ) : (
               <p className={hintStyle}>
@@ -426,6 +439,11 @@ export default function ChatGPTSharing({ session, library, connection, onClose }
             </p>
           )}
           <div className='flex flex-wrap gap-2'>
+            {recheck && (
+              <Button variant='outline' disabled={busy} onClick={() => save()}>
+                Recheck shared files
+              </Button>
+            )}
             {(!connection || (sharing && !(existing?.all && all))) && (
               <Button disabled={busy || changed} onClick={() => save()}>
                 {all

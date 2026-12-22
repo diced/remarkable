@@ -1,6 +1,8 @@
 //! On-demand text for the displayed sheets, independent of raster and export caches.
 mod base_fonts;
 mod layout;
+#[cfg(test)]
+mod tests;
 
 use super::{Document, PT, Page, capture, pdf::PageBox};
 use anyhow::{Context, Result, ensure};
@@ -26,6 +28,8 @@ impl Document {
     }
 
     /// The nth rectangle belongs to the nth whitespace-delimited PDF word.
+    /// Positioned PDF text is one line, with double spaces across omitted
+    /// words. Any native text follows on a new line.
     /// Coordinates are fractions of the entire sheet, [left, top, width, height].
     /// Missing geometry and native typed notes remain searchable without boxes.
     pub fn visit_page_text_with_boxes(
@@ -132,13 +136,13 @@ impl PdfText {
         let mut data = self
             .pdf
             .get_page_content_with_limit(id, PDF_CONTENT_BYTES)?;
-        let (page, mut complete, wrapper) = if data.len() <= 1024
+        let (page, mut complete, wrapper, bounds) = if data.len() <= 1024
             && data.starts_with(b"q ")
             && data.windows(12).any(|v| v == b"/Original Do")
         {
             self.original(id, paper.bounds, &mut data)?
         } else {
-            (id, true, Affine::IDENTITY)
+            (id, true, Affine::IDENTITY, paper.bounds)
         };
         complete &= self.preflight(page, &data)?;
         // Match Raster::background, including rotation, top-left origin and
@@ -155,7 +159,7 @@ impl PdfText {
             (geo.top + geo.base.1) * sy,
         ]) * paper.placement(Rect::new(0., 0., 1., 1.))
             * wrapper;
-        if layout::read(&self.pdf, page, &data, placement, text, boxes).is_ok() {
+        if layout::read(&self.pdf, page, &data, bounds, placement, text, boxes).is_ok() {
             return Ok(complete);
         }
 
@@ -203,7 +207,7 @@ impl PdfText {
         id: ObjectId,
         paper: Rect,
         data: &mut Vec<u8>,
-    ) -> Result<(ObjectId, bool, Affine)> {
+    ) -> Result<(ObjectId, bool, Affine, Rect)> {
         let ops = Content::decode(data)?.operations;
         let names: Vec<_> = ops.iter().map(|op| op.operator.as_str()).collect();
         ensure!(
@@ -231,7 +235,8 @@ impl PdfText {
         );
         let transform = Affine::new(numbers(&ops[1].operands)?);
         let [l, b, r, t] = numbers(dict.get(b"BBox")?.as_array()?)?;
-        let dest = transform.transform_rect_bbox(Rect::new(l, b, r, t));
+        let bounds = Rect::new(l, b, r, t);
+        let dest = transform.transform_rect_bbox(bounds);
         ensure!(
             l < r
                 && b < t
@@ -248,7 +253,7 @@ impl PdfText {
             self.leaf,
             dictionary! {"Type"=>"Page","Contents"=>source,"Resources"=>resources}.into(),
         );
-        Ok((self.leaf, ops.len() == 4, transform))
+        Ok((self.leaf, ops.len() == 4, transform, bounds))
     }
 
     fn resources(&self, page: ObjectId) -> Result<&Dictionary> {

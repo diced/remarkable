@@ -49,6 +49,12 @@ def find_tile(png):
     return None
 
 
+def displayed_ip(peer):
+    """Match the tile's IPv4 preference, even when the API lists IPv6 first."""
+    ips = peer.get("TailscaleIPs") or []
+    return next((ip for ip in ips if ip and ":" not in ip), ips[0] if ips else "")
+
+
 def run(tablet, temp, stage):
     checker = temp / "screen-check"
     sp.run(["swiftc", shared/"ScreenCheck.swift", "-o", checker], check=True)
@@ -97,12 +103,12 @@ def run(tablet, temp, stage):
             available = [p for p in (status.get("Peer") or {}).values() if p.get("Online")]
             available.sort(key=lambda p: (not p.get("Active"), p.get("HostName", "").casefold()))
             for peer in available:
-                ips = peer.get("TailscaleIPs") or []
+                ip = displayed_ip(peer)
                 name = peer.get("HostName")
-                pos = find(name,settings) if name and ips else None
+                pos = find(name,settings) if name and ip else None
                 if pos:
                     tap(pos)
-                    if not find(ips[0],shot("peer-address")):
+                    if not find(ip,shot("peer-address")):
                         raise RuntimeError("Tapping the peer did not reveal its address")
                     break
         tap(refresh)

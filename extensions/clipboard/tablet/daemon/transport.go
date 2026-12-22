@@ -28,11 +28,14 @@ func serverTLS(cert tls.Certificate, h *hub) *tls.Config {
 	}
 }
 
-type clipboardStream struct {
-	io.Reader
-	io.Writer
-	io.Closer
+type prefacedStream struct {
+	net.Conn
+	in  *bufio.Reader
+	raw io.Closer
 }
+
+func (s prefacedStream) Read(b []byte) (int, error) { return s.in.Read(b) }
+func (s prefacedStream) Close() error               { return s.raw.Close() }
 
 func enroll(conn *tls.Conn, in *bufio.Reader, pin string, h *hub, window *enrollment) {
 	state := conn.ConnectionState()
@@ -98,7 +101,7 @@ func serveTLS(raw net.Conn, config *tls.Config, h *hub) {
 		raw.SetDeadline(time.Time{})
 		// Reuse the reader after the preface, including any already buffered
 		// bytes. Close the raw socket to immediately interrupt a blocked writer.
-		stream(clipboardStream{in, transport.SyncWriter{Conn: conn}, raw}, h, mac, pin)
+		stream(prefacedStream{conn, in, raw}, h, mac, pin)
 	case "unpair":
 		if h.revokeRemote(pin) {
 			_ = transport.WriteControl(conn, "unpaired")

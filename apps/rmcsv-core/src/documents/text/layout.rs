@@ -4,6 +4,7 @@ use super::{PAGE_TEXT_BYTES, PDF_CONTENT_BYTES, base_fonts, numbers};
 use anyhow::{Context, Result, bail, ensure};
 use kurbo::{Affine, Point, Rect};
 use lopdf::{Dictionary, Document as Pdf, Encoding, Object, ObjectId, content::Content};
+use std::cell::LazyCell;
 
 struct Font<'a> {
     decoder: Encoding<'a>,
@@ -16,6 +17,8 @@ struct Font<'a> {
 
 impl<'a> Font<'a> {
     fn load(pdf: &'a Pdf, font: &'a Dictionary) -> Result<Self> {
+        #[cfg(test)]
+        super::tests::FONT_LOADS.set(super::tests::FONT_LOADS.get() + 1);
         let decoder = font.get_font_encoding_with_limit(pdf, PDF_CONTENT_BYTES)?;
         let mut widths = vec![];
         let mut default = 0.;
@@ -196,15 +199,18 @@ pub(super) fn read(
     pdf: &Pdf,
     page: ObjectId,
     content: &[u8],
+    bounds: Rect,
     placement: Affine,
     text: &mut String,
     boxes: &mut Vec<[f32; 4]>,
 ) -> Result<()> {
     let fonts = pdf.get_page_fonts(page)?;
     ensure!(fonts.len() <= 64, "Too many fonts");
+    // A shared resource dictionary can list every font in the book. Decode
+    // each mapping at most once on this page, only when a Tf selects it.
     let fonts: std::collections::BTreeMap<_, _> = fonts
         .into_iter()
-        .filter_map(|(name, dict)| Some((name, Font::load(pdf, dict).ok()?)))
+        .map(|(name, dict)| (name, LazyCell::new(move || Font::load(pdf, dict).ok())))
         .collect();
     let mut state = State {
         scale: 1.,
@@ -232,7 +238,9 @@ pub(super) fn read(
             }
             "ET" => words.line(),
             "Tf" => {
-                state.font = fonts.get(args.first().context("Missing font")?.as_name()?);
+                state.font = fonts
+                    .get(args.first().context("Missing font")?.as_name()?)
+                    .and_then(|font| font.as_ref());
                 state.size = arg(1)?;
             }
             "Tc" => state.tracking = arg(0)?,
@@ -293,14 +301,32 @@ pub(super) fn read(
         bail!("Invalid PDF placement");
     }
     let sheet = Rect::new(0., 0., 1., 1.);
-    for word in words.boxes {
-        let r = placement.transform_rect_bbox(word).intersect(sheet);
+    let mut gap = false;
+    for (word, rect) in words.text.split(' ').zip(words.boxes) {
+        // An extended notebook sheet can show paper beyond the PDF or form.
+        // Keep partially visible words and words with missing metrics.
+        if rect.width() > 0. && rect.height() > 0. && !bounds.overlaps(rect) {
+            gap = !text.is_empty();
+            continue;
+        }
+        if gap {
+            // A double space separates visible runs. No query can contain
+            // that gap after whitespace normalization, even a punctuation query.
+            text.push(' ');
+            gap = false;
+        }
+        if !text.is_empty() {
+            text.push(' ');
+        }
+        text.push_str(word);
+        let r = placement
+            .transform_rect_bbox(rect.intersect(bounds))
+            .intersect(sheet);
         if !r.is_finite() || r.width() <= 0. || r.height() <= 0. {
             boxes.push([0.; 4]);
         } else {
             boxes.push([r.x0, r.y0, r.width(), r.height()].map(|n| n as f32));
         }
     }
-    text.push_str(&words.text);
     Ok(())
 }

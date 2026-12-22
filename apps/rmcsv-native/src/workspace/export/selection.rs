@@ -98,6 +98,15 @@ impl Selection {
         Self::from_sorted(indices.map(|i| (i, i + 1)))
     }
 
+    // Find may combine typed text and an imported handwriting record. Never
+    // open a partial export or pass a stale position to the preview grid.
+    pub(super) fn from_matches(indices: &[usize], count: usize) -> Option<Self> {
+        indices
+            .iter()
+            .all(|&page| page < count)
+            .then(|| Self::from_pages(indices.iter().copied()))
+    }
+
     pub(super) fn with_neighbors(&self, count: usize, before: bool, after: bool) -> Self {
         if !before && !after {
             return self.clone();
@@ -175,6 +184,16 @@ impl Selection {
         }
         out
     }
+}
+
+#[test]
+fn stale_search_results_cannot_reach_export_review() {
+    assert!(Selection::from_matches(&[0, 1, 2], 2).is_none());
+    assert!(Selection::from_matches(&[usize::MAX], 2).is_none());
+    assert_eq!(
+        Selection::from_matches(&[0, 1], 2).unwrap().indices(),
+        [0, 1]
+    );
 }
 
 fn page_at_caret(text: &str, caret: usize) -> Option<usize> {

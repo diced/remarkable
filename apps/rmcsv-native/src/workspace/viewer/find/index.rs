@@ -32,16 +32,15 @@ impl Word {
         let mut end = 0;
         let words: Box<_> = text
             .split(' ')
+            .filter_map(|word| {
+                end += word.len() as u32 + 1;
+                (!word.is_empty()).then_some(end - 1)
+            })
             .zip(boxes)
             .take(*budget)
-            .map(|(word, bounds)| {
-                end += word.len() as u32;
-                let entry = Self {
-                    end,
-                    bounds: bounds.map(|n| (n * u16::MAX as f32).round() as u16),
-                };
-                end += 1;
-                entry
+            .map(|(end, bounds)| Self {
+                end,
+                bounds: bounds.map(|n| (n * u16::MAX as f32).round() as u16),
             })
             .collect();
         *budget -= words.len();
@@ -125,6 +124,25 @@ pub(super) fn normalize(text: &str) -> String {
     joined
 }
 
+fn normalize_page(text: &str, positioned: bool) -> String {
+    if !positioned {
+        return normalize(text);
+    }
+    // The PDF layout has already normalized whitespace. Preserve the double
+    // spaces where it omitted words, but normalize appended notes as usual.
+    let (pdf, notes) = text.split_once('\n').unwrap_or((text, ""));
+    let mut joined = if pdf.is_ascii() {
+        pdf.to_owned()
+    } else {
+        pdf.nfc().collect()
+    };
+    if !notes.is_empty() {
+        joined.push(' ');
+        joined.push_str(&normalize(notes));
+    }
+    joined
+}
+
 impl Index {
     pub fn build(doc: &Document, stop: &CancellationToken) -> Self {
         let mut pages = Vec::new();
@@ -138,7 +156,7 @@ impl Index {
                     Ok(())
                 },
                 |page, text, boxes| {
-                    let text = normalize(text);
+                    let text = normalize_page(text, !boxes.is_empty());
                     let folded = text.to_lowercase();
                     let words = Word::collect(&folded, boxes, &mut positions);
                     let folded = (folded != text).then(|| folded.into_boxed_str());
@@ -188,5 +206,35 @@ impl Index {
             warning: self.warning.clone(),
             has_text: !self.pages.is_empty(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn omitted_pdf_words_break_phrases_without_adding_searchable_punctuation() {
+        let text = normalize_page("first  last\ntyped  note", true);
+        let boxes = [[0.1; 4], [0.3; 4]];
+        let words = Word::collect(&text, &boxes, &mut boxes.len());
+        let index = Index {
+            pages: vec![PageText {
+                page: 0,
+                original: text.into(),
+                folded: None,
+                words,
+            }],
+            warning: None,
+        };
+        let search = |query| index.search(&normalize(query), || false).hits;
+        for query in ["|", "first last", "first  last"] {
+            assert!(search(query).is_empty());
+        }
+        let last = search("last");
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].boxes.len(), 1);
+        assert!((last[0].boxes[0][0] - 0.3).abs() < 0.001);
+        assert_eq!(search("typed note").len(), 1);
     }
 }

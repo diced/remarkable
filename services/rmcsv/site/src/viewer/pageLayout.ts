@@ -129,6 +129,24 @@ export class PageScale {
   }
 }
 
+// A resize can arrive while the page is still downloading. Fit the canvas to
+// the latest viewport at allocation, then keep it only at that pixel width.
+export function pendingPageFit(scale: PageScale, ratio: number) {
+  let measured: Size | undefined;
+  return {
+    fitWidth(size: Size) {
+      measured = size;
+      return scale.size(size).width * ratio;
+    },
+    resize(next: PageScale) {
+      if (next.zoom !== scale.zoom || (measured && next.size(measured).width !== scale.size(measured).width))
+        return false;
+      scale = next;
+      return true;
+    },
+  };
+}
+
 /** Page numbers are one-based throughout. Dimensions are PDF points until scaled here. */
 export class PageLayout {
   readonly view: ReaderViewport;

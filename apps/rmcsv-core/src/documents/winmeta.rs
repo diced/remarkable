@@ -1,6 +1,9 @@
 //! Read geometry, markup and page order with the same parser used for PDF
 //! export. Only the measured pages and their bounded overlays survive open.
-use super::{markup::Markup, pdf::PageBox};
+use super::{
+    markup::{Markup, Reader},
+    pdf::PageBox,
+};
 use anyhow::{Context, Result, ensure};
 use kurbo::Rect;
 use lopdf::{Dictionary, Document, Object, ObjectId};
@@ -28,7 +31,11 @@ impl Pdf {
         self.pages.len()
     }
 
-    pub fn inspect(&self, index: usize, budget: &mut usize) -> Result<(f64, f64, Markup)> {
+    pub fn catalog(&self) -> Option<Dict<'_>> {
+        Some(Dict(&self.doc, self.doc.catalog().ok()?))
+    }
+
+    pub fn inspect(&self, index: usize, reader: &mut Reader<'_>) -> Result<(f64, f64, Markup)> {
         let page = *self.pages.get(index).context("Invalid original PDF page")?;
         let geometry = PageBox::read(&self.doc, page)?;
         let dict = Dict(&self.doc, self.doc.get_dictionary(page)?);
@@ -41,7 +48,7 @@ impl Pdf {
             90 | 270 => (h * unit, w * unit),
             _ => anyhow::bail!("Unsupported PDF rotation"),
         };
-        let mut marks = Markup::read(dict, budget);
+        let mut marks = Markup::read(dict, reader);
         if !marks.svg.is_empty() {
             let matrix = geometry.placement(Rect::new(0., 0., w, h));
             marks.place(h, 1., matrix.as_coeffs());
@@ -54,6 +61,12 @@ pub(super) struct Dict<'a>(&'a Document, &'a Dictionary);
 pub(super) struct Array<'a>(&'a Document, &'a [Object]);
 
 impl<'a> Dict<'a> {
+    pub fn has(&self, key: &CStr) -> bool {
+        self.1.has(key.to_bytes())
+    }
+    pub fn identity(&self) -> usize {
+        std::ptr::from_ref(self.1).addr()
+    }
     fn get(&self, key: &CStr) -> Option<&'a Object> {
         self.1.get_deref(key.to_bytes(), self.0).ok()
     }

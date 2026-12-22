@@ -60,19 +60,23 @@ function batchReader(access: Access, route: string) {
   };
 }
 
+type BatchFile = { size: number; chunks: string[] };
+export function batchEligible(file: BatchFile) {
+  return file.chunks.length === 1 && ciphertextSize(file.size) <= 65536;
+}
+
 // Select small, one-chunk files. Their ordinary object and file verification
 // paths authenticate every slice before using its plaintext.
 export function objectBatchReader(access: Access) {
   const read = batchReader(access, 'object-batch');
-  return async (files: readonly { size: number; chunks: string[] }[], signal?: AbortSignal) => {
+  return async (files: readonly BatchFile[], signal?: AbortSignal) => {
     const sizes = new Map<string, number>();
     let repeated = false;
     for (const file of files) {
-      const size = ciphertextSize(file.size);
-      if (file.chunks.length !== 1 || size > 65536) continue;
+      if (!batchEligible(file)) continue;
       const id = file.chunks[0];
       repeated ||= sizes.has(id);
-      sizes.set(id, size);
+      sizes.set(id, ciphertextSize(file.size));
     }
     const ids = Array.from(sizes.keys());
     if (!ids.length || (ids.length === 1 && !repeated)) return;

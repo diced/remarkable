@@ -65,8 +65,24 @@ func (m *manifest) mcpInkVersion(key []byte, d *wire.MCPDocument) string {
 		}
 	}
 	input := source.Sum(mcpInkAddress(key, d.ID))
-	tag, _ := hkdf.Key(sha256.New, key, []byte("rmcsv/v2/handwriting/version/v1"), string(input), 32)
-	return hex.EncodeToString(tag)
+	version := func(domain string) string {
+		tag, _ := hkdf.Key(sha256.New, key, []byte(domain), string(input), 32)
+		return hex.EncodeToString(tag)
+	}
+	if !d.CorrectedInkOrder {
+		normal := version("rmcsv/v2/handwriting/version/v1")
+		if d.OCRVersion == "" || d.OCRVersion == normal {
+			return normal
+		}
+		// An OCR-only wake reuses the authenticated snapshot of this
+		// exact head without fetching every .content descriptor again.
+	}
+	corrected := version("rmcsv/v2/handwriting/version/v2")
+	if !d.CorrectedInkOrder && d.OCRVersion != corrected {
+		return ""
+	}
+	d.CorrectedInkOrder = true
+	return corrected
 }
 
 // Each packet is version || salt || nonce || padded, authenticated Postcard.
@@ -157,6 +173,7 @@ func copyMCPOCR(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, key []b
 			prior[d.ID] = d
 		}
 	}
+documents:
 	for i := range s.Documents {
 		d := &s.Documents[i]
 		if d.OCRVersion == "" {
@@ -169,7 +186,11 @@ func copyMCPOCR(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, key []b
 			return errSharePermission
 		}
 		version := d.OCRVersion
-		d.OCRVersion = ""
+		// Keep the expected tag for corrected order even before the new
+		// desktop uploads OCR. Only a matching .ocr file supplies text.
+		if !d.CorrectedInkOrder {
+			d.OCRVersion = ""
+		}
 		handle := hex.EncodeToString(mcpInkAddress(o.Key, d.ID))
 		if records[handle] != version {
 			continue
@@ -181,11 +202,8 @@ func copyMCPOCR(ctx context.Context, o *vault.Owner, r *wire.MCPRefresh, key []b
 					f.Chunks = slices.Clone(f.Chunks)
 					d.Files = append(d.Files, f)
 					d.OCRVersion = version
-					break
+					continue documents
 				}
-			}
-			if d.OCRVersion != "" {
-				continue
 			}
 		}
 		f, err := copyInkRecord(ctx, o, r, key, d, handle, version)

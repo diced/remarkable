@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"os"
@@ -8,14 +9,83 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"unicode/utf8"
 
 	"rmcsv/internal/wire"
 )
 
+func TestContentSearchCatalogCounts(t *testing.T) {
+	// A failed group can retry via the ordinary whole-document cache.
+	// Compact page ranges must still fit the shared document. A legacy
+	// PDF with no native count and an EPUB's sections use worker counts.
+	m := new(mcpService)
+	s := &sharedView{chatSnapshot: &chatSnapshot{All: true, Ready: true, Documents: []chatDocument{
+		{ID: "book", Kind: "notebook", PageCount: 1, Files: []wire.MCPFile{{Path: "book.content", Size: 2}}},
+		{ID: "pdf", Kind: "pdf", Files: []wire.MCPFile{{Path: "pdf.content", Size: 2}, {Path: "pdf.pdf", Size: 1}}},
+		{ID: "epub", Kind: "epub", PageCount: 1, Files: []wire.MCPFile{{Path: "epub.epub", Size: 1}}},
+	}}}
+	defer m.cache.forget(s.vault)
+	m.cache.mu.Lock()
+	for i := range s.Documents {
+		d := &s.Documents[i]
+		text := &renderedPages{Count: 2, Text: []string{"one", "two"}}
+		m.cache.insert(s.documentKey(d, "sourceText"), cacheValue{text, text.textBytes()})
+	}
+	m.cache.mu.Unlock()
+	// The second combined search reuses cached pageText.
+	for _, source := range []string{"document", "all", "all"} {
+		b := newSearchBatch(contentSearchInput{Compact: true})
+		b.cursor.end = len(s.Documents) * searchStride
+		var result contentResults
+		if err := m.scanText(t.Context(), s, b, &result, source, func(*chatDocument) bool { return true }, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !result.Partial || len(result.Warnings) == 0 || result.Documents != 2 || len(b.pages) != 4 ||
+			b.pages[0].document.ID != "pdf" || b.pages[2].document.ID != "epub" {
+			t.Fatalf("%s returned inconsistent pages: %+v, %d pages", source, result, len(b.pages))
+		}
+	}
+}
+
+func TestContentSearchInvalidatedGroup(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := &mcpService{store: &Store{dir: t.TempDir()}}
+		// Keep the renderer busy so the entire group waits for a slot.
+		m.cache.workers = make(chan struct{})
+		s := &sharedView{vault: "test", chatSnapshot: &chatSnapshot{All: true, Ready: true}}
+		for _, id := range []string{"a", "b", "c"} {
+			s.Documents = append(s.Documents, chatDocument{ID: id, Kind: "notebook", PageCount: 1,
+				Files: []wire.MCPFile{{Path: id + ".content", Size: 2}}})
+		}
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		done := make(chan error, 1)
+		go func() {
+			b := newSearchBatch(contentSearchInput{})
+			b.cursor.end = len(s.Documents) * searchStride
+			done <- m.scanText(ctx, s, b, new(contentResults), "document", func(*chatDocument) bool { return true }, nil)
+		}()
+		synctest.Wait()
+		if len(m.cache.active) != len(s.Documents) {
+			t.Fatal("missing grouped render")
+		}
+		m.cache.forget(s.vault)
+		synctest.Wait()
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Fatal("continued after the grant was removed")
+			}
+		default:
+			t.Fatal("retried stale documents after group cancellation")
+		}
+	})
+}
+
 func TestContentSearchFilters(t *testing.T) {
 	for _, in := range []contentSearchInput{
-		{Query: " \t  "}, {Query: strings.Repeat("é", 513)}, {Query: "text", Match: "regex"},
+		{Query: " \t  "}, {Query: strings.Repeat("é", 513)}, {Query: "text", Match: "regex"}, {Query: "test", Source: "title"},
 		{Query: strings.Repeat("word ", 17)}, {Query: "ok", Kind: "folder"}, {Query: "ok", Limit: 51},
 		{Query: "ok", Cursor: strings.Repeat("0", 65)}, {Query: "ok", Pages: []int{0}}, {Query: "ok", PageRange: "1-2", Pages: []int{1}},
 	} {
@@ -78,6 +148,28 @@ func TestContentSearchCursor(t *testing.T) {
 	in.Query, view.grant.SnapshotID = "a", "new"
 	if _, err := in.cursor(view); err == nil {
 		t.Fatal("accepted changed catalog")
+	}
+}
+
+func TestContentSearchCursorAfterOCRClear(t *testing.T) {
+	for _, source := range []string{"", "all", "handwriting", "document"} {
+		view := &sharedView{chatSnapshot: &chatSnapshot{Documents: []chatDocument{{}}}}
+		in := contentSearchInput{Query: "assignment", Source: source}
+		cursor, err := in.cursor(view)
+		if err != nil {
+			t.Fatal(err)
+		}
+		cursor.kind, cursor.next = 1, 2
+		in.Cursor = cursor.String()
+		view.inkReset = randomID()
+		got, err := in.cursor(view)
+		if source == "document" {
+			if err != nil || got != cursor {
+				t.Fatalf("document-only cursor changed on OCR clear: %+v, %v", got, err)
+			}
+		} else if err == nil {
+			t.Fatalf("accepted stale cursor after OCR clear with source %q", source)
+		}
 	}
 }
 
@@ -203,6 +295,71 @@ func TestContentSearchBounds(t *testing.T) {
 	for _, bad := range [][]byte{{0}, raw[:12], {0, 0, 0, 99, 1, 0, 0, 0, 1, 65}} {
 		if err := b.decode(bad, 50, &contentResults{}); err == nil {
 			t.Fatal("accepted invalid worker reply")
+		}
+	}
+}
+
+func TestContentSearchDefaultCursor(t *testing.T) {
+	s := &sharedView{chatSnapshot: &chatSnapshot{Documents: []chatDocument{{}}}}
+	var token string
+	for _, source := range []string{"", "all"} {
+		for _, selection := range []string{"", "all", " all "} {
+			in := contentSearchInput{Query: "assignment", Source: source, PageRange: selection, Cursor: token}
+			if numbers, err := in.validate(); err != nil || numbers != nil {
+				t.Fatalf("default search became a page selection (%d, %v)", len(numbers), err)
+			}
+			cursor, err := in.cursor(s)
+			if err != nil {
+				t.Fatalf("equivalent filters invalidated the search: %v", err)
+			}
+			cursor.kind, cursor.next = 1, 3
+			token = cursor.String()
+		}
+	}
+}
+
+func TestContentSearchWindowWarning(t *testing.T) {
+	in := contentSearchInput{Query: "assignment", Match: "fuzzy", Limit: 1}
+	batch := newSearchBatch(in)
+	result := contentResults{}
+	doc := &chatDocument{ID: "id"}
+	batch.pages = make([]searchPage, maxSearchPages)
+	if batch.add(doc, searchStride+1, wire.MCPOCRPage{Number: 1, Text: "assignment"}, &result) || batch.cursor.end != searchStride+1 || !result.Partial || len(result.Warnings) == 0 {
+		t.Fatal("unexplained search limit")
+	}
+}
+
+func TestContentSearchCompactRanks(t *testing.T) {
+	a, b := &chatDocument{ID: "A"}, &chatDocument{ID: "B"}
+	batch := newSearchBatch(contentSearchInput{Query: "sample", Match: "fuzzy", Compact: true})
+	var result contentResults
+	for _, doc := range []*chatDocument{a, b} {
+		for n := 1; n <= 6; n++ {
+			batch.add(doc, len(batch.pages)+1, wire.MCPOCRPage{Number: n, Text: "sample"}, &result)
+		}
+	}
+	var raw []byte
+	for i, index := range []int{0, 1, 4, 6, 2, 3, 8, 9, 10, 5, 7, 11} {
+		kind := byte(1)
+		if i >= 4 {
+			kind = 2
+		}
+		if i >= 9 {
+			kind = 3
+		}
+		raw = binary.BigEndian.AppendUint32(raw, uint32(index))
+		raw = append(raw, kind, 0, 0, 0, 1, byte('a'+index))
+	}
+	if err := batch.decode(raw, 20, &result); err != nil {
+		t.Fatal(err)
+	}
+	ranges := []string{"1-2,5", "1", "3-4", "3-5", "6", "2,6"}
+	if len(result.Hits) != len(ranges) {
+		t.Fatalf("wrong groups %+v", result.Hits)
+	}
+	for i, h := range result.Hits {
+		if h.ID != []string{"A", "B"}[i%2] || h.MatchScore != 3-i/2 || h.PageRange != ranges[i] || h.MatchedPages != []int{3, 1, 2, 3, 1, 2}[i] {
+			t.Fatalf("mixed group %+v", h)
 		}
 	}
 }

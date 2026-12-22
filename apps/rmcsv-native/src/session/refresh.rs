@@ -58,10 +58,11 @@ impl Session {
             self.revision += 1;
             self.indexing.invalidate();
         }
-        // A metadata-only revision still changes an original .rmdoc export.
+        if !same_view {
+            self.open_books.retain(self.generation, library);
+        }
         let advanced = previous.is_none_or(|old| old.revision != library.revision);
         if advanced {
-            self.open_books.clear();
             // Drop obsolete page IDs only after the refreshed signed catalog
             // arrives. An offline or pending view can omit real documents.
             if !library.offline && library.pending_count == 0 && !library.docs.is_empty() {

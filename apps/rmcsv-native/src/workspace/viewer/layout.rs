@@ -163,9 +163,13 @@ impl Reader {
     pub(super) fn scroll(&mut self, delta: Point<Pixels>) {
         let layout = self.layout;
         if delta.x.abs() > delta.y.abs() {
-            let x = f32::from(self.horizontal.offset().x + delta.x);
-            self.horizontal
-                .set_offset(layout.horizontal_offset(&self.doc.pages[self.page], x));
+            let previous = self.horizontal.offset();
+            let x = f32::from(previous.x + delta.x);
+            let next = layout.horizontal_offset(&self.doc.pages[self.page], x);
+            if next != previous {
+                self.cancel_match_jump();
+                self.horizontal.set_offset(next);
+            }
             return;
         }
         let top = self.pages.logical_scroll_top();
@@ -177,6 +181,7 @@ impl Reader {
         {
             return;
         }
+        self.cancel_match_jump();
         self.pages.scroll_to(next);
         self.scrolled();
     }
@@ -222,11 +227,17 @@ impl Reader {
             .layout
             .locate(&self.doc, top, self.layout.height / 2. + GAP);
         if self.page != index {
-            self.set_page(index);
+            self.select_page(index);
         }
     }
 
     pub(super) fn set_page(&mut self, index: usize) {
+        self.cancel_match_jump();
+        self.select_page(index);
+    }
+
+    // Resize can change the page at the viewport center without a user turn.
+    fn select_page(&mut self, index: usize) {
         if index != self.page {
             self.initial_offset = [0.; 2];
             self.quick_match = None;
@@ -341,5 +352,49 @@ impl Reader {
         if old.height > 0. && old.content_width == next.content_width && !width_only {
             self.pages.remeasure_items(0..self.doc.pages.len());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Book, Document, Reader};
+    use gpui::{point, px, size};
+    use std::{collections::BTreeMap, sync::Arc};
+
+    #[test]
+    fn manual_navigation_supersedes_a_match_but_passive_layout_preserves_it() {
+        let book = Book::open(
+            "n",
+            BTreeMap::from([("n.content".into(), br#"{"pageCount":3}"#.to_vec())]),
+        )
+        .unwrap();
+        let mut reader = Reader::new(
+            Arc::new(book),
+            Document::default(),
+            false,
+            &Default::default(),
+        );
+        reader.set_zoom(-2., None);
+        let anchor = Some(point(0.5, 0.8));
+        reader.pending_match = anchor;
+        reader.resize(size(px(900.), px(700.)), 0.);
+        reader.resize(size(px(850.), px(700.)), 0.);
+        reader.scroll(point(px(0.), px(48.)));
+        assert_eq!(reader.pending_match, anchor);
+        reader.reveal_match();
+        assert!(reader.pages.logical_scroll_top().offset_in_item > px(0.));
+
+        reader.pending_match = anchor;
+        reader.scroll(point(px(0.), px(48.)));
+        assert_eq!(reader.page, 0);
+        assert!(reader.pending_match.is_none());
+
+        reader.pending_match = anchor;
+        reader.scroll(point(px(48.), px(0.)));
+        assert!(reader.pending_match.is_none());
+
+        reader.pending_match = anchor;
+        reader.set_page(1);
+        assert!(reader.pending_match.is_none());
     }
 }

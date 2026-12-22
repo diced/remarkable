@@ -30,7 +30,12 @@ WritingTool {
 
     function change(fields) {
         const entry = savedToolsPreset
-        if (!entry || Object.keys(fields).every(key => entry[key] === fields[key])) return
+        if (!entry || Object.keys(fields).every(key => {
+            const value = fields[key]
+            // The picker emits signed QRgb, while the store returns unsigned QRgb.
+            return entry[key] === value || (key === "colorCode" && value < 0 &&
+                    value === (value | 0) && entry[key] === (value >>> 0))
+        })) return
         const editedId = entry.id
         if (!toolbar.savedToolsStore.update(editedId, fields)) {
             toolbar.showNotification({message: qsTr("Couldn’t update tool")})

@@ -3,9 +3,15 @@ import { waitForSignal } from '../lib/waitForSignal';
 import type { Library } from '../library/types';
 import { isRecord, type Access } from '../protocol/types';
 import { openGrant } from '../protocol/crypto';
-import { LibraryKeyError, readLibrary, renewAccess } from '../library/library';
+import { LibraryKeyError, readLibrary, releaseDocumentCache, renewAccess } from '../library/library';
 import { currentLibrary, signedLibrary } from '../library/pending';
-import { prepareShare, readConnection, shareableDocuments, type ShareRequest } from './chatGPT';
+import {
+  checkShareUpdate,
+  prepareShare,
+  readConnection,
+  shareableDocuments,
+  type ShareRequest,
+} from './chatGPT';
 import { createPasskey, usePasskey } from './passkey';
 import { signInPasskey, type VerifiedLogin } from './signin';
 import {
@@ -69,6 +75,11 @@ export function openSession(publish: (view: SessionView) => void) {
   let openedStore: BrowserStore | undefined,
     access: Access | null = null,
     operation: Operation | null = null;
+  function replaceAccess(next: Access | null) {
+    if (access && access !== next) releaseDocumentCache(access);
+    access = next;
+  }
+  lifetime.signal.addEventListener('abort', () => replaceAccess(null), { once: true });
   function currentStore(): BrowserStore {
     if (!openedStore) throw Error('The reader is signed out.');
     return openedStore;
@@ -276,8 +287,8 @@ export function openSession(publish: (view: SessionView) => void) {
       );
     }
     signal.throwIfAborted();
-    access = approved;
-    update({ savedRelay: access.url, canForget: true });
+    replaceAccess(approved);
+    update({ savedRelay: approved.url, canForget: true });
     try {
       await showLibrary(signal, snapshot);
     } catch (error) {
@@ -351,8 +362,9 @@ export function openSession(publish: (view: SessionView) => void) {
 
   async function resume(signal: AbortSignal) {
     const store = await openStore(signal);
-    access = await rememberedAccess(store);
+    const remembered = await rememberedAccess(store);
     signal.throwIfAborted();
+    replaceAccess(remembered);
     update({ savedRelay: access?.url || '', canForget: Boolean(store.state.grant) });
     if (invite) {
       const fragment = invite;
@@ -406,7 +418,6 @@ export function openSession(publish: (view: SessionView) => void) {
   function freeze() {
     document.body.hidden = true;
     lifetime.abort();
-    access = null;
     view = initial;
     publish(initial);
   }
@@ -470,19 +481,19 @@ export function openSession(publish: (view: SessionView) => void) {
         throw Error('The library changed. Review your selection and try again.');
     }
     await checkCurrent();
-    const docs = share.grant.mode === 'create' ? new Map() : chatGPTDocuments(share.library);
+    const recheck = 'connection' in share.grant && share.grant.all && share.grant.canRecheck;
+    const docs = share.grant.mode === 'create' || recheck ? new Map() : chatGPTDocuments(share.library);
     const body = await prepareShare(owner, docs, share, signal);
     if (!approving) {
       await checkCurrent();
-      share.progress('Updating the shared catalog…', true);
+      share.progress(recheck ? 'Requesting a recheck…' : 'Updating the shared catalog…', true);
       const response = await fetchRelay(
         '/mcp/connection?vault=' + owner.vault,
         owner.readToken,
         { method: 'PUT', body: JSON.stringify(body) },
         signal,
       );
-      if (response.status !== 204)
-        throw Error('Could not update the catalog. Reopen ChatGPT settings and try again.');
+      checkShareUpdate(response.status, recheck);
       return;
     }
     const { mcpIdentity } = await import('../protocol/mcp');

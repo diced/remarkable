@@ -28,6 +28,47 @@ enum View {
 
 type Destination = (ObjectId, View);
 
+// Rebuild only the switch itself. Copying the source action can retain
+// unrelated objects via Next, including pages outside the selection.
+fn layer_switch(
+    pdf: &Pdf,
+    action: &Dictionary,
+    selected: &dyn Fn(ObjectId) -> bool,
+) -> Option<Dictionary> {
+    let operations = action.get_deref(b"State", pdf).ok()?.as_array().ok()?;
+    if operations.len() > 32_768 {
+        return None;
+    }
+    let mut state = Vec::with_capacity(operations.len());
+    for op in operations {
+        let (id, value) = pdf.dereference(op).ok()?;
+        if let Ok(name) = value.as_name() {
+            if !matches!(name, b"ON" | b"OFF" | b"Toggle")
+                || matches!(state.last(), Some(Object::Name(_)))
+            {
+                return None;
+            }
+            state.push(Object::Name(name.to_vec()));
+        } else {
+            // A partial action could enable a layer without disabling its peer.
+            let id = id?;
+            if state.is_empty() || !selected(id) {
+                return None;
+            }
+            state.push(Object::Reference(id));
+        }
+    }
+    if !matches!(state.last(), Some(Object::Reference(_))) {
+        return None;
+    }
+    let mut switch = dictionary! {"S"=>"SetOCGState","State"=>state};
+    if action.has(b"PreserveRB") {
+        let preserve = action.get_deref(b"PreserveRB", pdf).ok()?.as_bool().ok()?;
+        switch.set("PreserveRB", preserve);
+    }
+    Some(switch)
+}
+
 fn destination(pdf: &Pdf, value: &Object) -> Option<Destination> {
     let mut v = pdf.dereference(value).ok()?.1;
     if let Object::Dictionary(dict) = v {
@@ -127,6 +168,7 @@ impl View {
 
 #[derive(Default)]
 pub(super) struct Links {
+    legacy: HashMap<Vec<u8>, Destination>,
     named: HashMap<Vec<u8>, Destination>,
     targets: HashMap<ObjectId, Vec<Placement>>,
 }
@@ -139,7 +181,7 @@ impl Links {
         if let Ok(dests) = root.get_deref(b"Dests", pdf).and_then(Object::as_dict) {
             for (key, value) in dests.iter() {
                 if let Some(dest) = destination(pdf, value) {
-                    links.named.insert(key.clone(), dest);
+                    links.legacy.insert(key.clone(), dest);
                 }
             }
         }
@@ -166,7 +208,9 @@ impl Links {
             }
             if let Ok(entries) = dict.get_deref(b"Names", pdf).and_then(Object::as_array) {
                 for [key, value] in entries.as_chunks::<2>().0 {
-                    if let (Ok(key), Some(dest)) = (key.as_str(), destination(pdf, value)) {
+                    if let Ok((_, key)) = pdf.dereference(key)
+                        && let (Ok(key), Some(dest)) = (key.as_str(), destination(pdf, value))
+                    {
                         links.named.insert(key.to_vec(), dest);
                     }
                 }
@@ -193,7 +237,12 @@ impl Links {
         }
     }
 
-    pub(super) fn bind(&mut self, pdf: &mut Pdf, check: &mut super::Check<'_>) -> Result<()> {
+    pub(super) fn bind(
+        &mut self,
+        pdf: &mut Pdf,
+        check: &mut super::Check<'_>,
+        selected: &dyn Fn(ObjectId) -> bool,
+    ) -> Result<()> {
         for (&source, copies) in &self.targets {
             for page in copies {
                 check()?;
@@ -207,7 +256,7 @@ impl Links {
                     if index.is_multiple_of(128) {
                         check()?;
                     }
-                    if let Some(link) = self.link(pdf, page, annotation) {
+                    if let Some(link) = self.link(pdf, page, annotation, selected) {
                         annotations.push(link);
                     }
                 }
@@ -220,7 +269,13 @@ impl Links {
         self.targets.clear();
         Ok(())
     }
-    fn link(&self, pdf: &Pdf, page: &Placement, a: &Dictionary) -> Option<Object> {
+    fn link(
+        &self,
+        pdf: &Pdf,
+        page: &Placement,
+        a: &Dictionary,
+        selected: &dyn Fn(ObjectId) -> bool,
+    ) -> Option<Object> {
         let flags = a.get_deref(b"F", pdf).and_then(Object::as_i64).unwrap_or(0);
         // Hidden or NoView annotations must not turn into active links.
         if flags & (2 | 32) != 0 || a.get_deref(b"Subtype", pdf).ok()?.as_name().ok()? != b"Link" {
@@ -239,8 +294,12 @@ impl Links {
             "Border" => vec![0.into(),0.into(),0.into()]
         };
         let dest = if let Ok(action) = a.get_deref(b"A", pdf).and_then(Object::as_dict) {
-            match action.get(b"S").ok()?.as_name().ok()? {
+            match action.get_deref(b"S", pdf).ok()?.as_name().ok()? {
                 b"GoTo" => action.get_deref(b"D", pdf).ok()?,
+                b"SetOCGState" => {
+                    link.set("A", layer_switch(pdf, action, selected)?);
+                    return Some(link.into());
+                }
                 b"URI" => {
                     let uri = action.get_deref(b"URI", pdf).ok()?.as_str().ok()?;
                     if ![b"https://".as_slice(), b"http://", b"mailto:"]
@@ -264,7 +323,10 @@ impl Links {
             a.get_deref(b"Dest", pdf).ok()?
         };
         let (source, view) = match dest {
-            Object::Name(key) | Object::String(key, _) => *self.named.get(key)?,
+            // A name uses the legacy Dests dictionary. A string uses the
+            // name tree, which can have a different target for the same text.
+            Object::Name(key) => *self.legacy.get(key).or_else(|| self.named.get(key))?,
+            Object::String(key, _) => *self.named.get(key)?,
             _ => destination(pdf, dest)?,
         };
         let (target, view) = self
@@ -282,5 +344,70 @@ impl Links {
             })?;
         link.set("Dest", view.encode(target));
         Some(link.into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::documents::{Document, Format};
+
+    #[test]
+    fn named_destinations_keep_their_namespace_and_selected_targets() -> Result<()> {
+        let mut pdf = Pdf::with_version("1.7");
+        let root = pdf.new_object_id();
+        let pages = [0; 3].map(|_| pdf.add_object(dictionary! {"Type"=>"Page","Parent"=>root}));
+        pdf.objects.insert(
+            root,
+            dictionary! {
+                "Type"=>"Pages", "Kids"=>pages.map(Object::Reference).to_vec(), "Count"=>3,
+                "MediaBox"=>vec![0.into(), 0.into(), 100.into(), 100.into()]
+            }
+            .into(),
+        );
+        let fit = |index: usize| Object::Array(vec![pages[index].into(), "Fit".into()]);
+        let key = pdf.add_object(Object::string_literal("indirect"));
+        let tree = vec![key.into(), fit(1), Object::string_literal("same"), fit(1)];
+        let catalog = pdf.add_object(dictionary! {
+            "Type"=>"Catalog", "Pages"=>root, "Dests"=>dictionary!{"same"=>fit(0),"omit"=>fit(2)},
+            "Names"=>dictionary!{"Dests"=>dictionary!{"Names"=>tree}}
+        });
+        pdf.trailer.set("Root", catalog);
+        let action = pdf.add_object(Object::Name(b"URI".to_vec()));
+        let mut links = Vec::new();
+        for dest in [
+            Some(Object::Name(b"same".to_vec())),
+            Some(Object::string_literal("same")),
+            Some(Object::string_literal("indirect")),
+            Some(Object::Name(b"omit".to_vec())),
+            None,
+        ] {
+            let mut link = dictionary! {
+                "Subtype"=>"Link", "Rect"=>vec![5.into(), 5.into(), 20.into(), 20.into()]
+            };
+            if let Some(dest) = dest {
+                link.set("Dest", dest);
+            } else {
+                link.set("A", dictionary!{"S"=>action,"URI"=>Object::string_literal("https://example.invalid/")});
+            }
+            links.push(Object::Reference(pdf.add_object(link)));
+        }
+        pdf.get_dictionary_mut(pages[0])?.set("Annots", links);
+        let mut bytes = Vec::new();
+        pdf.save_to(&mut bytes)?;
+        let doc = Document::local_pdf(bytes)?;
+        let output = doc.export(Format::Pdf, &[1, 0], "Links", |_, _| Ok(()))?;
+        let pdf = Pdf::load_mem(&output.bytes)?;
+        let pages = pdf.get_pages();
+        let links = pdf.get_page_annotations(pages[&2])?;
+        assert_eq!(links.len(), 4);
+        for (link, page) in links.iter().zip([2, 1, 1]) {
+            assert_eq!(
+                link.get(b"Dest")?.as_array()?[0].as_reference()?,
+                pages[&page]
+            );
+        }
+        assert_eq!(links[3].get(b"A")?.as_dict()?.get(b"S")?.as_name()?, b"URI");
+        Ok(())
     }
 }

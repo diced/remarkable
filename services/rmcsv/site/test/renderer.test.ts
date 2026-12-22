@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { test } from 'node:test';
 import { createCanvas, loadImage } from '@napi-rs/canvas';
-import { PDFDocument, rgb } from 'pdf-lib';
+import { drawObject, PDFDocument, rgb } from 'pdf-lib';
 
 const id = crypto.randomUUID();
 const content = Buffer.from(JSON.stringify({ pages: ['sheet', 'blank'], pageCount: 2 }));
@@ -144,6 +144,72 @@ test('invalid page requests return no document data', () => {
   }
 });
 
+test('preview warnings follow the affected page through reordered and repeated requests', async () => {
+  const doc = await PDFDocument.create();
+  const page = doc.addPage([432, 576]);
+  // A one-bit scan just over PDF.js's image limit.
+  const scan = doc.context.flateStream(new Uint8Array(501 * 4000), {
+    Type: 'XObject',
+    Subtype: 'Image',
+    Width: 4008,
+    Height: 4000,
+    ColorSpace: 'DeviceGray',
+    BitsPerComponent: 1,
+  });
+  page.pushOperators(drawObject(page.node.newXObject('Scan', doc.context.register(scan))));
+  doc.addPage([432, 576]);
+  const files = new Map([
+    [id + '.content', content],
+    [id + '.pdf', Buffer.from(await doc.save())],
+  ]);
+  const fields = { pages: [2, 1, 1, 2], width: 256 };
+  const worker = invoke(files, { ...fields, binary: true });
+  assert.equal(worker.status, 0);
+  const header = JSON.parse(worker.stdout.subarray(4, worker.stdout.indexOf(10)).toString());
+  assert.deepEqual(header.pageWarnings, [[], [0], [0], []]);
+  assert.equal(header.warnings.length, 1);
+  assert.match(header.warnings[0], /16 megapixels/);
+  const json = JSON.parse(invoke(files, fields).stdout.toString());
+  assert.deepEqual(json.warnings, header.warnings);
+});
+
+test('partial cache misses share the full selection byte budget and identify compressed scans', async () => {
+  const doc = await PDFDocument.create();
+  const ctx = createCanvas(864, 1152).getContext('2d');
+  const pixels = ctx.createImageData(864, 1152);
+  let seed = 259;
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    seed = Math.imul(seed, 1664525) + 1013904223;
+    pixels.data[i] = seed >>> 24;
+    pixels.data[i + 1] = (seed >>> 16) & 255;
+    pixels.data[i + 2] = (seed >>> 8) & 255;
+    pixels.data[i + 3] = 255;
+  }
+  ctx.putImageData(pixels, 0, 0);
+  const scan = await doc.embedJpg(ctx.canvas.encodeSync('jpeg', 76));
+  doc.addPage([432, 576]).drawImage(scan, { width: 432, height: 576 });
+  doc.addPage([432, 576]);
+  const files = new Map([
+    [id + '.content', content],
+    [id + '.pdf', Buffer.from(await doc.save())],
+  ]);
+  const fields = { pages: [1, 2], width: 1296, binary: true };
+  function header(batchSize: number) {
+    const worker = invoke(files, { ...fields, batchSize });
+    assert.equal(worker.status, 0);
+    const line = worker.stdout.subarray(0, worker.stdout.indexOf(10)).toString();
+    assert(line.startsWith('RM1 '));
+    return JSON.parse(line.slice(4));
+  }
+  const large = header(2),
+    small = header(48);
+  assert(large.lengths[0] > (16 << 20) / 48);
+  assert(small.lengths[0] <= (16 << 20) / 48);
+  assert.equal(small.lengths[1], large.lengths[1]);
+  assert.deepEqual(small.reduced, [true, false]);
+  for (const batchSize of [1, 2.5, 49]) assert.equal(invoke(files, { ...fields, batchSize }).status, 1);
+});
+
 test('48 requested images preserve ordering, target width, omitted sheet paths and resolution bounds', async () => {
   const pages = Array.from({ length: 48 }, (_, i) => (i % 2 === 0 ? 2 : 1));
   const reply = read(pages, undefined, {
@@ -157,7 +223,7 @@ test('48 requested images preserve ordering, target width, omitted sheet paths a
   assert.equal(reply.images[1], reply.images[47]);
   const image = await loadImage(Buffer.from(reply.images[0], 'base64'));
   assert.equal(image.width, 256);
-  assert.equal(image.height, 341);
+  assert.equal(image.height, Math.round((256 * 594) / 445));
   for (const width of [127, 3073]) assert.equal(run([1], undefined, { width }).status, 1);
   const old = read([2], undefined, { paths: [id + '/first.rm'], metadata: Buffer.from('{}') });
   assert.equal(old.count, 2);
@@ -173,7 +239,7 @@ async function checkHighlighter(base64: string) {
     'black handwriting remains visible',
   );
   const [r, g, b] = pixel(460);
-  assert(r > 235 && g > 235 && b > 130 && b < 225, 'yellow highlight is translucent');
+  assert(r > 245 && g > 245 && b > 85 && b < 110, 'marker matches native yellow over white');
   assert(
     pixel(520).every((v) => v > 240),
     'outside stays white',
@@ -186,7 +252,10 @@ test('highlighter preserves black ink in JPEG and vector PDF export', async () =
   const exported = read([1], undefined, { action: 'pdf', scene });
   assert.deepEqual(exported.warnings, []);
   const bytes = Buffer.from(exported.pdf, 'base64');
-  const document = await PDFDocument.load(bytes);
+  const document = await PDFDocument.load(bytes, { updateMetadata: false });
+  assert.equal(document.getCreationDate(), undefined);
+  assert.equal(document.getModificationDate(), undefined);
+  assert.equal(read([1], undefined, { action: 'pdf', scene }).pdf, exported.pdf);
   assert.equal(document.getPageCount(), 1);
   assert(
     document.context.enumerateIndirectObjects().some(([, obj]) => obj.toString().includes('/Subtype /Form')),
@@ -201,16 +270,16 @@ test('full text extraction and selected PDF exports preserve native order and or
   const bytes = await document.save();
   const scene = typed('Meeting note');
   assert.deepEqual(read(undefined, bytes, { action: 'text', scene }).text, [
-    'first page\nMeeting note',
+    'first page\n\nMeeting note',
     'second page',
   ]);
   assert.deepEqual(read([2, 1], undefined, { action: 'text', scene }).text, ['', 'Meeting note']);
   const complex = read([1], bytes, { action: 'pdf', scene });
-  assert(complex.warnings.some((message: string) => message.includes('rasterized')));
+  assert.deepEqual(complex.warnings, []);
   assert.deepEqual(
     read([], Buffer.from(complex.pdf, 'base64'), { action: 'text', metadata: Buffer.from('{}'), scene: null })
       .text,
-    ['first page'],
+    ['first page\nMeeting note'],
   );
   for (const pages of [[], [2, 1], [2]]) {
     const exported = read(pages, bytes, { action: 'pdf' });
@@ -246,7 +315,9 @@ test('selective export embeds only the supplied JPEGs in their numbered order', 
   assert.equal(output.count, 2);
   const bytes = Buffer.from(output.pdf, 'base64');
   assert(bytes.includes(first) && bytes.includes(second));
-  const document = await PDFDocument.load(bytes);
+  const document = await PDFDocument.load(bytes, { updateMetadata: false });
+  assert.equal(document.getCreationDate(), undefined);
+  assert.equal(document.getModificationDate(), undefined);
   assert.deepEqual(
     document.getPages().map((page) => page.getWidth() / page.getHeight()),
     [2, 0.5],
@@ -255,10 +326,71 @@ test('selective export embeds only the supplied JPEGs in their numbered order', 
   assert.equal(invoke(files, { action: 'pdf' }).status, 1);
 });
 
+test('a search shares notebook startup but isolates paths, text and warnings', () => {
+  const data = new Map<string, Uint8Array>();
+  const books = ['first', 'second', 'third'].map((id) => {
+    const files = [
+      [id + '.content', content],
+      [id + '/sheet.rm', id === 'second' ? Buffer.from('unreadable') : typed(id + ' class')],
+    ] as const;
+    for (const [path, bytes] of files) data.set(path, bytes);
+    return { id, action: 'text', files: files.map(([path, bytes]) => ({ path, size: bytes.length })) };
+  });
+  const run = () => invoke(data, { action: 'notebooks', books });
+  const output = run();
+  assert.equal(output.status, 0, output.stderr.toString());
+  const result = JSON.parse(output.stdout.toString());
+  assert.equal(result.count, 3);
+  assert.deepEqual(
+    result.books.map((b: { text: string[] }) => b.text),
+    [
+      ['first class', ''],
+      ['', ''],
+      ['third class', ''],
+    ],
+  );
+  assert.deepEqual(
+    result.books.map((b: { warnings: string[] }) => b.warnings.length),
+    [0, 1, 0],
+  );
+  books[1].action = 'pdf';
+  assert.notEqual(run().status, 0);
+  books[1].action = 'text';
+  books[1].files[1].path = 'other/sheet.rm';
+  assert.notEqual(run().status, 0);
+  books[1].files[1].path = 'second.pdf';
+  assert.notEqual(run().status, 0);
+  books[1].files[1].path = 'second/sheet.rm';
+  books[1].files[1].size = 16 << 20;
+  assert.notEqual(run().status, 0);
+});
+
 test('full text output retains a slot for every sheet of a large notebook', () => {
   const metadata = Buffer.from(JSON.stringify({ pageCount: 20_000 }));
   const reply = read([], undefined, { action: 'text', scene: null, metadata });
   assert.equal(reply.count, 20_000);
   assert.equal(reply.text.length, 20_000);
   assert.equal(reply.text.at(-1), '');
+});
+
+test('writing inserts do not depend on the adjacent PDF, while its original pages still require it', () => {
+  const metadata = Buffer.from(JSON.stringify({ pages: ['sheet', 'blank'], redirectionPageMap: [-1, 0] }));
+  for (const action of ['render', 'text', 'inspect', 'pdf']) {
+    const damaged = Buffer.from('unreadable PDF');
+    assert.equal(read([1], damaged, { action, metadata }).count, 2);
+    assert.equal(read([1], undefined, { action, metadata, paths: [id + '.pdf'] }).count, 2);
+    const result = run([2], undefined, { action, metadata, paths: [id + '.pdf'] });
+    assert.equal(result.status, 1);
+    assert.equal(result.stdout.length, 0);
+  }
+});
+
+test('exported blank sheets can be embedded by a second PDF reader', async () => {
+  const result = read([2], undefined, { action: 'pdf' });
+  const source = await PDFDocument.load(Buffer.from(result.pdf, 'base64'));
+  const dest = await PDFDocument.create();
+  const blank = await dest.embedPage(source.getPage(0));
+  dest.addPage([blank.width, blank.height]).drawPage(blank);
+  const bytes = await dest.save();
+  assert.equal((await PDFDocument.load(bytes)).getPageCount(), 1);
 });

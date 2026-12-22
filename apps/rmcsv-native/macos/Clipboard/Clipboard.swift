@@ -1,5 +1,6 @@
 import AppKit
 import CryptoKit
+import Darwin
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -135,19 +136,49 @@ private func sharedPNG(_ input: Data) -> Data? {
 }
 
 // This value owns only immutable bytes. Never move NSPasteboard or its items
-// to the worker that scales images and encodes the wire message.
+// to the worker that checks text, scales images and encodes the wire message.
 struct ClipboardSource: Sendable {
     let kind: String
     let bytes: Data
     let manual: Bool
     let ttl: Int
 
+    private func shareableText() -> Bool {
+        guard kind == "text" || kind == "url", !bytes.isEmpty, bytes.count <= payloadLimit else { return false }
+        // Screen for the required ASCII delimiters before asking Foundation
+        // to scan a potentially multi-megabyte Unicode string or URL.
+        func contains(_ token: StaticString) -> Bool {
+            bytes.withUnsafeBytes { raw in
+                token.withUTF8Buffer { needle in
+                    memmem(raw.baseAddress, raw.count, needle.baseAddress, needle.count) != nil
+                }
+            }
+        }
+        guard !contains("\0"), let text = String(data: bytes, encoding: .utf8) else { return false }
+        if contains("-----"), text.contains(" PRIVATE KEY-----") { return false }
+        if contains("rmcsv"), contains("."),
+            text.range(of: #"rmcsv[0-9]+\.[A-Za-z0-9_-]{128}"#, options: .regularExpression) != nil
+        {
+            return false
+        }
+        if contains("@"), contains("://"),
+            let url = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
+            ["http", "https", "ftp"].contains(url.scheme?.lowercased() ?? ""),
+            url.user != nil || url.password != nil
+        {
+            return false
+        }
+        return kind == "text" || webURL(text)
+    }
+
     func item(expiresBy: Int64 = .max) -> Clip? {
+        guard !Task.isCancelled else { return nil }
         let data: Data
         if kind == "png" {
             guard let png = sharedPNG(bytes) else { return nil }
             data = png
         } else {
+            guard shareableText() else { return nil }
             data = bytes
         }
         guard !Task.isCancelled else { return nil }
@@ -166,7 +197,7 @@ actor ClipboardEncoder {
     func encode(_ source: ClipboardSource, expiresBy: Int64) -> (Clip, Data)? {
         autoreleasepool {
             guard !Task.isCancelled, let clip = source.item(expiresBy: expiresBy), !Task.isCancelled,
-                let bytes = try? encoder.encode(clip)
+                let bytes = try? encoder.encode(clip), !Task.isCancelled
             else { return nil }
             return (clip, bytes)
         }
@@ -208,21 +239,6 @@ final class PasteboardBridge {
         .contains { value.contains($0) }
     }
 
-    // A copied command or URL may contain secrets even without a pasteboard hint.
-    private func sensitiveText(_ text: String) -> Bool {
-        if text.contains(" PRIVATE KEY-----") { return true }
-        if text.contains("rmcsv"),
-            text.range(of: #"rmcsv[0-9]+\.[A-Za-z0-9_-]{128}"#, options: .regularExpression) != nil
-        {
-            return true
-        }
-        guard text.contains("@"), text.contains("://"),
-            let url = URLComponents(string: text.trimmingCharacters(in: .whitespacesAndNewlines)),
-            ["http", "https", "ftp"].contains(url.scheme?.lowercased() ?? "")
-        else { return false }
-        return url.user != nil || url.password != nil
-    }
-
     func read(manual: Bool, ttl: Int, at version: Int? = nil) -> Clip? {
         let start = version ?? board.changeCount
         guard beginCapture(manual: manual, at: start, deferred: false) else { return nil }
@@ -247,8 +263,6 @@ final class PasteboardBridge {
         else { return nil }
         let source = NSPasteboard.PasteboardType("org.nspasteboard.source")
         if types.contains(source), sensitive(item.string(forType: source) ?? "") { return nil }
-        let kind: String
-        let data: Data
         if let type = ([.png, .tiff] as [NSPasteboard.PasteboardType]).first(where: types.contains)
             ?? types.first(where: { UTType($0.rawValue)?.conforms(to: .image) == true })
         {
@@ -256,18 +270,22 @@ final class PasteboardBridge {
                 board.changeCount == start
             else { return nil }
             return ClipboardSource(kind: "png", bytes: raw, manual: manual, ttl: ttl)
-        } else if let url = item.string(forType: .URL), webURL(url) {
-            guard url.utf8.count <= payloadLimit, !sensitiveText(url) else { return nil }
+        }
+        let url = item.string(forType: .URL)
+        if let url, url.utf8.count > payloadLimit { return nil }
+        let kind: String
+        let data: Data
+        if let url, webURL(url) {
             kind = "url"
             data = Data(url.utf8)
-        } else if let text = item.string(forType: .string), !text.utf8.contains(0) {
-            guard text.utf8.count <= payloadLimit, !sensitiveText(text) else { return nil }
+        } else {
+            guard let text = item.string(forType: .string), !text.isEmpty, text.utf8.count <= payloadLimit else {
+                return nil
+            }
             kind = "text"
             data = Data(text.utf8)
-        } else {
-            return nil
         }
-        guard board.changeCount == start, !data.isEmpty, data.count <= payloadLimit else { return nil }
+        guard board.changeCount == start else { return nil }
         return ClipboardSource(kind: kind, bytes: data, manual: manual, ttl: ttl)
     }
 

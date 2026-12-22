@@ -1,8 +1,9 @@
 use super::{
-    Catalog, Client, Document, Engine, Line, Record, Scope, Sheet, Target, Update, index::BUDGET,
+    Catalog, Client, Document, Engine, Line, Record, Scope, Sheet, Target, Update,
+    index::{BUDGET, PriorPages},
 };
 use anyhow::{Context, Result, ensure};
-use std::{collections::HashMap, sync::Arc, time::Duration};
+use std::{sync::Arc, time::Duration};
 use tokio::{
     sync::{Mutex, mpsc, watch},
     task::spawn_blocking,
@@ -12,9 +13,13 @@ use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 #[cfg(target_os = "macos")]
-const VERSION: &[u8] = b"vision-2\0";
+const VERSION: &[u8] = b"vision-3\0";
 #[cfg(windows)]
-const VERSION: &[u8] = b"windows-ink-2\0";
+const VERSION: &[u8] = b"windows-ink-3\0";
+#[cfg(target_os = "macos")]
+const LEGACY: &[u8] = b"vision-2\0";
+#[cfg(windows)]
+const LEGACY: &[u8] = b"windows-ink-2\0";
 
 // One system recognizer even when two windows are searching. Holding a
 // weak handle here lets the last completed or cancelled scan release it.
@@ -32,7 +37,52 @@ fn engine() -> Arc<Mutex<Engine>> {
 
 enum Lookup {
     Ready(Arc<Record>),
-    Missing([u8; 32]),
+    Missing([u8; 32], Option<Record>),
+}
+
+type Writer<'a> = tokio::sync::MutexGuard<'a, ()>;
+
+enum RefreshStep<'a> {
+    Send(Arc<Record>),
+    Build([u8; 32], Writer<'a>, Option<Record>),
+}
+
+impl Lookup {
+    async fn refresh_step<'a>(
+        &mut self,
+        catalog: &'a Catalog,
+        target: &Target,
+        stop: &CancellationToken,
+        claimed: Option<Writer<'a>>,
+    ) -> Option<RefreshStep<'a>> {
+        if stop.is_cancelled() {
+            return None;
+        }
+        let (source, prior) = match self {
+            Self::Ready(book) => return Some(RefreshStep::Send(book.clone())),
+            Self::Missing(source, prior) => (*source, prior.take()),
+        };
+        // Reuse a checkpoint only under the same writer lock as the read.
+        // A different writer may have saved more pages while we were waiting.
+        let (writer, prior) = if let Some(writer) = claimed {
+            (writer, prior)
+        } else {
+            drop(prior);
+            let writer = tokio::select! {
+                biased;
+                _ = stop.cancelled() => return None,
+                writer = catalog.writer.lock() => writer,
+            };
+            (writer, None)
+        };
+        // A foreground search can finish this book while we wait. It may
+        // have started before sync was enabled. Offer the same verified
+        // record to this pass's exchange, releasing the writer first.
+        if let Some(book) = catalog.get(target) {
+            return (book.source == source).then_some(RefreshStep::Send(book));
+        }
+        Some(RefreshStep::Build(source, writer, prior))
+    }
 }
 
 // Rest before the next strip so the last result can be saved immediately.
@@ -127,7 +177,7 @@ pub(super) async fn scan(
                     return;
                 }
             }
-            Ok(Lookup::Missing(source)) => pending.push((target, Some(source))),
+            Ok(Lookup::Missing(source, _)) => pending.push((target, Some(source))),
             Err(_) if single => pending.push((target, None)),
             Err(_) => {
                 let _ = tx.send(Update::Partial).await;
@@ -158,7 +208,7 @@ pub(super) async fn scan(
             if tx.send(Update::Book(target, book)).await.is_err() {
                 return;
             }
-        } else if scanner.book(&catalog, &target, source).await.is_err() {
+        } else if scanner.book(&catalog, &target, source, None).await.is_err() {
             let _ = tx.send(Update::Partial).await;
         }
         if scanner.failures >= 3 {
@@ -200,32 +250,44 @@ pub(crate) async fn refresh(
             break;
         }
         progress.send_replace(i + 1);
-        let Ok(lookup) = scanner.lookup(&catalog, &target).await else {
+        let mut urgent = catalog.urgent.notified();
+        let mut claimed = catalog.writer.try_lock().ok();
+        let Ok(mut lookup) = scanner.lookup(&catalog, &target).await else {
             continue;
         };
-        match lookup {
-            Lookup::Missing(source) => loop {
-                let urgent = catalog.urgent.notified();
-                let _writer = catalog.writer.lock().await;
-                if let Some(book) = catalog.get(&target) {
+        let retry_local = sync_only && matches!(lookup, Lookup::Missing(_, Some(_)));
+        loop {
+            match lookup
+                .refresh_step(&catalog, &target, &stop, claimed.take())
+                .await
+            {
+                None => break,
+                Some(RefreshStep::Send(book)) => {
                     scanner.skipped |= book.skipped;
+                    tokio::select! {
+                        biased;
+                        _ = stop.cancelled() => break,
+                        _ = scanner.exchange.send(&scanner.client, &target, book) => (),
+                    }
                     missed -= 1;
                     break;
                 }
-                tokio::select! {
+                Some(RefreshStep::Build(source, _writer, prior)) => tokio::select! {
                     biased;
                     _ = stop.cancelled() => break,
-                    _ = urgent => continue,
-                    result = scanner.book(&catalog, &target, Some(source)) => {
+                    _ = urgent => urgent = catalog.urgent.notified(),
+                    result = async {
+                        let prior = if retry_local && prior.is_none() {
+                            cached(&scanner.client, &target).await
+                        } else {
+                            prior
+                        };
+                        scanner.book(&catalog, &target, Some(source), prior).await
+                    } => {
                         if result.is_ok() { missed -= 1; }
                         break;
                     }
-                }
-            },
-            Lookup::Ready(book) => {
-                scanner.skipped |= book.skipped;
-                scanner.exchange.send(&scanner.client, &target, book).await;
-                missed -= 1;
+                },
             }
         }
     }
@@ -237,15 +299,44 @@ pub(crate) async fn refresh(
     }
 }
 
+fn local_record(bytes: &[u8]) -> Option<Record> {
+    if let Some(data) = bytes.strip_prefix(VERSION) {
+        let (order, mut record): (bool, Record) = postcard::from_bytes(data).ok()?;
+        record.order_v2 = order;
+        return Some(record);
+    }
+    // A prior reader may have numbered a deleted page or sorted an index
+    // differently. Its recognized lines remain useful by exact fingerprint.
+    let mut record: Record = postcard::from_bytes(bytes.strip_prefix(LEGACY)?).ok()?;
+    record.complete = false;
+    // The current decoder can read some previously unsupported scenes,
+    // including partial visibility updates, without changing their fingerprint.
+    record.pages.retain(|page| !page.skipped);
+    record.skipped = false;
+    Some(record)
+}
+
 // Search can reopen an evicted record without going through the recognizer.
 pub(super) async fn cached(client: &Client, target: &Target) -> Option<Record> {
     let bytes = Zeroizing::new(client.load_handwriting(&target.id).await?);
     let bytes_len = bytes.len();
-    let decode = move || postcard::from_bytes(bytes.strip_prefix(VERSION)?).ok();
+    let decode = move || local_record(&bytes);
     if bytes_len > 256 << 10 {
         spawn_blocking(decode).await.ok()?
     } else {
         decode()
+    }
+}
+
+impl Target {
+    fn reader(&self, single: bool) -> Result<Option<Arc<Document>>> {
+        let Some(open) = &self.open else {
+            return Ok(None);
+        };
+        let doc = open.upgrade();
+        // Find belongs to that reader. A library pass can outlive it.
+        ensure!(doc.is_some() || !single, "Closed document");
+        Ok(doc)
     }
 }
 
@@ -275,20 +366,31 @@ impl Scanner {
             .client
             .handwriting_source(&target.id, target.revision)
             .await?;
-        if let Some(record) = cached(&self.client, target).await
-            && record.complete
-            && record.source == source
-        {
-            let book = Arc::new(record);
-            catalog.insert(target, book.clone());
-            return Ok(Lookup::Ready(book));
-        }
-        Ok(Lookup::Missing(source))
+        let record = match cached(&self.client, target).await {
+            Some(record) if record.complete && record.source == source => record,
+            // A remote replacement supersedes local checkpoints. Release
+            // them before waiting for the download or decoding its pages.
+            Some(_) if self.exchange.available(&self.client, target, &source) => {
+                return Ok(Lookup::Missing(source, None));
+            }
+            prior => return Ok(Lookup::Missing(source, prior)),
+        };
+        let book = Arc::new(record);
+        catalog.insert(target, book.clone());
+        Ok(Lookup::Ready(book))
     }
 
     async fn open(&self, target: &Target) -> Result<Option<Arc<Document>>> {
-        if let Some(open) = &target.open {
-            return Ok(Some(open.upgrade().context("Closed document")?));
+        if let Some(doc) = target.reader(self.single)? {
+            if !self.single
+                && !self
+                    .client
+                    .has_ink_files(&target.id, target.revision)
+                    .await?
+            {
+                return Ok(None);
+            }
+            return Ok(Some(doc));
         }
         let id = target.id.clone();
         let files = self.client.ink_files(&id, target.revision).await?;
@@ -307,7 +409,7 @@ impl Scanner {
     }
 
     async fn cache(&self, target: &Target, record: &Record) -> bool {
-        let Ok(bytes) = postcard::to_extend(record, VERSION.to_vec()) else {
+        let Ok(bytes) = postcard::to_extend(&(record.order_v2, record), VERSION.to_vec()) else {
             return false;
         };
         self.client
@@ -320,8 +422,11 @@ impl Scanner {
         catalog: &Catalog,
         target: &Target,
         source: Option<[u8; 32]>,
+        prior: Option<Record>,
     ) -> Result<()> {
-        if let Some(source) = source
+        // Portable records carry page numbers from another reader. Reuse
+        // lines only by matching them to this revision's visible sheets.
+        let (prior, imported) = if let Some(source) = source
             && let Some(book) = self.exchange.receive(&self.client, target, source).await
         {
             ensure!(
@@ -331,29 +436,27 @@ impl Scanner {
                     == source,
                 "Document changed."
             );
-            ensure!(self.cache(target, &book).await, "Index cleared.");
-            catalog.insert(target, book.clone());
-            if let Some(tx) = &self.tx {
-                tx.send(Update::Book(target.clone(), book)).await?;
-            }
+            (Some(book), true)
+        } else {
+            (prior, false)
+        };
+        if self.sync_only
+            && prior
+                .as_ref()
+                .is_none_or(|book| Some(book.source) != source)
+        {
             return Ok(());
         }
-        if self.sync_only {
-            return Ok(());
-        }
-        ensure!(
-            !self.unavailable && self.failures < 3,
-            "Recognizer unavailable."
-        );
         let mut record = Record::new(source.unwrap_or_default());
-        if let Some(doc) = self.open(target).await? {
-            self.read_pages(target, &mut record, doc, source.is_some())
-                .await?;
+        let previous = if let Some(doc) = self.open(target).await? {
+            self.read_pages(target, &mut record, doc, source.is_some(), prior)
+                .await?
         } else {
             record.complete = true;
-        }
+            None
+        };
         let book = spawn_blocking(move || {
-            record.build();
+            record.build_reusing(previous);
             Arc::new(record)
         })
         .await?;
@@ -377,7 +480,12 @@ impl Scanner {
             tx.send(Update::Book(target.clone(), book.clone())).await?;
         }
         if saved && source.is_some() {
+            // A verified import and a corrected upload count as one book.
+            let before = self.exchange.transferred;
             self.exchange.send(&self.client, target, book).await;
+            if imported && complete && self.exchange.transferred == before {
+                self.exchange.transferred += 1;
+            }
         }
         if !saved && let Some(tx) = &self.tx {
             tx.send(Update::Warning(
@@ -395,23 +503,29 @@ impl Scanner {
         record: &mut Record,
         doc: Arc<Document>,
         cacheable: bool,
-    ) -> Result<()> {
+        prior: Option<Record>,
+    ) -> Result<Option<Record>> {
         // Bound the pages being assembled, not the sum of every document
         // visited since the user opened the search panel.
         let mut remaining = BUDGET;
-        let mut previous = HashMap::new();
-        if cacheable && let Some(cached) = cached(&self.client, target).await {
-            previous.extend(cached.pages.into_iter().map(|sheet| (sheet.key, sheet)));
+        if prior.is_some() {
+            ensure!(
+                self.client.handwriting_generation() == self.generation,
+                "Index cleared."
+            );
         }
+        let prior = if cacheable && prior.is_none() {
+            cached(&self.client, target).await
+        } else {
+            prior
+        };
+        let previous = PriorPages::new(prior.as_ref());
         let total = doc.pages.len();
+        record.order_v2 = doc.ink_order_v2;
         let mut complete = doc.preview_error.is_none();
         // A partial pass must never overwrite the cached tail of a longer
         // notebook. Only replace it after visiting the last previously read page.
-        let last_cached = previous
-            .values()
-            .map(|sheet| sheet.page)
-            .max()
-            .unwrap_or_default();
+        let last_cached = previous.last;
         let mut added = 0;
         let mut checkpoint = 1;
         let mut can_save = cacheable;
@@ -424,15 +538,13 @@ impl Scanner {
                     continue;
                 }
             };
-            let sheet = if let Some(sheet) = previous.get(&key) {
-                if page == sheet.page {
-                    sheet.clone()
-                } else {
-                    let mut reordered = Sheet::new(page, key, sheet.lines.clone());
-                    reordered.skipped = sheet.skipped;
-                    Arc::new(reordered)
-                }
+            let sheet = if let Some(sheet) = previous.get(page, key) {
+                sheet
             } else {
+                ensure!(
+                    !self.sync_only && !self.unavailable && self.failures < 3,
+                    "Recognizer unavailable."
+                );
                 if self.single
                     && let Some(tx) = &self.tx
                 {
@@ -479,7 +591,7 @@ impl Scanner {
         }
         record.complete = complete;
         record.skipped = record.pages.iter().any(|p| p.skipped);
-        Ok(())
+        Ok(prior)
     }
 
     async fn recognize(&mut self, doc: Arc<Document>, page: usize) -> Result<Option<Vec<Line>>> {
@@ -537,5 +649,201 @@ impl Scanner {
             );
         }
         Ok(render.await??.then_some(lines))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_index_is_only_a_checkpoint_until_verified_against_live_pages() {
+        let mut old = Record::new([1; 32]);
+        old.complete = true;
+        old.pages = (0..3)
+            .map(|page| Arc::new(Sheet::new(page, [page as u8; 32], Arc::from([]))))
+            .collect();
+        let bytes = postcard::to_extend(&old, LEGACY.to_vec()).unwrap();
+        let loaded = local_record(&bytes).unwrap();
+        assert!(!loaded.complete);
+        let prior = PriorPages::new(Some(&loaded));
+        let mut current = Record::new(old.source);
+        current.pages = [[1; 32], [2; 32]]
+            .into_iter()
+            .enumerate()
+            .map(|(i, key)| prior.get(i, key).unwrap())
+            .collect();
+        assert!(prior.get(0, [3; 32]).is_none());
+        assert_eq!(current.pages[0].page, 0);
+        assert_eq!(current.pages[1].page, 1);
+        assert!(Arc::ptr_eq(&current.pages[0].lines, &loaded.pages[1].lines));
+        current.complete = true;
+        for order in [false, true] {
+            let bytes = postcard::to_extend(&(order, &current), VERSION.to_vec()).unwrap();
+            let cached = local_record(&bytes).unwrap();
+            assert_eq!(cached.order_v2, order);
+            assert!(cached.complete);
+            assert_eq!(cached.pages.len(), 2);
+        }
+    }
+
+    #[test]
+    fn upgrade_retries_only_previously_skipped_sheets() {
+        let mut book = Record::new([4; 32]);
+        let mut skipped = Sheet::new(0, [1; 32], Arc::from([]));
+        skipped.skipped = true;
+        let recognized = Line {
+            text: "Keep this line".into(),
+            alternatives: vec![],
+            words: vec![],
+            bounds: [0.1, 0.2, 0.3, 0.1],
+            y: 0.2,
+        };
+        book.pages = vec![
+            Arc::new(skipped),
+            Arc::new(Sheet::new(1, [2; 32], Arc::from([recognized]))),
+            Arc::new(Sheet::new(2, [3; 32], Arc::from([]))),
+        ];
+        book.complete = true;
+        book.skipped = true;
+        book.build();
+
+        let bytes = postcard::to_extend(&book, LEGACY.to_vec()).unwrap();
+        let loaded = local_record(&bytes).unwrap();
+        let prior = PriorPages::new(Some(&loaded));
+        assert!(prior.get(0, [1; 32]).is_none());
+        assert_eq!(
+            prior.get(0, [2; 32]).unwrap().lines[0].text,
+            "Keep this line"
+        );
+        assert!(prior.get(2, [3; 32]).unwrap().lines.is_empty());
+
+        // A sheet still unsupported by this reader stays skipped on later passes.
+        let bytes = postcard::to_extend(&(false, &book), VERSION.to_vec()).unwrap();
+        let current = local_record(&bytes).unwrap();
+        assert!(current.complete && current.skipped);
+        assert!(
+            PriorPages::new(Some(&current))
+                .get(0, [1; 32])
+                .unwrap()
+                .skipped
+        );
+    }
+
+    #[test]
+    fn closed_reader_falls_back_for_library_scans_only() {
+        let target = Target {
+            id: "test".into(),
+            revision: 7,
+            open: Some(std::sync::Weak::new()),
+        };
+        assert!(target.reader(false).unwrap().is_none());
+        assert!(target.reader(true).is_err());
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_is_reusable_only_during_the_original_writer_claim() {
+        let catalog = Catalog::default();
+        let target = Target {
+            id: "test".into(),
+            revision: 7,
+            open: None,
+        };
+        let stop = CancellationToken::new();
+        let claimed = catalog.writer.try_lock().unwrap();
+        let mut lookup = Lookup::Missing([2; 32], Some(Record::new([1; 32])));
+        let Some(RefreshStep::Build(_, writer, Some(prior))) = lookup
+            .refresh_step(&catalog, &target, &stop, Some(claimed))
+            .await
+        else {
+            panic!("lost the previous pages before rebuilding");
+        };
+        assert_eq!(prior.source, [1; 32]);
+        drop(writer);
+        // An interrupted build or a contended lookup must reread from disk.
+        let mut contended = Lookup::Missing([2; 32], Some(prior));
+        for lookup in [&mut lookup, &mut contended] {
+            assert!(matches!(
+                lookup.refresh_step(&catalog, &target, &stop, None).await,
+                Some(RefreshStep::Build(_, _, None))
+            ));
+        }
+    }
+
+    #[tokio::test]
+    async fn refresh_sends_a_book_finished_by_foreground_search() {
+        let catalog = Catalog::default();
+        let target = Target {
+            id: "test".into(),
+            revision: 7,
+            open: None,
+        };
+        let stop = CancellationToken::new();
+        let foreground = catalog.writer.lock().await;
+        let source = [3; 32];
+        let mut lookup = Lookup::Missing(source, None);
+        let waiting = lookup.refresh_step(&catalog, &target, &stop, None);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("refresh proceeded before the foreground search finished"),
+            _ = std::future::ready(()) => (),
+        }
+        let mut record = Record::new(source);
+        record.complete = true;
+        record
+            .pages
+            .push(Arc::new(Sheet::new(0, [4; 32], Arc::from([]))));
+        let book = Arc::new(record);
+        catalog.insert(&target, book.clone());
+        drop(foreground);
+        let Some(RefreshStep::Send(ready)) = waiting.await else {
+            panic!("a foreground result must still be offered for sync");
+        };
+        assert!(Arc::ptr_eq(&ready, &book));
+        assert!(catalog.writer.try_lock().is_ok(), "upload holds writer");
+
+        let mut stale = Lookup::Missing([9; 32], None);
+        assert!(
+            stale
+                .refresh_step(&catalog, &target, &stop, None)
+                .await
+                .is_none()
+        );
+        let changed = Target {
+            revision: 8,
+            ..target.clone()
+        };
+        let mut lookup = Lookup::Missing(source, None);
+        assert!(matches!(
+            lookup.refresh_step(&catalog, &changed, &stop, None).await,
+            Some(RefreshStep::Build(_, _, _))
+        ));
+    }
+
+    #[tokio::test]
+    async fn canceled_refresh_does_not_wait_for_the_writer() {
+        let catalog = Catalog::default();
+        let target = Target {
+            id: "test".into(),
+            revision: 7,
+            open: None,
+        };
+        let stop = CancellationToken::new();
+        let _writer = catalog.writer.lock().await;
+        let mut lookup = Lookup::Missing([3; 32], None);
+        let waiting = lookup.refresh_step(&catalog, &target, &stop, None);
+        tokio::pin!(waiting);
+        tokio::select! {
+            biased;
+            _ = &mut waiting => panic!("acquired a held writer"),
+            _ = std::future::ready(()) => stop.cancel(),
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_secs(1), waiting)
+                .await
+                .unwrap()
+                .is_none()
+        );
     }
 }

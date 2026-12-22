@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -208,11 +209,18 @@ func (s *Store) publishScreen(w http.ResponseWriter, r *http.Request, key viewer
 	s.live.mu.Unlock()
 	defer s.live.remove(key, v)
 	conn.SetReadLimit(wire.MaxSignalPacket)
+	// Reuse the read buffer only on this connection. The WebSocket message
+	// limit bounds its growth even for fragmented screen frames.
+	var scratch bytes.Buffer
 	recheck := time.Now().Add(8 * time.Second)
 	for {
 		conn.SetReadDeadline(time.Now().Add(24 * time.Second))
-		kind, packet, err := conn.ReadMessage()
-		if err != nil || kind != websocket.BinaryMessage || !wire.ValidScreen(key.vault, packet, time.Now()) {
+		kind, reader, err := conn.NextReader()
+		if err != nil || kind != websocket.BinaryMessage {
+			return
+		}
+		scratch.Reset()
+		if _, err := scratch.ReadFrom(reader); err != nil || !wire.ValidScreen(key.vault, scratch.Bytes(), time.Now()) {
 			return
 		}
 		if time.Now().After(recheck) {
@@ -221,6 +229,8 @@ func (s *Store) publishScreen(w http.ResponseWriter, r *http.Request, key viewer
 			}
 			recheck = time.Now().Add(8 * time.Second)
 		}
+		// The next read must not overwrite a packet still queued for a viewer.
+		packet := bytes.Clone(scratch.Bytes())
 		// Most packets fit immediately. Start a timer only for a slow viewer.
 		select {
 		case v.packets <- packet:

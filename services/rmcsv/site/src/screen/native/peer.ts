@@ -1,3 +1,4 @@
+import { waitForSignal } from '../../lib/waitForSignal';
 import { maxFrame } from './screenProtocol';
 
 export type NativeSignal = {
@@ -92,17 +93,24 @@ export class NativePeer {
 
   async signal(msg: NativeSignal, stop: AbortSignal): Promise<string | undefined> {
     const pc = this.pc;
+    // WebRTC operations have no AbortSignal and may never settle after close.
+    const run = <T>(start: () => Promise<T>) => {
+      stop.throwIfAborted();
+      return waitForSignal(start(), stop);
+    };
+    const add = (candidate: RTCIceCandidateInit) => run(() => pc.addIceCandidate(candidate).catch(() => {}));
     if (msg.type === 'candidate' && msg.candidate) {
       const candidate = { candidate: msg.candidate, sdpMid: msg.mid || '0' };
-      if (pc.remoteDescription) await pc.addIceCandidate(candidate).catch(() => {});
+      if (pc.remoteDescription) await add(candidate);
       else if (this.candidates.length < 128) this.candidates.push(candidate);
       return;
     }
     if (msg.type !== 'offer' || this.answered) return;
-    await pc.setRemoteDescription({ type: 'offer', sdp: msg.description || msg.sdp });
-    for (const candidate of this.candidates) await pc.addIceCandidate(candidate).catch(() => {});
+    await run(() => pc.setRemoteDescription({ type: 'offer', sdp: msg.description || msg.sdp }));
+    for (const candidate of this.candidates) await add(candidate);
     this.candidates = [];
-    await pc.setLocalDescription(await pc.createAnswer());
+    const answer = await run(() => pc.createAnswer());
+    await run(() => pc.setLocalDescription(answer));
     // Some firmware cannot handle trickled browser mDNS candidates. Gather the
     // complete answer, including TURN candidates, before forwarding it to xochitl.
     if (pc.iceGatheringState !== 'complete' && !stop.aborted) {

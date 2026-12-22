@@ -25,11 +25,12 @@ import (
 // 0.12 and aes-gcm 0.10 with the desktop's exact Page/Line/Word schema.
 // The final tag checks packet framing, binding, padding and key derivation.
 const (
-	inkBook    = "10000000-0000-4000-8000-000000000001"
-	inkHandle  = "b900b3a635d0b64a4f87c1f0afb00257382ec6683834688160fa484c81229dd5"
-	inkVersion = "cea59af4082f91be339050c305ab7527cd7b9ec5d621d353c08b9e9690251d07"
-	inkTag     = "718b619eb97fce5d24ea9599a8d93315"
-	inkRecord  = "02000303030303030303030303030303030303030303030303030303030303030303020000000000" +
+	inkBook          = "10000000-0000-4000-8000-000000000001"
+	inkHandle        = "b900b3a635d0b64a4f87c1f0afb00257382ec6683834688160fa484c81229dd5"
+	inkVersion       = "cea59af4082f91be339050c305ab7527cd7b9ec5d621d353c08b9e9690251d07"
+	correctedVersion = "e73faa23ceda0f11198b54d578aa44192ce56441c1537c111153534beb0fd7ca"
+	inkTag           = "718b619eb97fce5d24ea9599a8d93315"
+	inkRecord        = "02000303030303030303030303030303030303030303030303030303030303030303020000000000" +
 		"00803e0000003f0000003e010005000000000000803e0000003f0000003e05436166c3a901044361" +
 		"66650000003f000000000000803e0000003f0000003e010007000000000000803e0000003f000000" +
 		"3e07726563656970740207726563697065730872656365697665720000003f800105050505050505" +
@@ -39,8 +40,13 @@ const (
 
 func rustInkFixture(t *testing.T) (*vault.Owner, []byte) {
 	t.Helper()
+	return inkFixture(t, inkVersion)
+}
+
+func inkFixture(t *testing.T, tag string) (*vault.Owner, []byte) {
+	t.Helper()
 	o := &vault.Owner{Access: vault.Access{Key: bytes.Repeat([]byte{42}, 32), Vault: strings.Repeat("f", 64), Epoch: 7, ReadToken: strings.Repeat("e", 64), Checkpoint: &vault.Head{Sequence: 12}}, WriteToken: strings.Repeat("c", 64)}
-	version, _ := hex.DecodeString(inkVersion)
+	version, _ := hex.DecodeString(tag)
 	salt := bytes.Repeat([]byte{17}, 32)
 	nonce := bytes.Repeat([]byte{18}, 12)
 	master, err := hkdf.Key(sha256.New, o.Key, salt, "rmcsv/v2/handwriting/record/v1", 32)
@@ -62,8 +68,8 @@ func rustInkFixture(t *testing.T) (*vault.Owner, []byte) {
 	plain := make([]byte, 4096)
 	binary.BigEndian.PutUint32(plain, uint32(len(raw)))
 	copy(plain[4:], raw)
-	packet := box.Seal(bytes.Join([][]byte{version, salt, nonce}, nil), nonce, plain, []byte(o.Vault+":7:"+inkHandle+":"+inkVersion))
-	if hex.EncodeToString(packet[len(packet)-16:]) != inkTag {
+	packet := box.Seal(bytes.Join([][]byte{version, salt, nonce}, nil), nonce, plain, []byte(o.Vault+":7:"+inkHandle+":"+tag))
+	if tag == inkVersion && hex.EncodeToString(packet[len(packet)-16:]) != inkTag {
 		t.Fatal("wire encoding differs from the Rust fixture")
 	}
 	return o, packet
@@ -80,6 +86,11 @@ func TestMCPInkRustInterop(t *testing.T) {
 	}
 	if hex.EncodeToString(mcpInkAddress(o.Key, d.ID)) != inkHandle || m.mcpInkVersion(o.Key, &d) != inkVersion {
 		t.Fatal("source binding differs from the native reader")
+	}
+	corrected := d
+	corrected.CorrectedInkOrder = true
+	if m.mcpInkVersion(o.Key, &corrected) != correctedVersion {
+		t.Fatal("corrected order tag differs from the native reader")
 	}
 	m.Entries[3].Hash = digest([]byte("renamed"))
 	if m.mcpInkVersion(o.Key, &d) != inkVersion {
@@ -124,6 +135,7 @@ func TestMCPInkRustInterop(t *testing.T) {
 
 func TestMCPOCRRefreshAndClear(t *testing.T) {
 	o, packet := rustInkFixture(t)
+	_, reordered := inkFixture(t, correctedVersion)
 	key := bytes.Repeat([]byte{15}, 32)
 	r := &wire.MCPRefresh{All: true, Connection: strings.Repeat("d", 64)}
 	var reads, uploads atomic.Int32
@@ -139,6 +151,8 @@ func TestMCPOCRRefreshAndClear(t *testing.T) {
 				records[inkHandle] = inkVersion
 			case 1:
 				records[inkHandle] = strings.Repeat("9", 64)
+			case 4:
+				records[inkHandle] = correctedVersion
 			}
 			_ = json.NewEncoder(w).Encode(mcpInkInventory{Revision: 12, Cursor: strings.Repeat("b", 64), Records: records})
 		case req.Method == http.MethodGet && req.URL.Path == prefix+"/handwriting/"+inkHandle:
@@ -147,6 +161,8 @@ func TestMCPOCRRefreshAndClear(t *testing.T) {
 				bad := bytes.Clone(packet)
 				bad[100] ^= 1
 				w.Write(bad)
+			} else if state.Load() == 4 {
+				w.Write(reordered)
 			} else {
 				w.Write(packet)
 			}
@@ -223,5 +239,18 @@ func TestMCPOCRRefreshAndClear(t *testing.T) {
 	if len(replaced[0].Files) != 1 || slices.Equal(replaced[0].Files[0].Chunks, f.Chunks) ||
 		reads.Load() != 3 || uploads.Load() != 2 {
 		t.Fatal("reused an OCR derivative from before the last clear")
+	}
+	s := wire.MCPSnapshot{All: true, Ready: true, InkReset: r.InkReset, Documents: []wire.MCPDocument{{
+		ID: inkBook, Kind: "notebook", PageCount: 129, CorrectedInkOrder: true, OCRVersion: correctedVersion,
+	}}}
+	if err := copyMCPOCR(t.Context(), o, r, key, &s, first); err != nil || len(s.Documents[0].Files) != 0 ||
+		s.Documents[0].OCRVersion != correctedVersion || reads.Load() != 3 || uploads.Load() != 2 {
+		t.Fatalf("old rows attached to a different order: %v", err)
+	}
+	state.Store(4)
+	empty := slices.Clone(s.Documents)
+	if err := copyMCPOCR(t.Context(), o, r, key, &s, empty); err != nil || len(s.Documents[0].Files) != 1 ||
+		s.Documents[0].OCRVersion != correctedVersion || reads.Load() != 4 || uploads.Load() != 3 {
+		t.Fatalf("new record could not replace the old one: %v", err)
 	}
 }

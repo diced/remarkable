@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/json"
 	"errors"
@@ -8,7 +9,9 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 	"unicode/utf16"
+	"unicode/utf8"
 )
 
 // Mirror the web reader's viewer/pages.ts. Only explicit native IDs and
@@ -23,7 +26,24 @@ type MCPSheet struct {
 
 var ErrMCPPages = errors.New("invalid native page list")
 
+// MCPTemplateStem matches DocumentTemplates.render in the reader. Custom
+// template filenames are case-sensitive and omit the page orientation.
+func MCPTemplateStem(name string) string {
+	// JavaScript trim includes the byte-order mark and excludes NEXT LINE.
+	name = strings.TrimFunc(name, func(r rune) bool {
+		return r == '\ufeff' || (r != '\u0085' && unicode.IsSpace(r))
+	})
+	if strings.EqualFold(name, "blank") {
+		return ""
+	}
+	if strings.HasSuffix(name, ":p") || strings.HasSuffix(name, ":l") {
+		return name[:len(name)-2]
+	}
+	return name
+}
+
 func sheetID(v any) string {
+	v = sheetNumber(v)
 	switch v := v.(type) {
 	case string:
 		if mcpPageID.MatchString(v) {
@@ -37,6 +57,16 @@ func sheetID(v any) string {
 	return ""
 }
 
+// Preserve the spelling of modern deletion markers until we know which
+// desktop versions could have included those rows in the recognition index.
+func sheetNumber(v any) any {
+	if n, ok := v.(json.Number); ok {
+		f, _ := n.Float64()
+		return f
+	}
+	return v
+}
+
 func sheetField(v any) any {
 	if m, ok := v.(map[string]any); ok {
 		if value, ok := m["value"]; ok {
@@ -47,7 +77,7 @@ func sheetField(v any) any {
 }
 
 func sheetDeleted(v any) bool {
-	switch marker := sheetField(v).(type) {
+	switch marker := sheetNumber(sheetField(v)).(type) {
 	case map[string]any:
 		return len(marker) != 0
 	case []any:
@@ -59,6 +89,7 @@ func sheetDeleted(v any) bool {
 }
 
 func sheetSource(v any) int64 {
+	v = sheetNumber(v)
 	if v == nil || v == float64(-1) {
 		return -1
 	}
@@ -68,21 +99,57 @@ func sheetSource(v any) int64 {
 	return -2
 }
 
-// MCPSheetOrder parses the native document order, recording explicit tombstones when requested.
-func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount int, templates []string, deleted map[string]bool) ([]MCPSheet, error) {
-	const limit = 20000
-	var content struct {
-		Modern struct {
-			Pages []map[string]any `json:"pages"`
-		} `json:"cPages"`
-		Pages     []any `json:"pages"`
-		Count     any   `json:"pageCount"`
-		Redirects []any `json:"redirectionPageMap"`
+// MCPSheetHistory records information that a list of live pages alone loses.
+type MCPSheetHistory struct {
+	Deleted           map[string]bool
+	CorrectedInkOrder bool
+}
+
+func (h *MCPSheetHistory) remove(id string, marker any) {
+	if h == nil {
+		return
 	}
-	if json.Unmarshal(raw, &content) != nil || len(content.Modern.Pages) > 100000 {
+	if h.Deleted != nil && id != "" {
+		h.Deleted[id] = true
+	}
+	// Old desktop builds recognized only true, nonempty objects and
+	// unsigned integers as tombstones. A sparse index may still fit the
+	// live page count while containing text from a removed sheet.
+	switch v := sheetField(marker).(type) {
+	case string, []any:
+		h.CorrectedInkOrder = true
+	case json.Number:
+		if _, err := strconv.ParseUint(string(v), 10, 64); err != nil {
+			h.CorrectedInkOrder = true
+		}
+	}
+}
+
+// MCPSheetOrder parses the native document order, recording explicit tombstones when requested.
+func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount int, templates []string, history *MCPSheetHistory) ([]MCPSheet, error) {
+	const limit = 20000
+	// Decode only the active representation, with the same case-sensitive
+	// field names as JSON.parse. A modern tablet may leave stale or malformed
+	// legacy fields alongside a complete, authoritative cPages list.
+	raw = bytes.TrimPrefix(raw, []byte("\xef\xbb\xbf"))
+	var content map[string]json.RawMessage
+	if !utf8.Valid(raw) || json.Unmarshal(raw, &content) != nil || content == nil {
 		return nil, ErrMCPPages
 	}
-	modern := content.Modern.Pages
+	var modern []map[string]any
+	if value := content["cPages"]; len(value) != 0 && value[0] == '{' {
+		var fields map[string]json.RawMessage
+		if json.Unmarshal(value, &fields) != nil {
+			return nil, ErrMCPPages
+		}
+		if pages := fields["pages"]; pages != nil {
+			decoder := json.NewDecoder(bytes.NewReader(pages))
+			decoder.UseNumber()
+			if decoder.Decode(&modern) != nil || len(modern) > 100000 {
+				return nil, ErrMCPPages
+			}
+		}
+	}
 	if modern != nil && (len(modern) > 0 || !hasPDF) {
 		pages := make([]MCPSheet, 0, min(limit, len(modern)))
 		byID := make(map[string]int)
@@ -92,9 +159,7 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 			}
 			id := sheetID(row["id"])
 			if sheetDeleted(row["deleted"]) {
-				if deleted != nil && id != "" {
-					deleted[id] = true
-				}
+				history.remove(id, row["deleted"])
 				continue
 			}
 			idx := sheetField(row["idx"])
@@ -105,6 +170,9 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 			// Browser string comparison sorts by UTF-16 code units.
 			var units strings.Builder
 			for _, unit := range utf16.Encode([]rune(index)) {
+				if history != nil && utf16.IsSurrogate(rune(unit)) {
+					history.CorrectedInkOrder = true
+				}
 				units.WriteByte(byte(unit >> 8))
 				units.WriteByte(byte(unit))
 			}
@@ -128,17 +196,29 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		return pages, nil
 	}
 
+	var listed, redirects []any
+	var countValue any
+	for name, dest := range map[string]any{"pages": &listed, "redirectionPageMap": &redirects, "pageCount": &countValue} {
+		if value := content[name]; value != nil && json.Unmarshal(value, dest) != nil {
+			return nil, ErrMCPPages
+		}
+	}
 	var stated float64
-	switch count := content.Count.(type) {
+	switch count := countValue.(type) {
 	case float64:
 		stated = count
 	case string:
+		count = strings.TrimSpace(count)
 		if count != "" {
 			n, err := strconv.ParseFloat(count, 64)
 			if err != nil {
 				return nil, ErrMCPPages
 			}
 			stated = n
+		}
+	case bool:
+		if count {
+			stated = 1
 		}
 	case nil:
 	default:
@@ -147,7 +227,7 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 	if stated < 0 || stated > limit || math.Trunc(stated) != stated {
 		return nil, ErrMCPPages
 	}
-	count := max(int(stated), len(content.Pages), len(content.Redirects))
+	count := max(int(stated), len(listed), len(redirects))
 	var fallback []string
 	if count == 0 {
 		if hasPDF {
@@ -173,8 +253,8 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		p := &pages[i]
 		p.Source = -1
 		switch {
-		case i < len(content.Pages) && content.Pages[i] != nil:
-			p.ID, p.Stable = sheetID(content.Pages[i]), true
+		case i < len(listed) && listed[i] != nil:
+			p.ID, p.Stable = sheetID(listed[i]), true
 		case i < len(fallback):
 			p.ID, p.Stable = sheetID(fallback[i]), true
 		default:
@@ -183,8 +263,8 @@ func MCPSheetOrder(raw []byte, scenes map[string]string, hasPDF bool, pdfCount i
 		if p.ID == "" {
 			return nil, ErrMCPPages
 		}
-		if i < len(content.Redirects) {
-			p.Source = sheetSource(content.Redirects[i])
+		if i < len(redirects) {
+			p.Source = sheetSource(redirects[i])
 		} else if hasPDF {
 			p.Source = int64(i)
 		}

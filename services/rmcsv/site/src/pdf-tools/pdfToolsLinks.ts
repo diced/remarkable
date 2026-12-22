@@ -9,6 +9,8 @@ import {
   PDFPage,
   PDFString,
   type PDFObject,
+  type PDFObjectCopier,
+  type PDFRef,
 } from 'pdf-lib';
 
 const name = PDFName.of;
@@ -50,29 +52,55 @@ interface Link {
   action: boolean;
 }
 
-// Strip page references before copying the page. Otherwise an annotation alone
-// can cause pdf-lib to carry the contents of an omitted target into the file.
-export function sourceLinks(input: PDFDocument) {
+interface Annotation {
+  original: PDFDict;
+  body: PDFDict;
+  link?: Link;
+}
+
+const relations = [name('Popup'), name('Parent'), name('IRT')];
+const fieldKeys = ['FT', 'Ff', 'T', 'TU', 'DA', 'Q', 'Opt', 'MaxLen', 'V'].map(name);
+
+// A field can have widgets on several sheets. Preserve its appearance and
+// inherited display values without pulling sibling widgets into the output.
+function detachWidget(body: PDFDict) {
+  body.delete(name('Kids'));
+  const seen = new Set<PDFDict>();
+  let parent = body.lookup(name('Parent'));
+  while (parent instanceof PDFDict && !seen.has(parent)) {
+    seen.add(parent);
+    for (const key of fieldKeys) {
+      const value = parent.get(key);
+      if (value && !body.has(key)) body.set(key, value);
+    }
+    parent = parent.lookup(name('Parent'));
+  }
+  // A selection is a new file and cannot retain the original signature.
+  if (body.lookup(name('FT')) === name('Sig')) body.delete(name('V'));
+}
+
+// Copy page-owned annotations after all destinations are known. Copying
+// their original references can pull omitted pages into a selection.
+export function sourceAnnotations(input: PDFDocument) {
   let pageNumbers: Map<PDFObject, number> | undefined;
   let named: ReturnType<typeof nameTree> | undefined;
-  const links = new Map<number, Map<number, Link>>();
-  const prepared = new Set<number>();
+  const annotations = new Map<number, Annotation[]>();
   function prepare(number: number) {
-    if (prepared.has(number)) return;
-    prepared.add(number);
     const page = input.getPage(number - 1),
       original = page.node.Annots();
     if (!original) return;
-    const kept = PDFArray.withContext(input.context),
-      pageLinks = new Map<number, Link>();
+    page.node.delete(annotsKey);
+    const kept: Annotation[] = [];
     for (const value of original.asArray()) {
       const annotation = input.context.lookup(value);
       if (!(annotation instanceof PDFDict)) continue;
       const copy = annotation.clone();
       copy.delete(name('P'));
+      if (copy.lookup(name('Subtype')) === name('Widget')) detachWidget(copy);
+      for (const key of relations) copy.delete(key);
       const action = copy.lookupMaybe(actionKey, PDFDict);
       const goTo = action?.lookup(name('S')) === name('GoTo');
-      if (copy.lookup(name('Subtype')) === name('Link') && (goTo || (!action && copy.has(destKey)))) {
+      if (goTo || (!action && copy.has(destKey))) {
         let dest = goTo ? action?.lookup(name('D')) : copy.lookup(destKey);
         const key = text(dest);
         if (key) {
@@ -98,16 +126,16 @@ export function sourceLinks(input: PDFDocument) {
           !view.slice(1).every((object) => object instanceof PDFNumber || object === PDFNull)
         )
           continue;
-        pageLinks.set(kept.size(), { target, view, action: !!goTo });
         copy.delete(destKey);
         copy.delete(actionKey);
+        kept.push({ original: annotation, body: copy, link: { target, view, action: !!goTo } });
+      } else {
+        kept.push({ original: annotation, body: copy });
       }
-      kept.push(input.context.register(copy));
     }
-    page.node.set(annotsKey, kept);
-    if (pageLinks.size) links.set(number, pageLinks);
+    if (kept.length) annotations.set(number, kept);
   }
-  return { prepare, links };
+  return { prepare, annotations };
 }
 
 type Box = ReturnType<PDFPage['getCropBox']>;
@@ -179,14 +207,16 @@ function destination(link: Link, targets: PDFPage[], own: PDFPage | undefined, c
   return result;
 }
 
-export function bindLinks(
+export function bindAnnotations(
   output: PDFDocument,
   pages: PDFPage[],
   numbers: number[],
-  links: ReturnType<typeof sourceLinks>['links'],
-  cropped: Map<PDFPage, Box>,
+  annotations: ReturnType<typeof sourceAnnotations>['annotations'],
+  copier: PDFObjectCopier,
+  cropped = new Map<PDFPage, Box>(),
 ) {
-  if (!links.size) return;
+  if (!annotations.size) return;
+  const retained = new Set<PDFDict>();
   const targets = new Map<number, PDFPage[]>();
   numbers.forEach((number, index) => {
     const copies = targets.get(number);
@@ -195,27 +225,36 @@ export function bindLinks(
   });
   pages.forEach((page, index) => {
     const number = numbers[index],
-      pageLinks = links.get(number);
-    if (!pageLinks) return;
-    const annotations = page.node.Annots()!;
+      entries = annotations.get(number);
+    if (!entries) return;
     const kept = PDFArray.withContext(output.context);
-    annotations.asArray().forEach((value, slot) => {
-      const link = pageLinks.get(slot);
-      if (!link) {
-        kept.push(value);
-        return;
+    const refs = new Map<PDFDict, PDFRef>();
+    for (const { original, body, link } of entries) {
+      const destinations = link && targets.get(link.target);
+      if (link && !destinations?.length) continue;
+      retained.add(body);
+      const copy = copier.copy(body).clone();
+      if (link && destinations) {
+        const dest = output.context.obj(
+          destination(link, destinations, link.target === number ? page : undefined, cropped),
+        );
+        if (link.action) copy.set(actionKey, output.context.obj({ S: 'GoTo', D: dest }));
+        else copy.set(destKey, dest);
       }
-      const destinations = targets.get(link.target);
-      if (!destinations?.length) return;
-      const copy = output.context.lookup(value, PDFDict).clone();
-      const dest = output.context.obj(
-        destination(link, destinations, link.target === number ? page : undefined, cropped),
-      );
-      if (link.action) copy.set(actionKey, output.context.obj({ S: 'GoTo', D: dest }));
-      else copy.set(destKey, dest);
       copy.set(name('P'), page.ref);
-      kept.push(output.context.register(copy));
-    });
+      const ref = output.context.register(copy);
+      refs.set(original, ref);
+      kept.push(ref);
+    }
+    // Reconnect comments and replies only to annotations on this copy.
+    for (const [original, ref] of refs) {
+      for (const key of relations) {
+        const related = original.lookup(key);
+        const target = related instanceof PDFDict && refs.get(related);
+        if (target) output.context.lookup(ref, PDFDict).set(key, target);
+      }
+    }
     page.node.set(annotsKey, kept);
   });
+  return retained;
 }

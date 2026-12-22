@@ -68,6 +68,7 @@ type mcpGrant struct {
 	Mode, Connection, SnapshotID       string
 	AutoProof, AutoHead, AutoSelection string
 	AutoInk                            string
+	AutoProjection                     int
 	All                                bool
 	Updated                            int64
 	AccessBox, RefreshBox              []byte
@@ -384,6 +385,7 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 		Snapshot   []byte
 		AutoProof  string
 		All        bool
+		Recheck    bool
 	}
 	if r.Method == "PUT" {
 		select {
@@ -393,8 +395,17 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Busy", 429)
 			return
 		}
-		if decodeRecord(r.Body, maxShareRequest, &update) != nil || !wire.ValidID(update.Connection) ||
-			((update.AutoProof != "" || update.All) && !wire.ValidID(update.AutoProof)) ||
+		if decodeRecord(r.Body, maxShareRequest, &update) != nil || !wire.ValidID(update.Connection) {
+			http.Error(w, "Invalid connection", 400)
+			return
+		}
+		if update.Recheck {
+			// Rechecking existing files never proposes new sharing settings.
+			if update.All || update.AutoProof != "" || update.Snapshot != nil {
+				http.Error(w, "Invalid recheck", 400)
+				return
+			}
+		} else if ((update.AutoProof != "" || update.All) && !wire.ValidID(update.AutoProof)) ||
 			len(update.Snapshot) < 28 || len(update.Snapshot) > maxShareBox {
 			http.Error(w, "Invalid snapshot", 400)
 			return
@@ -421,15 +432,16 @@ func (m *mcpService) connection(w http.ResponseWriter, r *http.Request) {
 		replyJSON(w, 200, map[string]any{
 			"connected": true, "mode": g.mode(), "expires": g.expires(), "connection": g.Connection,
 			"updated": g.Updated, "auto": g.autoRefresh(), "all": g.All,
-			"preparing": g.All && g.AutoHead == "",
+			"preparing": g.All && g.AutoHead == "", "canRecheck": g.canRecheck(),
+			"inventoryPending": g.canRecheck() && g.needsInventory(),
 		})
 	case "PUT":
 		g, err := m.loadGrant(vault)
-		if err != nil || !g.shared() || g.Connection != update.Connection {
+		if err != nil || !g.shared() || g.Connection != update.Connection || (update.Recheck && !g.canRecheck()) {
 			http.Error(w, "Connection changed", 409)
 			return
 		}
-		if g.All && update.All && g.AutoHead != "" {
+		if update.Recheck || (g.All && update.All && g.AutoHead != "") {
 			// No selection changed. Keep the tablet-authenticated snapshot
 			// and its proof readable while asking the tablet to refresh.
 			// Never attach the new browser proof to the old ciphertext.

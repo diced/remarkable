@@ -83,7 +83,7 @@ func ReadProposal(ctx context.Context, o *vault.Owner, id string) ([]byte, error
 		return nil, fmt.Errorf("%w: short encrypted proposal", ErrInvalidProposal)
 	}
 	if box, ok := bytes.CutPrefix(b, []byte(wire.MCPPrefix)); ok {
-		return openMCPUpload(o, id, box)
+		return openMCPChange(o, id, box)
 	}
 	key, err := hkdf.Key(sha256.New, o.Key, b[:32], "rmcsv/v2/proposal", 32)
 	if err != nil {

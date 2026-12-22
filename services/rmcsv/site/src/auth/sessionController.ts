@@ -4,7 +4,8 @@ import type { Library } from '../library/types';
 import { isRecord, type Access } from '../protocol/types';
 import { openGrant } from '../protocol/crypto';
 import { LibraryKeyError, readLibrary, renewAccess } from '../library/library';
-import { currentLibrary } from '../library/pending';
+import { currentLibrary, signedLibrary } from '../library/pending';
+import { prepareShare, readConnection, shareableDocuments, type ShareRequest } from './chatGPT';
 import { createPasskey, usePasskey } from './passkey';
 import { signInPasskey, type VerifiedLogin } from './signin';
 import {
@@ -429,9 +430,15 @@ export function openSession(publish: (view: SessionView) => void) {
       ? access
       : null;
   }
+  function chatGPTDocuments(library: Library): Library['docs'] {
+    const owner = localLibrary();
+    return owner && library === view.library
+      ? shareableDocuments(signedLibrary(owner).docs, library.docs)
+      : new Map();
+  }
   async function chatGPTConnection(method: 'GET' | 'DELETE') {
     const owner = localLibrary();
-    if (!owner && method === 'GET') return false;
+    if (!owner && method === 'GET') return null;
     if (!owner) throw Error('This library is no longer open.');
     await currentStore().requireCurrent();
     if (owner !== localLibrary()) throw Error('This library is no longer open.');
@@ -443,33 +450,57 @@ export function openSession(publish: (view: SessionView) => void) {
     );
     if (method === 'DELETE') {
       if (response.status !== 204) throw Error('Could not disconnect ChatGPT.');
-      return false;
+      return null;
     }
-    if (response.status === 404) return false;
+    if (response.status === 404) return null;
     if (!response.ok) throw Error('Could not check the ChatGPT connection.');
-    const status = parseJSON(await readBytes(response, 1024));
-    return isRecord(status) && status.connected === true;
+    return readConnection(parseJSON(await readBytes(response, 1024)));
   }
-  async function approveChatGPT(signal: AbortSignal) {
+  async function saveChatGPT(share: ShareRequest, cancel: AbortSignal) {
+    const signal = AbortSignal.any([lifetime.signal, cancel]);
+    const approving = 'days' in share.grant;
     const owner = localLibrary();
-    if (!owner || !request) throw Error('Start the connection from ChatGPT using this library’s own server.');
+    if (!owner || (approving && !request))
+      throw Error('Start the connection from ChatGPT using this library’s own server.');
+    async function checkCurrent() {
+      await currentStore().requireCurrent();
+      signal.throwIfAborted();
+      if (!owner || owner !== localLibrary()) throw Error('This library is no longer open.');
+      if (share.library !== view.library || share.library !== scopedLibrary(currentLibrary(owner)))
+        throw Error('The library changed. Review your selection and try again.');
+    }
+    await checkCurrent();
+    const docs = share.grant.mode === 'create' ? new Map() : chatGPTDocuments(share.library);
+    const body = await prepareShare(owner, docs, share, signal);
+    if (!approving) {
+      await checkCurrent();
+      share.progress('Updating the shared catalog…', true);
+      const response = await fetchRelay(
+        '/mcp/connection?vault=' + owner.vault,
+        owner.readToken,
+        { method: 'PUT', body: JSON.stringify(body) },
+        signal,
+      );
+      if (response.status !== 204)
+        throw Error('Could not update the catalog. Reopen ChatGPT settings and try again.');
+      return;
+    }
     const { mcpIdentity } = await import('../protocol/mcp');
     const { pub: recipient } = await mcpIdentity(owner);
-    await currentStore().requireCurrent();
-    signal.throwIfAborted();
-    if (owner !== localLibrary()) throw Error('This library is no longer open.');
+    await checkCurrent();
+    share.progress('Connecting ChatGPT…', true);
     // Return the short-lived OAuth request cookie only on explicit approval.
     const response = await fetch('/mcp/approve', {
       method: 'POST',
       credentials: 'same-origin',
       headers: { Authorization: 'Bearer ' + owner.readToken, 'Content-Type': 'application/json' },
-      body: JSON.stringify({ request, vault: owner.vault, recipient }),
+      body: JSON.stringify({ request, vault: owner.vault, recipient, ...body }),
       signal: AbortSignal.any([signal, AbortSignal.timeout(45_000)]),
       redirect: 'error',
       referrerPolicy: 'no-referrer',
       cache: 'no-store',
     });
-    if (!response.ok) throw Error('Could not approve uploads. Start a new connection in ChatGPT.');
+    if (!response.ok) throw Error('Could not connect. Start a new connection in ChatGPT.');
     const result = parseJSON(await readBytes(response, 16 << 10));
     const callback = 'https://chatgpt.com/connector_platform_oauth_redirect';
     if (
@@ -509,7 +540,8 @@ export function openSession(publish: (view: SessionView) => void) {
     forget,
     authenticate,
     connectingChatGPT: Boolean(request),
-    approveChatGPT: () => run(approveChatGPT, 'Connecting ChatGPT…'),
+    chatGPTDocuments,
+    saveChatGPT,
     chatGPTConnection,
     requireCurrent: async () => {
       lifetime.signal.throwIfAborted();

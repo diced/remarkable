@@ -1,12 +1,33 @@
-# Send a PDF from ChatGPT to your reMarkable
+# Connect ChatGPT to rmcsv
 
-Attach a PDF and ask **“@rmcsv send this to my reMarkable in Work/Inbox.”** Your rmcsv server handles the upload. Your computer can be off. The tablet picks up the PDF on its next two-way sync.
+**“@rmcsv summarize pages 2–4 of my design notebook and save the action items in Work.”**
 
-**Privacy.** ChatGPT has the PDF you select. Your rmcsv server receives a temporary download link and processes that PDF, title and destination in plaintext in memory. It encrypts the PDF and preview before writing to the existing change queue. Only enable this feature on a server you trust. The connector receives a public upload key. It needs no reader grant, vault decryption key, tablet credentials or OpenAI API key. Its only tool is `upload_pdf`. It cannot browse, read, edit or delete existing documents.
+Your rmcsv server hosts the tools at `/mcp`. Your computer can be off. ChatGPT can search your last shared catalog and read the pages you select while the tablet sleeps. The tablet applies queued changes during two-way sync.
+
+## Choose what to share
+
+| Permission | Tools | Example |
+| --- | --- | --- |
+| Create new items | `upload_pdf`, `upload_epub`, `create_note`, `create_folder` | “Save this answer as a note called Packing list.” |
+| Search and read selected pages | `search_library`, `list_folder`, `read_pages`, `get_sync_status` | “Show my favorite notebooks. Which ones have pages I can summarize?” |
+| Organize existing items | `rename_item`, `move_item`, `set_favorite` | “Move the 2025 handbook to Archive.” |
+
+Every new connection can create items. Search and organization have separate opt-in controls. Organization requires search. There is no delete tool.
+
+- **Create** allows one PDF or EPUB per call, up to 64 MiB, plus new folders and text notes. Notes are reflowable EPUBs with up to 32 KiB of plain text. You can annotate them on the tablet. Their text is read-only.
+- **Search** shares a copy of signed titles, folder paths, IDs, types, favorites and modification dates, excluding Trash and pending changes. Search matches titles and paths. Sync status reports the signed revision, queue counts and whether the shared catalog is current.
+- **Reading** is optional even with search enabled. Choose documents and page numbers on the website. The reader renders those pages, including handwriting and PDF annotations, and shares images and page counts. You can select up to 60 pages, subject to 1 MiB per image and a 16 MiB total including the catalog and encoded pages. ChatGPT can request up to three shared pages at a time for transcription or summaries.
+- **Organize** allows moves, renames and favorite changes. The tablet verifies permission and checks each change against the signed revision you shared. Changes to the same item can conflict. Wait for sync and refresh the shared catalog before making another edit to that item.
+
+## Privacy
+
+ChatGPT receives the information you share through the tools. The rmcsv server processes incoming uploads and notes in memory and encrypts them before queuing. It can read the catalog and selected page images you explicitly share. Only enable this on a host you trust. The browser encrypts the shared copy separately. The data volume stores ciphertext and a connection-specific permission key wrapped for the rotating OAuth tokens. The server gets no vault decryption key, private reader grant, tablet credentials or OpenAI API key.
+
+A shared copy stays available until you replace it, disconnect, or access expires. Later edits, moves and deletions on the tablet do not automatically change that copy. Disconnecting stops future access through rmcsv. It does not undo queued changes or erase information already in chats.
 
 ## 1. Update the tablet proxy
 
-Use the server and tablet proxy from the same revision. Older proxies cannot open these uploads. Keep your existing account and vault. For a new installation, follow the [setup and two-way sync guide](README.md#2-set-up-the-tablet) first.
+Use the server and tablet proxy from the same revision. Older proxies cannot open the expanded changes. Keep your existing account and vault. For a new installation, follow the [setup and two-way sync guide](README.md#2-set-up-the-tablet) first.
 
 For reMarkable 2, build the proxy from `services/rmcsv` or extract the matching `rmcsv-proxy-rm2-armv7.tar.gz` from the [client builds](../../.github/workflows/rmcsv-clients.yml).
 
@@ -40,7 +61,7 @@ docker compose up -d --build sync
 
 The site, sync API, OAuth and MCP share port 8081. No tunnel, additional container or open port is needed.
 
-- Route the whole hostname to rmcsv, preserving the public `Host`, `Authorization`, cookies and query string. Include `/mcp`, `/mcp/*`, `/.well-known/oauth-*` and the website at `/`. Allow at least 120 seconds for upload requests.
+- Route the whole hostname to rmcsv, preserving the public `Host`, `Authorization`, cookies and query string. Include `/mcp`, `/mcp/*`, `/.well-known/oauth-*` and the website at `/`. Allow at least 120 seconds for upload requests and 24 MiB request bodies for `/mcp/approve` and `/mcp/connection` when sharing pages.
 - Allow outbound HTTPS to `chatgpt.com` for [client metadata](https://chatgpt.com/oauth/client.json) and to subdomains of `oaiusercontent.com` for [temporary file downloads](https://developers.openai.com/plugins/reference#define-file-inputs). The downloader rejects redirects and other hosts.
 - Keep authorization headers, cookies, query strings, request bodies and download links out of logs. Avoid caching OAuth and MCP responses.
 
@@ -51,17 +72,20 @@ curl -fsS https://notes.example.com/.well-known/oauth-protected-resource/mcp
 curl -i -X POST https://notes.example.com/mcp
 ```
 
-## 3. Connect once in ChatGPT
+## 3. Connect in ChatGPT
+
+**Upgrading a PDF-only connection?** Your existing grant keeps its PDF-only permissions and original expiration. After deploying the new image and proxy, disconnect the old connection and reconnect in ChatGPT. Refresh the plugin’s tools. If the old scope is cached, recreate the custom MCP plugin with the same URL. Discovery should show `rmcsv:connect` in `scopes_supported`.
 
 1. Open [ChatGPT Plugins](https://chatgpt.com/plugins) on the web and choose **+ → Add custom MCP server**. Your workspace must allow custom MCP servers.
-2. Name it **rmcsv** and use **Server URL** with `https://notes.example.com/mcp`. Choose **OAuth** with **Client ID Metadata Document (CIMD)**. Leave static credentials empty. The server supports the public client with PKCE.
-3. Review the warning, choose **Create as a plugin** and install it. When prompted, sign in on your rmcsv website and choose **Allow PDF uploads**. Verify that only `upload_pdf` is listed. [OpenAI connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
-4. In a chat, select **@rmcsv**, attach one PDF up to 64 MiB and ask it to send the file. If a generated PDF is unavailable to the tool, attach the PDF again.
+2. Name it **rmcsv**. Choose **Server URL** and enter `https://notes.example.com/mcp` using your hostname. Choose **OAuth** with **Client ID Metadata Document (CIMD)** and leave static credentials empty. [OpenAI connection guide](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+3. Review the warning, choose **Create as a plugin** and install it. When prompted, sign in on your own rmcsv website.
+4. Choose **30 days** (default), **90 days**, **365 days** or **Until disconnected**. The latter has no scheduled reconnection. Short-lived access tokens still refresh automatically.
+5. For all 11 tools, enable search and organization. Select any pages you want ChatGPT to read. Choose **Connect ChatGPT**. Review the tools shown in ChatGPT.
+6. Start a chat, select **@rmcsv**, attach a PDF or EPUB and ask it to send the file. For a simple test without an attachment, ask “@rmcsv save a note titled Weekend with a short packing list.”
 
-## What happens next
+## Manage the connection
 
-- **Destination.** Omit the folder for **My files**. Use the exact existing folder names and capitalization, e.g. `Work/Inbox`. You can also ask for a different document title.
-- **Queued for tablet sync.** Open the rmcsv website to preview the pending PDF. The tablet checks the folder against the signed library when it syncs. Missing, trashed or ambiguous destinations can produce a conflict. Older desktop clients may only show the document after the tablet syncs.
-- **Retries.** Each successful call adds a new copy. Check the website before retrying a timed-out request.
-- **Access.** Each library can have one ChatGPT connection at a time. Reconnecting replaces the previous connection. Reconnect after 30 days or after rotating vault keys.
-- **Disconnect.** In the rmcsv website, open the Library account menu and choose **Disconnect ChatGPT**. This revokes future uploads. Already queued files stay in the queue. To turn off the endpoint for everyone, clear `RMCSV_MCP_ORIGIN` and recreate the service.
+- **Refresh and replace.** Refresh your rmcsv Library and open **Account menu → Manage ChatGPT**. Choose all the pages to keep sharing, then **Update catalog and pages**. With no pages selected, **Update catalog and clear pages** keeps the catalog searchable and removes all previously shared images. This works without a new sign-in to ChatGPT.
+- **Revoke or change access.** Choose **Disconnect ChatGPT** there. Each library supports one connection. Reconnect to change permissions or duration, or after rotating vault keys. For a server-wide shutdown, disconnect first, clear `RMCSV_MCP_ORIGIN` and recreate the service.
+- **Destinations.** Omit the folder for **My files**. Use exact existing folder names and capitalization such as `Work/Inbox`. Sync a new folder before sending items to it. Missing, trashed or ambiguous destinations can result in conflicts.
+- **Queued for tablet sync.** Check the website for pending changes or conflicts. Each successful creation adds a new copy. Check before retrying a timed-out request. If a generated PDF is unavailable to ChatGPT’s file tool, attach the PDF again.

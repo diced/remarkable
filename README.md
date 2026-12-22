@@ -13,7 +13,7 @@ Tablet extensions for **reMarkable 2 · firmware 3.29.2.1 · XOVI + qt-resource-
 
 **rmcsv** connects reMarkable’s built-in sync to a self-hosted, end-to-end encrypted library. Use the website, [Mac and Windows app](apps/rmcsv-native/README.md) or [iPhone app](apps/rmcsv-ios/README.md) to read, export, upload or edit. Changes sync automatically when your tablet is online. [Setup and recovery](services/rmcsv/README.md)
 
-[Send a PDF from ChatGPT](services/rmcsv/CHATGPT.md) through the optional MCP endpoint on your rmcsv server. Your computer can be off and the tablet can sync later.
+[Connect ChatGPT to rmcsv](services/rmcsv/CHATGPT.md) to send files and notes, browse and organize a shared catalog, and summarize selected pages. Your computer can be off and the tablet can sync later.
 
 ## Tablet setup
 

@@ -4,20 +4,27 @@ import { Button } from '@/components/ui/button';
 import { Popover, PopoverTrigger, PopoverContent } from '@/components/ui/popover';
 
 import { PasskeySetup } from '../auth/PasskeySetup';
+import ChatGPTSharing from '../auth/ChatGPTSharing';
+import type { ChatGPTConnection } from '../auth/chatGPT';
 import type { ReaderSession } from '../auth/useReaderSession';
 import { Icon } from '../components/Icon';
 
 type Connection = ReaderSession['chatGPTConnection'];
 
-function ChatGPTConnection({ connection }: { connection: Connection }) {
-  const [connected, setConnected] = useState(false);
-  const [busy, setBusy] = useState(false);
+function ChatGPTSettings({
+  connection,
+  manage,
+}: {
+  connection: Connection;
+  manage: (status: ChatGPTConnection) => void;
+}) {
+  const [status, setStatus] = useState<ChatGPTConnection | null>(null);
   const [message, setMessage] = useState('');
   useEffect(() => {
     let active = true;
     void connection('GET').then(
       (enabled) => {
-        if (active) setConnected(enabled);
+        if (active) setStatus(enabled);
       },
       () => {
         if (active) setMessage('Could not check the ChatGPT connection.');
@@ -27,23 +34,11 @@ function ChatGPTConnection({ connection }: { connection: Connection }) {
       active = false;
     };
   }, [connection]);
-  async function disconnect() {
-    if (!window.confirm('Stop future PDF uploads from ChatGPT to this library?')) return;
-    setBusy(true);
-    try {
-      setConnected(await connection('DELETE'));
-      setMessage('ChatGPT disconnected.');
-    } catch {
-      setMessage('Could not disconnect ChatGPT. Try again.');
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <>
-      {connected && (
-        <Button variant='ghost' className='justify-start' onClick={disconnect} disabled={busy}>
-          Disconnect ChatGPT
+      {status && (
+        <Button variant='ghost' className='justify-start' onClick={() => manage(status)}>
+          Manage ChatGPT
         </Button>
       )}
       {message && <output className='text-muted-foreground'>{message}</output>}
@@ -53,28 +48,48 @@ function ChatGPTConnection({ connection }: { connection: Connection }) {
 
 export default function AccountMenu({
   forget,
-  chatGPTConnection,
+  chatGPT,
   children,
 }: {
   forget: () => void;
-  chatGPTConnection?: Connection;
+  chatGPT?: ReaderSession;
   children: ReactNode;
 }) {
+  const [open, setOpen] = useState(false);
+  const [status, setStatus] = useState<ChatGPTConnection | null>(null);
   return (
-    <Popover>
-      <PopoverTrigger asChild>
-        <Button variant='ghost' size='icon' aria-label='Account menu'>
-          <Icon name='ellipsis' size={19} />
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent aria-label='Account settings' align='end' className='grid gap-2 text-xs'>
-        {children}
-        {window.PublicKeyCredential && <PasskeySetup />}
-        <Button variant='ghost' className='justify-start' onClick={forget}>
-          Sign out
-        </Button>
-        {chatGPTConnection && <ChatGPTConnection connection={chatGPTConnection} />}
-      </PopoverContent>
-    </Popover>
+    <>
+      <Popover open={open} onOpenChange={setOpen}>
+        <PopoverTrigger asChild>
+          <Button variant='ghost' size='icon' aria-label='Account menu'>
+            <Icon name='ellipsis' size={19} />
+          </Button>
+        </PopoverTrigger>
+        <PopoverContent aria-label='Account settings' align='end' className='grid gap-2 text-xs'>
+          {children}
+          {window.PublicKeyCredential && <PasskeySetup />}
+          <Button variant='ghost' className='justify-start' onClick={forget}>
+            Sign out
+          </Button>
+          {chatGPT && (
+            <ChatGPTSettings
+              connection={chatGPT.chatGPTConnection}
+              manage={(value) => {
+                setOpen(false);
+                setStatus(value);
+              }}
+            />
+          )}
+        </PopoverContent>
+      </Popover>
+      {status && chatGPT?.library && (
+        <ChatGPTSharing
+          session={chatGPT}
+          library={chatGPT.library}
+          connection={status}
+          onClose={() => setStatus(null)}
+        />
+      )}
+    </>
   );
 }

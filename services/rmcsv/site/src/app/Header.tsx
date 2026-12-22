@@ -18,18 +18,10 @@ interface HeaderProps {
   hash: string;
   canLeave: () => boolean;
   forget: () => void;
-  chatGPTConnection: ReaderSession['chatGPTConnection'];
+  chatGPT: ReaderSession;
 }
 
-export function Header({
-  canForget,
-  browsing,
-  section,
-  hash,
-  canLeave,
-  forget,
-  chatGPTConnection,
-}: HeaderProps) {
+export function Header({ canForget, browsing, section, hash, canLeave, forget, chatGPT }: HeaderProps) {
   const { mode, change } = useColorMode();
   const colorControl = (
     <label className='flex items-center gap-2 text-xs text-muted-foreground'>
@@ -72,11 +64,7 @@ export function Header({
       <div className='ms-auto'>
         {canForget ? (
           <Suspense fallback={colorControl}>
-            <AccountMenu
-              key={hash}
-              forget={forget}
-              chatGPTConnection={browsing ? chatGPTConnection : undefined}
-            >
+            <AccountMenu key={hash} forget={forget} chatGPT={browsing ? chatGPT : undefined}>
               {colorControl}
             </AccountMenu>
           </Suspense>

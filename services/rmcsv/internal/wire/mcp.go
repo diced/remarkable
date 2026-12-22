@@ -25,21 +25,21 @@ func MCPContext(vaultID, proposalID string, preview bool) []byte {
 
 // SealMCPUpload only requires the recipient's public key. The private key
 // stays with the approving reader and the tablet.
-func SealMCPUpload(recipient, vaultID, proposalID string, preview bool, header, pdf []byte) ([]byte, error) {
+func SealMCPUpload(recipient, vaultID, proposalID string, preview bool, header, payload []byte) ([]byte, error) {
 	raw, err := DecodeID(recipient)
 	if err != nil || !ValidID(vaultID) || !ValidID(proposalID) || len(header) == 0 ||
-		len(header) > MaxProposalHeader || len(pdf) > MaxProposalFile || (preview && len(pdf) > 0) {
+		len(header) > MaxProposalHeader || len(payload) > MaxProposalFile || (preview && len(payload) > 0) {
 		return nil, errors.New("invalid MCP upload")
 	}
 	pub, err := hpke.DHKEM(ecdh.X25519()).NewPublicKey(raw)
 	if err != nil {
 		return nil, err
 	}
-	plain := make([]byte, 4+len(header)+len(pdf))
+	plain := make([]byte, 4+len(header)+len(payload))
 	defer clear(plain)
 	binary.BigEndian.PutUint32(plain, uint32(len(header)))
 	copy(plain[4:], header)
-	copy(plain[4+len(header):], pdf)
+	copy(plain[4+len(header):], payload)
 	box, err := hpke.Seal(pub, hpke.HKDFSHA256(), hpke.AES256GCM(), MCPContext(vaultID, proposalID, preview), plain)
 	if err != nil {
 		return nil, err

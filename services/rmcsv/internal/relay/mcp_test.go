@@ -94,6 +94,8 @@ func TestHostedChatGPT(t *testing.T) {
 	check(err)
 	pk := recipient.PublicKey().Bytes()
 	const metadata = `{"client_id":"https://chatgpt.com/oauth/client.json","redirect_uris":["https://chatgpt.com/connector_platform_oauth_redirect"],"token_endpoint_auth_method":"private_key_jwt","token_endpoint_auth_methods_supported":["none","private_key_jwt"]}`
+	book, err := noteEPUB("EPUB", "Book contents")
+	check(err)
 	transport := fileTransport(func(r *http.Request) (*http.Response, error) {
 		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
 			t.Error("unexpected credentials on outbound request")
@@ -104,6 +106,8 @@ func TestHostedChatGPT(t *testing.T) {
 			data = metadata
 		case downloadURL:
 			data = pdf
+		case downloadURL + "&epub=1":
+			data = string(book)
 		default:
 			t.Error("unexpected outbound request")
 		}
@@ -149,16 +153,21 @@ func TestHostedChatGPT(t *testing.T) {
 	}
 	request("GET", "/.well-known/oauth-protected-resource/mcp", "", "", 200)
 	request("GET", "/.well-known/oauth-authorization-server", "", "", 200)
-	signIn := func() {
+	signIn := func(choice chatApproval) {
+		scope := connectScope
+		if choice.Mode == "" {
+			scope = uploadScope
+		}
 		t.Helper()
 		verifier := randomID()
 		sum := sha256.Sum256([]byte(verifier))
 		q := url.Values{"resource": {origin + "/mcp"}, "client_id": {chatClient}, "response_type": {"code"}, "state": {"test-state"},
-			"code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "redirect_uri": {chatCallback}, "scope": {uploadScope}}
+			"code_challenge_method": {"S256"}, "code_challenge": {base64.RawURLEncoding.EncodeToString(sum[:])}, "redirect_uri": {chatCallback}, "scope": {scope}}
 		auth := request("GET", "/mcp/authorize?"+q.Encode(), "", "", 303)
 		consent, err := auth.Location()
 		check(err)
-		approval, err := json.Marshal(map[string]string{"request": consent.Query().Get("connect_chatgpt"), "vault": id, "recipient": hex.EncodeToString(pk)})
+		choice.Request, choice.Vault, choice.Recipient = consent.Query().Get("connect_chatgpt"), id, hex.EncodeToString(pk)
+		approval, err := json.Marshal(choice)
 		check(err)
 		cookie = nil
 		request("POST", "/mcp/approve", readToken, string(approval), 403)
@@ -181,7 +190,7 @@ func TestHostedChatGPT(t *testing.T) {
 		check(json.NewDecoder(request("POST", "/mcp/token", "", form.Encode(), 200).Body).Decode(&tokens))
 		request("POST", "/mcp/token", "", form.Encode(), 400)
 	}
-	signIn()
+	signIn(chatApproval{})
 	request("POST", "/mcp", readToken, "", 401)
 	const list = `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
 	buf, err := io.ReadAll(request("POST", "/mcp", tokens.Access, list, 200).Body)
@@ -250,9 +259,13 @@ func TestHostedChatGPT(t *testing.T) {
 	request("POST", "/mcp", tokens.Access, list, 200)
 	request("POST", "/mcp/token", "", refresh.Encode(), 400)
 	request("POST", "/mcp", tokens.Access, list, 401)
-	signIn()
+	signIn(chatApproval{})
 	request("DELETE", "/mcp/connection?vault="+id, readToken, "", 204)
 	request("POST", "/mcp", tokens.Access, list, 401)
+	exerciseExpandedMCP(t, s, head, recipient, readToken, request, func(in chatApproval) (string, string) {
+		signIn(in)
+		return tokens.Access, tokens.Refresh
+	})
 }
 
 func TestAttachmentLimits(t *testing.T) {

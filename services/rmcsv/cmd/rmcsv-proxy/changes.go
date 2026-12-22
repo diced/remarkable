@@ -41,8 +41,11 @@ func decodeProposal(plain []byte) (tabletProposal, []byte, error) {
 	if json.Unmarshal(plain[4:4+n], &p) != nil || p.Version != 1 || p.Base == "" || len(data) > wire.MaxProposalFile || len(p.Name) > 1024 || len(p.Document) > 36 || len(p.Parent) > 36 {
 		return p, nil, invalid
 	}
-	if p.Folder != "" && (p.Action != "upload" || p.Format != "pdf" || p.Parent != "" || len(p.DependsOn) != 0) {
-		return p, nil, invalid
+	if p.Folder != "" {
+		newItem := p.Action == "folder" || (p.Action == "upload" && (p.Format == "pdf" || p.Format == "epub"))
+		if !newItem || p.Parent != "" || len(p.DependsOn) != 0 || !wire.ValidMCPFolder(p.Folder) {
+			return p, nil, invalid
+		}
 	}
 	if len(p.DependsOn) > 32 {
 		return p, nil, invalid

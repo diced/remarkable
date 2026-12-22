@@ -71,7 +71,7 @@ export function App() {
           if (canLeave()) void session.forget();
         }}
         browsing={Boolean(library)}
-        chatGPTConnection={session.chatGPTConnection}
+        chatGPT={session}
         section={route.section}
         hash={route.hash}
       />

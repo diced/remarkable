@@ -79,7 +79,7 @@ Screen Share uses the tablet’s native pen and display updates. The website sho
 
 ## ChatGPT
 
-Attach a PDF and ask “@rmcsv send this to my reMarkable in Work/Inbox.” Enable `RMCSV_MCP_ORIGIN` to serve `/mcp` on the same HTTPS host. The server sees the incoming PDF in memory and encrypts it for the tablet before storing it. Your computer can be off. [Update the tablet proxy and connect ChatGPT](CHATGPT.md)
+[Connect ChatGPT to rmcsv](CHATGPT.md) to send PDFs and EPUBs, save text notes and create folders. You can opt into library search, share selected notebook or PDF pages for summaries, and allow renaming, moving and favoriting. The server can read uploads and explicitly shared information. Sharing works from your last selected copy while your tablet sleeps. Update the proxy and server together, set `RMCSV_MCP_ORIGIN` and reconnect to choose permissions and duration.
 
 ## Mac and Windows
 

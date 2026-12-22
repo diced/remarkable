@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode"
 
 	"rmcsv/internal/library"
 	"rmcsv/internal/vault"
@@ -93,53 +91,6 @@ func newDocumentFields(title, parent, kind string) documentFields {
 	return m
 }
 
-func checkedArchive(payload []byte) ([]*zip.File, error) {
-	z, err := zip.NewReader(bytes.NewReader(payload), int64(len(payload)))
-	if err != nil {
-		return nil, errors.New("invalid ZIP")
-	}
-	if len(z.File) > 20000 {
-		return nil, errors.New("too many archive members")
-	}
-	directories := make(map[string]bool, len(z.File))
-	var total uint64
-	for _, f := range z.File {
-		name := strings.TrimSuffix(f.Name, "/")
-		mode := f.Mode()
-		_, duplicate := directories[name]
-		if !fs.ValidPath(name) || name == "." || len(name) > 1024 || strings.ContainsAny(name, "\\:") || strings.IndexFunc(name, unicode.IsControl) >= 0 || duplicate || f.Flags&1 != 0 || (!mode.IsRegular() && !mode.IsDir()) {
-			return nil, errors.New("unsafe or duplicate archive member")
-		}
-		if f.UncompressedSize64 > 256<<20-total {
-			return nil, errors.New("expanded archive exceeds 256 MiB")
-		}
-		total += f.UncompressedSize64
-		directories[name] = mode.IsDir()
-	}
-	// A file used as a parent can otherwise turn a permanent archive error
-	// into a filesystem error that the queue keeps retrying.
-	for name := range directories {
-		for dir := path.Dir(name); dir != "."; dir = path.Dir(dir) {
-			if isDir, exists := directories[dir]; exists && !isDir {
-				return nil, errors.New("archive member has a file as its parent")
-			}
-		}
-	}
-	return z.File, nil
-}
-
-func smallMember(f *zip.File, limit uint64) ([]byte, error) {
-	if f.UncompressedSize64 > limit {
-		return nil, errors.New("archive descriptor is too large")
-	}
-	r, err := f.Open()
-	if err != nil {
-		return nil, err
-	}
-	defer r.Close()
-	return io.ReadAll(io.LimitReader(r, int64(limit)+1))
-}
-
 // Check the tablet's limits before extracting files or uploading any chunks.
 // The replacement UUID has the same length as the original. Metadata is
 // rewritten, so allow for its largest possible size in the document index.
@@ -184,7 +135,7 @@ func checkNativeArchive(files []*zip.File, id string) error {
 }
 
 func stageArchive(dir, id string, m documentFields, payload []byte) (documentFields, error) {
-	files, err := checkedArchive(payload)
+	files, err := wire.CheckedArchive(payload)
 	if err != nil {
 		return nil, err
 	}
@@ -223,7 +174,7 @@ func stageArchive(dir, id string, m documentFields, payload []byte) (documentFie
 			return nil, errors.New("unexpected native member")
 		}
 		if tail == ".metadata" || tail == ".content" {
-			b, e := smallMember(f, 8<<20)
+			b, e := wire.ReadArchiveMember(f, 8<<20)
 			if e != nil {
 				return nil, e
 			}
@@ -287,27 +238,8 @@ func stageNewDocument(dir, id string, p tabletProposal, payload []byte) error {
 			if !wire.HasPDFMarkers(payload) {
 				return errors.New("incomplete PDF file")
 			}
-		} else {
-			files, e := checkedArchive(payload)
-			if e != nil {
-				return e
-			}
-			var mime, container bool
-			for _, f := range files {
-				if f.Name == "mimetype" {
-					b, e := smallMember(f, 20)
-					if e != nil {
-						return e
-					}
-					mime = string(b) == "application/epub+zip"
-				}
-				if f.Name == "META-INF/container.xml" && f.UncompressedSize64 > 0 {
-					container = true
-				}
-			}
-			if !mime || !container {
-				return errors.New("invalid EPUB container")
-			}
+		} else if !wire.ValidEPUB(payload) {
+			return errors.New("invalid EPUB container")
 		}
 		err = stageFile(dir, id+"."+p.Format, bytes.NewReader(payload), int64(len(payload)))
 		if err == nil {

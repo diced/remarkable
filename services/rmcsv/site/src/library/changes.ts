@@ -2,6 +2,7 @@ import { base64 } from '../lib/base64';
 import { waitForSignal } from '../lib/waitForSignal';
 import type { Access } from '../protocol/types';
 import { isRecord } from '../protocol/types';
+import { exactKeys, verifyMcpEdit } from '../protocol/mcpAuthorization';
 import { fetchRelay, hex, parseJSON, readBytes, relayURL } from '../protocol/transport';
 import type { SubmitChange, LibraryChange } from './types';
 
@@ -21,8 +22,9 @@ export type PendingChange = {
   base: string;
   created: number | null;
   dependsOn: string[];
-  // Only the tablet and readers can resolve a hosted upload's folder path.
+  // Only the tablet and readers can resolve a hosted creation's folder path.
   mcpFolder?: string;
+  mcpExpires?: number;
 };
 type IndexEntry = { id: string; conflict?: boolean; preview?: string };
 
@@ -118,26 +120,62 @@ function validName(name: string) {
   return !!name.trim() && encoder.encode(name).length <= 512 && !/[/\\\p{Cc}]/u.test(name);
 }
 
-// Anyone with the upload public key can seal this envelope. Only accept the
-// tablet's PDF import fields, never a mutation of an existing document.
-const uploadFields = new Set(['version', 'base', 'action', 'format', 'name', 'parent', 'folder', 'created']);
-function mcpFolder(header: Record<string, unknown>, change: LibraryChange) {
-  const folder = header.folder === undefined ? '' : header.folder;
+// Go emits compact JSON with HTML escaping. Comparing against the source
+// prevents a repeated key from being silently dropped by JSON.parse.
+function unambiguousHeader(header: Record<string, unknown>, raw: Uint8Array<ArrayBuffer>) {
+  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(raw);
+  const encoded = JSON.stringify(header);
+  return (
+    source === encoded ||
+    source ===
+      encoded.replace(/[<>&\u2028\u2029]/g, (c) => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'))
+  );
+}
+
+async function validateMcp(
+  access: Access,
+  entry: PendingChange,
+  header: Record<string, unknown>,
+  raw: Uint8Array<ArrayBuffer>,
+) {
+  const invalid = Error('Invalid encrypted ChatGPT change.');
+  const base = atob(entry.base);
   if (
-    change.action !== 'upload' ||
-    change.format !== 'pdf' ||
-    change.parent !== '' ||
-    !validName(change.name) ||
-    !header.base ||
-    Object.keys(header).some((key) => !uploadFields.has(key)) ||
-    typeof folder !== 'string' ||
-    encoder.encode(folder).length > 2048
+    !unambiguousHeader(header, raw) ||
+    base.length !== 64 ||
+    btoa(base) !== entry.base ||
+    (entry.created !== null && entry.created < 0)
   )
-    throw Error('Invalid encrypted PDF upload.');
-  const parts = folder ? folder.split('/') : [];
-  if (parts.length > 128 || parts.some((name) => !validName(name) || name === '.' || name === '..'))
-    throw Error('Invalid upload folder.');
-  return folder;
+    throw invalid;
+  const common = ['version', 'base', 'action'];
+  if (entry.created !== null) common.push('created');
+  const c = entry.change;
+  if ('name' in c && !validName(c.name)) throw invalid;
+  if (c.action === 'folder' || c.action === 'upload') {
+    if (c.parent !== '') throw invalid;
+    if (c.action === 'upload') {
+      if (c.format !== 'pdf' && c.format !== 'epub') throw invalid;
+      common.push('format');
+    }
+    if (header.folder !== undefined) common.push('folder');
+    const folder = header.folder === undefined ? '' : header.folder;
+    if (
+      !exactKeys(header, ...common, 'name', 'parent') ||
+      typeof folder !== 'string' ||
+      encoder.encode(folder).length > 2048
+    )
+      throw invalid;
+    const parts = folder ? folder.split('/') : [];
+    if (parts.length > 128 || parts.some((name) => !validName(name) || name === '.' || name === '..'))
+      throw Error('Invalid destination folder.');
+    entry.mcpFolder = folder;
+    return;
+  }
+  // An HPKE recipient alone grants no permission to alter existing files.
+  if (c.action !== 'rename' && c.action !== 'favorite' && c.action !== 'move') throw invalid;
+  const field = c.action === 'rename' ? 'name' : c.action === 'move' ? 'parent' : 'favorite';
+  if (!exactKeys(header, ...common, 'document', field, 'authorization')) throw invalid;
+  entry.mcpExpires = await verifyMcpEdit(access, entry.id, header);
 }
 
 async function open(
@@ -189,8 +227,8 @@ async function open(
       dependsOn: (v.dependsOn ?? []) as string[],
     };
     if (mcp) {
-      change.mcpFolder = mcpFolder(v, change.change);
-      if (!preview) {
+      await validateMcp(access, change, v, plain.subarray(4, 4 + n));
+      if (!preview && v.action === 'upload' && v.format === 'pdf') {
         const decode = new TextDecoder();
         if (
           !decode.decode(payload.subarray(0, 1024)).includes('%PDF-') ||

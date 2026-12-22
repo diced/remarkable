@@ -173,6 +173,11 @@ function overlay(state: SessionChanges, access: Access): Library {
   };
   return view;
 }
+export function signedLibrary(access: Access): SignedLibrary {
+  const base = session(access).base;
+  if (!base) throw Error('Open the library first.');
+  return base;
+}
 export function currentLibrary(access: Access): Library {
   const view = session(access).view;
   if (!view) throw Error('Open the library first.');
@@ -192,7 +197,7 @@ export function withWebChanges(
     // Older uploads have no encrypted preview. Decode them one at a time to bound memory use.
     for (const row of rows ?? []) {
       const old = existing.get(row.id);
-      if (old?.entry) {
+      if (old?.entry && (!old.entry.mcpExpires || old.entry.mcpExpires > Date.now() / 1000)) {
         next.push(old.conflict === !!row.conflict ? old : { ...old, conflict: !!row.conflict });
         continue;
       }
@@ -202,7 +207,11 @@ export function withWebChanges(
       } catch {
         signal?.throwIfAborted();
         // A corrupt or old-key change must not keep the verified notebook library from opening.
-        next.push(old && old.conflict === !!row.conflict ? old : { id: row.id, conflict: !!row.conflict });
+        next.push(
+          old && !old.entry && old.conflict === !!row.conflict
+            ? old
+            : { id: row.id, conflict: !!row.conflict },
+        );
       }
     }
     // The publisher commits the signed head before dropping a change from this index.

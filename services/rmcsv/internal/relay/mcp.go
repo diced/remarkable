@@ -36,23 +36,48 @@ func (s *Store) WithMCP(origin string, next http.Handler) (http.Handler, error) 
 	return service.handler(next), nil
 }
 
+func chatTool(name, title, description string, readOnly, file bool) *mcp.Tool {
+	meta := mcp.Meta{"securitySchemes": []any{map[string]any{"type": "oauth2", "scopes": []string{connectScope}}}}
+	if file {
+		meta["openai/fileParams"] = []string{"file"}
+	}
+	return &mcp.Tool{Name: name, Title: title, Description: description, Meta: meta,
+		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly, DestructiveHint: new(false), OpenWorldHint: new(false)}}
+}
+
+// Keep the original tool list and permissions for existing PDF connections.
+// A new OAuth consent is required for each broader set of permissions.
+func (m *mcpService) toolServer(mode string) *mcp.Server {
+	server := mcp.NewServer(&mcp.Implementation{Name: "rmcsv", Version: "2.0.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}})
+	pdf := chatTool("upload_pdf", "Send a PDF to reMarkable", "Send one PDF (up to 64 MiB) to the user's reMarkable via rmcsv when explicitly requested. Each call creates a new copy. Ask which file if unclear. Success means queued. The tablet checks the folder on sync.", false, true)
+	if mode == "pdf" {
+		pdf.Meta["securitySchemes"] = []any{map[string]any{"type": "oauth2", "scopes": []string{uploadScope}}}
+	}
+	mcp.AddTool(server, pdf, m.uploadPDF)
+	if mode != "pdf" {
+		m.addCreateTools(server)
+		m.addLibraryTools(server, mode)
+	}
+	return server
+}
+
 func (m *mcpService) handler(next http.Handler) http.Handler {
 	origin, _ := url.Parse(m.origin)
-	server := mcp.NewServer(&mcp.Implementation{Name: "rmcsv", Version: "1.0.0"}, &mcp.ServerOptions{Capabilities: &mcp.ServerCapabilities{}})
-	mcp.AddTool(server, &mcp.Tool{
-		Name: "upload_pdf", Title: "Send a PDF to reMarkable",
-		Description: "Send one PDF (up to 64 MiB) to the user's reMarkable via rmcsv when explicitly requested. Each call creates a new copy. Ask which file if unclear. Success means queued. The tablet checks the folder on sync.",
-		Meta:        mcp.Meta{"openai/fileParams": []string{"file"}, "securitySchemes": []any{map[string]any{"type": "oauth2", "scopes": []string{uploadScope}}}},
-		Annotations: &mcp.ToolAnnotations{ReadOnlyHint: false, DestructiveHint: new(false), OpenWorldHint: new(false)},
-	}, m.uploadPDF)
-	transport := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return server }, &mcp.StreamableHTTPOptions{
+	servers := make(map[string]*mcp.Server)
+	for _, mode := range []string{"pdf", "create", "catalog", "organize"} {
+		servers[mode] = m.toolServer(mode)
+	}
+	transport := mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
+		grant := auth.TokenInfoFromContext(r.Context()).Extra["grant"].(mcpGrant)
+		return servers[grant.mode()]
+	}, &mcp.StreamableHTTPOptions{
 		Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 64 << 10,
 		// The listener may be on loopback behind the TLS proxy. Check the exact
 		// configured external Host for every request below.
 		DisableLocalhostProtection: true,
 	})
 	protected := auth.RequireBearerToken(m.verifyToken, &auth.RequireBearerTokenOptions{
-		ResourceMetadataURL: m.origin + "/.well-known/oauth-protected-resource/mcp", Scopes: []string{uploadScope},
+		ResourceMetadataURL: m.origin + "/.well-known/oauth-protected-resource/mcp",
 	})(transport)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var serve http.HandlerFunc
@@ -106,84 +131,113 @@ type uploadResult struct {
 	Folder string `json:"folder"`
 }
 
-func (m *mcpService) uploadPDF(ctx context.Context, req *mcp.CallToolRequest, in uploadInput) (*mcp.CallToolResult, uploadResult, error) {
+func (m *mcpService) beginCreate(ctx context.Context, req *mcp.CallToolRequest, pdf bool) (context.Context, func(), string, mcpGrant, error) {
 	if req.Extra == nil || req.Extra.TokenInfo == nil {
-		return nil, uploadResult{}, errUnauthorized
+		return ctx, nil, "", mcpGrant{}, errUnauthorized
 	}
 	info := req.Extra.TokenInfo
 	grant, ok := info.Extra["grant"].(mcpGrant)
-	if !ok {
-		return nil, uploadResult{}, errUnauthorized
+	if !ok || (!pdf && grant.mode() == "pdf") {
+		return ctx, nil, "", mcpGrant{}, errUnauthorized
 	}
 	select {
 	case m.uploads <- struct{}{}:
-		defer func() { <-m.uploads }()
 	default:
-		return nil, uploadResult{}, errors.New("another upload is in progress, try again shortly")
+		return ctx, nil, "", mcpGrant{}, errors.New("another upload is in progress, try again shortly")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 110*time.Second)
-	defer cancel()
-	result, err := m.queuePDF(ctx, info.UserID, grant, in)
+	return ctx, func() { cancel(); <-m.uploads }, info.UserID, grant, nil
+}
+
+func (m *mcpService) uploadPDF(ctx context.Context, req *mcp.CallToolRequest, in uploadInput) (*mcp.CallToolResult, uploadResult, error) {
+	ctx, done, vault, grant, err := m.beginCreate(ctx, req, true)
+	if err != nil {
+		return nil, uploadResult{}, err
+	}
+	defer done()
+	title := in.Title
+	if title == "" {
+		title = in.File.Name
+	}
+	if title == "" {
+		title = "Document"
+	}
+	if len(title) >= 4 && strings.EqualFold(title[len(title)-4:], ".pdf") {
+		title = title[:len(title)-4]
+	}
+	pdf, err := downloadPDF(ctx, m.client, in.File)
+	if err != nil {
+		return nil, uploadResult{}, err
+	}
+	defer clear(pdf)
+	result, err := m.queueCreate(ctx, vault, grant, title, in.Folder, "pdf", pdf)
 	return nil, result, err
 }
 
 var invalidPDF = errors.New("choose a complete PDF of up to 64 MiB")
 
-func (m *mcpService) queuePDF(ctx context.Context, vault string, grant mcpGrant, in uploadInput) (uploadResult, error) {
-	title := in.Title
-	if title == "" {
-		title = in.File.Name
-		if title == "" {
-			title = "Document"
+func (m *mcpService) queueCreate(ctx context.Context, vault string, grant mcpGrant, title, folder, format string, payload []byte) (uploadResult, error) {
+	if !wire.ValidChangeTitle(title) || !wire.ValidMCPFolder(folder) {
+		return uploadResult{}, errors.New("use a title without slashes up to 512 UTF-8 bytes and an existing folder path relative to My files")
+	}
+	if grant.mode() == "pdf" && format != "pdf" {
+		return uploadResult{}, errUnauthorized
+	}
+	fields := map[string]any{"action": "upload", "name": title, "parent": "", "folder": folder}
+	switch format {
+	case "folder":
+		if len(payload) != 0 {
+			return uploadResult{}, errInvalid
 		}
-	}
-	if len(title) >= 4 && strings.EqualFold(title[len(title)-4:], ".pdf") {
-		title = title[:len(title)-4]
-	}
-
-	if !wire.ValidChangeTitle(title) {
-		return uploadResult{}, errors.New("choose a title up to 512 UTF-8 bytes without slashes or control characters")
-	}
-	folder := "My files"
-	if in.Folder != "" {
-		if !wire.ValidMCPFolder(in.Folder) {
-			return uploadResult{}, errors.New("choose an existing folder path relative to My files, up to 2048 UTF-8 bytes")
+		fields["action"] = "folder"
+	case "pdf":
+		if !wire.HasPDFMarkers(payload) {
+			return uploadResult{}, invalidPDF
 		}
-		folder += "/" + in.Folder
-	}
-	pdf, err := downloadPDF(ctx, m.client, in.File)
-	if err != nil {
-		return uploadResult{}, err
-	}
-	defer clear(pdf)
-	if !wire.HasPDFMarkers(pdf) {
-		return uploadResult{}, invalidPDF
+		fields["format"] = format
+	case "epub":
+		if !wire.ValidEPUB(payload) {
+			return uploadResult{}, errors.New("choose a valid EPUB of up to 64 MiB")
+		}
+		fields["format"] = format
+	default:
+		return uploadResult{}, errInvalid
 	}
 	head, err := m.store.latest(vault)
 	if err != nil || head.Verify() != nil {
 		return uploadResult{}, errors.New("no verified tablet snapshot is available")
 	}
-	header, err := json.Marshal(map[string]any{
-		"version": 1, "action": "upload", "format": "pdf", "parent": "", "folder": in.Folder, "name": title,
-		"base": base64.StdEncoding.EncodeToString(head.Signature), "created": time.Now().UnixMilli(),
-	})
+	fields["base"] = base64.StdEncoding.EncodeToString(head.Signature)
+	if err := m.queueChange(ctx, vault, grant, randomID(), fields, payload); err != nil {
+		return uploadResult{}, err
+	}
+	if folder != "" {
+		folder = "/" + folder
+	}
+	return uploadResult{Status: "queued for tablet sync", Title: title, Folder: "My files" + folder}, nil
+}
+
+func (m *mcpService) queueChange(ctx context.Context, vault string, grant mcpGrant, id string, fields map[string]any, payload []byte) error {
+	fields["version"] = 1
+	fields["created"] = time.Now().UnixMilli()
+	header, err := json.Marshal(fields)
 	if err != nil || len(header) > wire.MaxProposalHeader {
-		return uploadResult{}, errors.New("the title and folder details are too long")
+		return errors.New("the title and folder details are too long")
 	}
 	defer clear(header)
-	id := randomID()
+
 	preview, err := wire.SealMCPUpload(grant.Recipient, vault, id, true, header, nil)
 	if err != nil {
-		return uploadResult{}, errors.New("could not encrypt this upload")
+		return errors.New("could not encrypt this change")
 	}
-	body, err := wire.SealMCPUpload(grant.Recipient, vault, id, false, header, pdf)
+	body, err := wire.SealMCPUpload(grant.Recipient, vault, id, false, header, payload)
 	if err != nil {
-		return uploadResult{}, errors.New("could not encrypt this upload")
+		return errors.New("could not encrypt this change")
 	}
 	// Recheck after downloading, under the same lock as disconnect and deposit.
 	current := func() error {
 		active, err := m.loadGrant(vault)
-		if ctx.Err() != nil || err != nil || grant.AccessHash != active.AccessHash || !active.AccessUntil.After(time.Now()) {
+		if ctx.Err() != nil || err != nil || grant.AccessHash != active.AccessHash || grant.SnapshotID != active.SnapshotID || !active.AccessUntil.After(time.Now()) {
 			return errUnauthorized
 		}
 		return nil
@@ -191,20 +245,31 @@ func (m *mcpService) queuePDF(ctx context.Context, vault string, grant mcpGrant,
 	err = m.store.deposit(vault, filepath.Join(m.store.vaultDir(vault), "proposals"), id, bytes.NewReader(body), preview, current)
 	switch {
 	case errors.Is(err, errMailboxLimit):
-		return uploadResult{}, errors.New("the change queue is full, wait for the tablet to sync")
+		return errors.New("the change queue is full, wait for the tablet to sync")
 	case errors.Is(err, errUnauthorized):
-		return uploadResult{}, errors.New("authorization expired before the upload was queued")
+		return errors.New("authorization expired before the change was queued")
 	case err != nil:
-		return uploadResult{}, errors.New("could not confirm this upload, check the rmcsv library before retrying")
+		return errors.New("could not confirm this change, check the rmcsv library before retrying")
 	}
-	return uploadResult{Status: "queued for tablet sync", Title: title, Folder: folder}, nil
+	return nil
 }
 
 func downloadPDF(ctx context.Context, client *http.Client, file chatFile) ([]byte, error) {
+	return downloadAttachment(ctx, client, file, "pdf")
+}
+
+func downloadAttachment(ctx context.Context, client *http.Client, file chatFile, format string) ([]byte, error) {
+	expected, caption := "application/pdf", "PDF"
+	if format == "epub" {
+		expected, caption = "application/epub+zip", "EPUB"
+	} else if format != "pdf" {
+		return nil, errInvalid
+	}
+	invalid := errors.New("choose a complete " + caption + " of up to 64 MiB")
 	if file.MIME != "" {
 		kind, _, err := mime.ParseMediaType(file.MIME)
-		if err != nil || (kind != "application/pdf" && kind != "application/octet-stream") {
-			return nil, invalidPDF
+		if err != nil || (kind != expected && kind != "application/octet-stream") {
+			return nil, invalid
 		}
 	}
 	// File arguments are untrusted even when they conform to the tool schema.
@@ -212,9 +277,9 @@ func downloadPDF(ctx context.Context, client *http.Client, file chatFile) ([]byt
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, file.URL, nil)
 	if err != nil || strings.TrimSpace(file.ID) == "" || req.URL.Scheme != "https" ||
 		req.URL.User != nil || req.URL.Fragment != "" || !strings.HasSuffix(strings.ToLower(req.URL.Host), ".oaiusercontent.com") {
-		return nil, errors.New("attach a PDF from ChatGPT to send it to reMarkable")
+		return nil, errors.New("attach a " + caption + " from ChatGPT to send it to reMarkable")
 	}
-	unavailable := errors.New("could not download the PDF from ChatGPT, reattach it and try again")
+	unavailable := errors.New("could not download the " + caption + " from ChatGPT, reattach it and try again")
 	res, err := client.Do(req)
 	if err != nil {
 		return nil, unavailable
@@ -224,7 +289,7 @@ func downloadPDF(ctx context.Context, client *http.Client, file chatFile) ([]byt
 		return nil, unavailable
 	}
 	if res.ContentLength > wire.MaxProposalFile {
-		return nil, invalidPDF
+		return nil, invalid
 	}
 	data, err := io.ReadAll(io.LimitReader(res.Body, wire.MaxProposalFile+1))
 	if err != nil {
@@ -233,7 +298,7 @@ func downloadPDF(ctx context.Context, client *http.Client, file chatFile) ([]byt
 	}
 	if len(data) > wire.MaxProposalFile {
 		clear(data)
-		return nil, invalidPDF
+		return nil, invalid
 	}
 	return data, nil
 }

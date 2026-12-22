@@ -68,19 +68,19 @@ impl Snapshot {
             let Some(header) = valid else {
                 blocked.insert(item.id.clone());
                 let change = item.header.as_ref().map(|header| &header.change);
-                let pending_pdf = item.waiting_for_pdf();
-                let name = change
-                    .and_then(Change::name)
-                    .or_else(|| existing.map(|d| d.title.as_str()))
-                    .unwrap_or(if pending_pdf {
-                        "PDF upload"
-                    } else {
-                        "Library item"
-                    });
+                let pending_mcp = item.waiting_for_mcp_sync();
+                let name = if pending_mcp {
+                    "Pending change"
+                } else {
+                    change
+                        .and_then(Change::name)
+                        .or_else(|| existing.map(|d| d.title.as_str()))
+                        .unwrap_or("Library item")
+                };
                 let message = if item.conflict {
                     "Could not sync this change to the tablet."
-                } else if pending_pdf {
-                    "Waiting for tablet sync. Preview this PDF on the rmcsv website."
+                } else if pending_mcp {
+                    "Waiting for tablet sync. Review this change on the rmcsv website."
                 } else if change.is_none() {
                     "Could not open this encrypted change."
                 } else {

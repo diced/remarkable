@@ -197,8 +197,8 @@ pub(super) struct Pending {
 
 impl Pending {
     // The public envelope marker is only a display hint. Leave the header
-    // absent so this client cannot project, edit or recover an unverified PDF.
-    pub(super) fn waiting_for_pdf(&self) -> bool {
+    // absent so this client cannot project or act on an unverified change.
+    pub(super) fn waiting_for_mcp_sync(&self) -> bool {
         !self.conflict
             && self.header.is_none()
             && self.preview.as_ref().is_some_and(|preview| {
@@ -658,7 +658,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pending_pdf_hint_never_grants_access_or_masks_conflicts() {
+    fn pending_mcp_hint_never_grants_access_or_masks_conflicts() {
         let mut packet = [0; 128];
         packet[..12].copy_from_slice(b"rmcsv-mcp-v1");
         let mut item = Pending {
@@ -667,10 +667,10 @@ mod tests {
             header: None,
             preview: Some(STANDARD.encode(packet)),
         };
-        assert!(item.waiting_for_pdf());
+        assert!(item.waiting_for_mcp_sync());
         assert!(item.upload_id().is_none());
         item.conflict = true;
-        assert!(!item.waiting_for_pdf());
+        assert!(!item.waiting_for_mcp_sync());
         item.conflict = false;
         for preview in [
             STANDARD.encode(&packet[..12]),
@@ -678,7 +678,7 @@ mod tests {
             "bad!".into(),
         ] {
             item.preview = Some(preview);
-            assert!(!item.waiting_for_pdf());
+            assert!(!item.waiting_for_mcp_sync());
         }
     }
 

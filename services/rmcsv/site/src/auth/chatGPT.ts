@@ -1,0 +1,185 @@
+import { parsePages } from '../export/selection';
+import { base64 } from '../lib/base64';
+import type { Library, LibraryDocument } from '../library/types';
+import { chatCapability } from '../protocol/chatCapability';
+import { hex } from '../protocol/transport';
+import { isRecord, type Access } from '../protocol/types';
+
+type ShareMode = 'catalog' | 'organize';
+type Share = { mode: ShareMode; connection: string; expires: number; updated?: number };
+export type ChatGPTConnection = Share | { mode: 'pdf' | 'create'; expires?: number };
+export type Approval = { mode: 'create' | ShareMode; days: 0 | 30 | 90 | 365 };
+export type PageChoice = { doc: LibraryDocument; pages: string };
+export type ShareRequest = {
+  grant: Approval | Share;
+  library: Library;
+  selections: PageChoice[];
+  progress: (message: string, sending?: boolean) => void;
+};
+
+const utf8 = new TextEncoder();
+const maxBytes = 16 << 20;
+export const maxPages = 60;
+
+export function readConnection(status: unknown): ChatGPTConnection | null {
+  if (!isRecord(status) || status.connected !== true) return null;
+  const { mode, expires, connection, updated } = status;
+  // Older servers only returned a boolean and granted PDF uploads.
+  if (mode === undefined) return { mode: 'pdf' };
+  if (typeof expires === 'number' && Number.isSafeInteger(expires) && expires >= 0) {
+    if (mode === 'create' || mode === 'pdf') return { mode, expires };
+    if (
+      (mode === 'catalog' || mode === 'organize') &&
+      typeof connection === 'string' &&
+      /^[0-9a-f]{64}$/.test(connection)
+    )
+      return { mode, connection, expires, updated: typeof updated === 'number' ? updated : undefined };
+  }
+  throw Error('Invalid ChatGPT connection.');
+}
+
+// Pending edits replace affected document objects. Keep only signed documents
+// whose entire path is still visible and unchanged in this browser.
+export function shareableDocuments(signed: Library['docs'], current: Library['docs']) {
+  const visible = new Map<string, LibraryDocument>();
+  function available(doc: LibraryDocument): boolean {
+    if (visible.has(doc.id)) return true;
+    if (doc.trash || doc.inheritedTrash || current.get(doc.id) !== doc) return false;
+    const parent = signed.get(doc.parent);
+    if (parent && !available(parent)) return false;
+    visible.set(doc.id, doc);
+    return true;
+  }
+  for (const doc of signed.values()) available(doc);
+  return visible;
+}
+
+export function canSharePages(library: Library, doc: LibraryDocument) {
+  return (
+    doc.kind === 'notebook' ||
+    doc.kind === 'pdf' ||
+    (doc.kind === 'epub' && library.files(doc.id).includes(doc.id + '.pdf'))
+  );
+}
+
+async function jpeg(canvas: HTMLCanvasElement) {
+  for (const quality of [0.84, 0.65]) {
+    const image = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
+    if (!image || image.type !== 'image/jpeg') throw Error('This browser could not save a JPEG page.');
+    if (image.size <= 1 << 20) return base64(new Uint8Array(await image.arrayBuffer()));
+  }
+  throw Error('This page exceeds 1 MiB. Remove it from the selection.');
+}
+
+type Sheet = { number: number; jpeg: string };
+type Entry = Pick<LibraryDocument, 'id' | 'title' | 'parent' | 'folder' | 'kind' | 'modified' | 'pinned'> & {
+  pages?: Sheet[];
+  pageCount?: number;
+};
+
+async function snapshot(docs: Library['docs'], request: ShareRequest, signal: AbortSignal) {
+  const { library, selections, progress } = request;
+  if (docs.size > 10_000) throw Error('ChatGPT can search up to 10,000 library items.');
+  const entries = new Map<string, Entry>();
+  let bytes = 0;
+  function checkSize(size: number) {
+    if (size > maxBytes) throw Error('The shared catalog exceeds 16 MiB. Select fewer pages.');
+  }
+  for (const { id, title, parent, folder, kind, modified, pinned } of docs.values()) {
+    const entry = { id, title, parent, folder, kind, modified, pinned };
+    bytes += utf8.encode(JSON.stringify(entry)).length;
+    checkSize(bytes);
+    entries.set(id, entry);
+  }
+  let count = 0;
+  for (const { doc, pages } of selections) {
+    signal.throwIfAborted();
+    const entry = entries.get(doc.id);
+    if (!entry || docs.get(doc.id) !== doc || !canSharePages(library, doc) || entry.pages)
+      throw Error('The selected document changed. Remove it and choose it again.');
+    progress('Opening ' + doc.title + '…');
+    const { openDocument } = await import('../render/pages');
+    const reader = await openDocument(library, doc, signal);
+    try {
+      const selected = parsePages(pages, reader.pages.length);
+      if (typeof selected === 'string') throw Error(doc.title + ' — ' + selected);
+      if (!selected.size) throw Error('Choose at least one page in ' + doc.title + '.');
+      count += selected.size;
+      if (count > maxPages) throw Error('Choose up to ' + maxPages + ' pages across all documents.');
+      entry.pageCount = reader.pages.length;
+      entry.pages = [];
+      for (const number of selected) {
+        signal.throwIfAborted();
+        progress('Preparing ' + doc.title + ', page ' + number + '…');
+        const { canvas, preview } = await reader.render(number - 1, 1280, signal);
+        try {
+          if (preview)
+            throw Error('Only a saved preview is available for page ' + number + ' of ' + doc.title + '.');
+          const data = await jpeg(canvas);
+          bytes += data.length;
+          checkSize(bytes);
+          entry.pages.push({ number, jpeg: data });
+        } finally {
+          canvas.width = 0;
+        }
+      }
+    } finally {
+      reader.close();
+    }
+  }
+  signal.throwIfAborted();
+  const json = { base: library.head.signature, created: Date.now(), documents: Array.from(entries.values()) };
+  const plaintext = utf8.encode(JSON.stringify(json));
+  checkSize(plaintext.length);
+  return plaintext;
+}
+
+async function seal(
+  plaintext: Uint8Array<ArrayBuffer>,
+  capability: Uint8Array,
+  vault: string,
+  connection: string,
+) {
+  const label = utf8.encode('rmcsv/v2/chatgpt/snapshot-key');
+  const input = new Uint8Array([...label, ...capability]);
+  const hash = await crypto.subtle.digest('SHA-256', input);
+  input.fill(0);
+  const key = await crypto.subtle.importKey('raw', hash, 'AES-GCM', false, ['encrypt']);
+  new Uint8Array(hash).fill(0);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const additionalData = utf8.encode('rmcsv/v2/chatgpt/snapshot/' + vault + '/' + connection);
+  const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData }, key, plaintext);
+  const sealed = new Uint8Array(iv.length + ciphertext.byteLength);
+  sealed.set(iv);
+  sealed.set(new Uint8Array(ciphertext), iv.length);
+  return base64(sealed);
+}
+
+export async function prepareShare(
+  owner: Access,
+  docs: Library['docs'],
+  request: ShareRequest,
+  signal: AbortSignal,
+) {
+  const { grant } = request;
+  const approving = 'days' in grant;
+  const connection = approving ? hex(crypto.getRandomValues(new Uint8Array(32))) : grant.connection;
+  const expires = approving
+    ? grant.days
+      ? Math.floor(Date.now() / 1000) + grant.days * 86400
+      : 0
+    : grant.expires;
+  const { mode } = grant;
+  if (mode === 'create') return { connection, expires, mode };
+  const plaintext = await snapshot(docs, request, signal);
+  const capability = await chatCapability(owner, mode, connection, expires);
+  try {
+    const encrypted = await seal(plaintext, capability, owner.vault, connection);
+    return approving
+      ? { connection, expires, mode, capability: hex(capability), snapshot: encrypted }
+      : { connection, snapshot: encrypted };
+  } finally {
+    capability.fill(0);
+    plaintext.fill(0);
+  }
+}

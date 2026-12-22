@@ -116,6 +116,15 @@ export function projectDocuments(
       destination === null ||
       entry.dependsOn.some((dep) => blocked.has(dep)) ||
       ('document' in c && !doc) ||
+      (entry.mcpExpires !== undefined &&
+        (doc?.trash ||
+          !signed.has(target) ||
+          signed.get(target)?.trash ||
+          ('parent' in c &&
+            c.parent &&
+            (signed.get(c.parent)?.kind !== 'folder' ||
+              signed.get(c.parent)?.trash ||
+              docs.get(c.parent)?.trash)))) ||
       ('parent' in c &&
         c.parent &&
         (docs.get(c.parent)?.kind !== 'folder' || ancestors(docs, c.parent).has(target)))
@@ -132,7 +141,7 @@ export function projectDocuments(
         message: conflict
           ? 'Could not sync this change to the tablet.'
           : destination === null
-            ? 'The upload folder is missing or ambiguous.'
+            ? 'The destination folder is missing or ambiguous.'
             : entry
               ? 'Waiting for a related library change.'
               : 'Could not open this encrypted change.',
